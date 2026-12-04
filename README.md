@@ -1,5 +1,7 @@
 # OmniQuest
 
+[English](README.en.md) · 简体中文
+
 OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空间启动器。在一个界面里查看设备状态、管理游戏与应用、整理文件和下载、监控性能，也能打开专门为 Quest 适配的工具，把 Android 手机带进头显，或把 Quest 画面投到浏览器。
 
 [下载 OmniQuest v1.0.0 APK](https://github.com/Mashiro000/OmniQuest/releases/tag/v1.0.0)

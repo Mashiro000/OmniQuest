@@ -1,0 +1,78 @@
+# OmniQuest
+
+English · [简体中文](README.md)
+
+OmniQuest is a headset management app and spatial launcher for **Meta Quest and Horizon OS**. Check device status, manage games and apps, organize files and downloads, and monitor performance from one interface. Quest-specific tools also let you use an Android phone from inside the headset or cast your Quest view to a browser.
+
+[Download OmniQuest v1.0.0](https://github.com/Mashiro000/OmniQuest/releases/tag/v1.0.0)
+
+## Quest 3 screenshots
+
+![OmniQuest dashboard with device status and quick actions](docs/screenshots/overview.jpg)
+
+| App drawer | Local files |
+| --- | --- |
+| ![OmniQuest app drawer](docs/screenshots/apps.jpg) | ![OmniQuest file manager](docs/screenshots/files.jpg) |
+| **Live performance monitor** | **Settings** |
+| ![OmniQuest live performance monitor](docs/screenshots/monitor.jpg) | ![OmniQuest settings](docs/screenshots/settings.jpg) |
+
+These screenshots were captured directly from app windows running on a Quest 3. Local network details are redacted in the dashboard screenshot.
+
+## Dashboard and core features
+
+| Area | What you can do |
+| --- | --- |
+| **Overview** | Check headset battery, controller status, storage, memory, network, temperature, and refresh rate. The bottom toolbar opens apps, performance monitoring, casting, and settings. |
+| **Apps** | Search for and launch games and apps. Filter by VR, MR, 2D, favorites, or recent use. View app details, force-stop or uninstall apps, and extract APKs where authorized. Browse a separate game library, usage history, and usage statistics. |
+| **Performance** | View available CPU, GPU, memory, temperature, refresh rate, and network readings and their history. Apply recommended per-game profiles or save your own. |
+| **Files** | Browse, copy, move, rename, and delete local files. Manage downloads, extract archives, back up and restore supported packages, browse screenshots and recordings, and check storage usage. |
+| **Tools** | Open standalone tools such as InstallerX, Shizuku, OmniBoost, and OmniLink. Other tool pages provide an ADB terminal, logs and diagnostics, automation, and local network connections. |
+| **Settings** | Adjust themes, glass effects, and animations. Manage the keyboard, permissions, background behavior, and ADB settings. |
+
+Quest 3 is the primary device used for hardware testing. Available metrics and privileged actions depend on the headset model, Horizon OS version, and granted permissions.
+
+## Tools
+
+![Front-on view of the OmniQuest Tools page](docs/screenshots/tools.jpg)
+
+| Tool | What you can do |
+| --- | --- |
+| **Shizuku** | Use the built-in Quest-adapted Shizuku service and manager. Pair wireless debugging from the headset, manage client authorization, export Rish, and optionally attempt to restart the service after boot. [Integration notes in Chinese](docs/SHIZUKU_INTEGRATION.md) |
+| **InstallerX** | Inspect and install local APK, APKS, XAPK, and APKM packages on the headset. Shizuku-based installation is available. |
+| **AppOpsNext** | Review and manage Android AppOps per app, including whether an operation is allowed, ignored, or left at its default. |
+| **OmniBoost** | Tune individual games with controls similar to Quest Games Optimizer (QGO). Set rendering resolution, refresh rate, CPU and GPU levels, and foveated rendering. Apply profiles before launching a game and use the performance overlay and session reports. |
+| **OmniLink** | Install OmniQuest on the headset, then pair an Android phone through wireless debugging to mirror and control it or open its apps in Quest. Viewers on the same local network can watch the Quest cast in a browser using an invite code. Full-screen 3840 × 2160 output was verified on Quest 3. Internal audio, screenshots, and local recording are available. Window casting uses the source resolution of the selected window. [Casting tests in Chinese](docs/QUEST_WEBCAST_VALIDATION.md) |
+| **Key mapping** | Bind supported headset buttons, Bluetooth controller buttons, or keyboard keys to shortcuts, with rules for triggers such as short and long presses. |
+| **Per-app volume** | Adjust the volume of individual apps while keeping system media volume independent. Save presets by app and output device and switch them with scenes and rules. |
+| **Omni Launcher** | Browse and launch Quest games, Android apps, and built-in tools from a visionOS-style home screen. When a phone is paired, the launcher can also open its apps. |
+
+## Omni Launcher home screen
+
+![Front-on view of the Omni Launcher home screen](docs/screenshots/home.jpg)
+
+Open Quest games, Android apps, and built-in tools from a separate spatial window.
+
+## Built with QuestUI
+
+OmniQuest uses **[QuestUI (visionos-ui-for-quest)](https://github.com/Mashiro000/visionos-ui-for-quest)**, a Kotlin and Jetpack Compose library for Horizon OS 2D apps. It provides the visionOS-style glass surfaces, spatial controls, navigation, dialogs, and input components used in OmniQuest.
+
+## Build from source
+
+You need JDK 21, Android SDK Platform 36, Android NDK r28c (`28.2.13676358`), and the included Gradle Wrapper. Clone both repositories under the same parent directory and check out the tested QuestUI revision.
+
+```sh
+git clone https://github.com/Mashiro000/OmniQuest.git
+git clone https://github.com/Mashiro000/visionos-ui-for-quest.git
+git -C visionos-ui-for-quest checkout 719af46d803f185f90feda733070d789dfa301ca
+(cd visionos-ui-for-quest && ./scripts/prepare-quest-rime.sh)
+cd OmniQuest
+./gradlew :app:assembleDebug
+```
+
+The QuestUI preparation script generates the Rime and Sherpa-ONNX keyboard resources. Run it again after Gradle `clean`. To use a different QuestUI source directory, pass `-PquestUiDir=/path/to/quest-ui`.
+
+With the Android SDK configured and Developer Mode and USB debugging enabled on the headset, run `./gradlew :app:installDebug` to install the debug build.
+
+## License and credits
+
+OmniQuest is licensed under the [GNU GPL v3](LICENSE). Shizuku, AppOpsNext, InstallerX-Revived, scrcpy, QuestUI, and other upstream projects retain their respective licenses and attribution. See [third-party components](THIRD_PARTY.md) and the in-app open-source licenses screen.
