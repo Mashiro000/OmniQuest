@@ -1,0 +1,725 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Network & Local Discovery -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- App Management & Usage Stats -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <uses-permission android:name="android.permission.READ_INSTALL_SESSIONS" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+
+    <!-- Storage & USB -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- Spatial Overlay, Services & Media -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <uses-permission android:name="horizonos.permission.HEADSET_CAMERA" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.oculus.intent.category.VR" />
+        </intent>
+    </queries>
+
+    <uses-feature android:name="android.hardware.vr.headtracking" android:required="false" />
+    <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+    <!-- 规则 2：系统透视合成独立于可选的环境取色权限。 -->
+    <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+
+    <application
+        android:name=".OmniQuestApplication"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@drawable/ic_launcher_omniquest"
+        android:roundIcon="@drawable/ic_launcher_omniquest"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
+        android:requestLegacyExternalStorage="true"
+        android:theme="@style/Theme.OmniQuest.SpatialGlass">
+
+        <!-- Meta Horizon OS Supported Quest Devices -->
+        <meta-data
+            android:name="com.oculus.supportedDevices"
+            android:value="quest2|questpro|quest3|quest3s|vrglasses" />
+        <meta-data
+            android:name="com.oculus.handtracking.frequency"
+            android:value="HIGH" />
+
+        <!-- Main 16:9 Spatial Panel Activity -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <meta-data
+                android:name="com.oculus.vrshell.supports_blend_effects"
+                android:value="true" />
+            <meta-data
+                android:name="com.oculus.vrshell.supports_panel_shading"
+                android:value="true" />
+            <!-- 规则 1：由 Horizon OS 托管的可缩放窗口，默认尺寸与最小尺寸均明确声明。 -->
+            <property
+                android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
+                android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_MANAGED" />
+            <!-- 规则 1 / m01174-三：主窗口默认 16:9 横向，1280x720 作为参考逻辑设计尺寸。
+                 这是逻辑设计尺寸，不是固定渲染分辨率；窗口仍可被系统缩放。 -->
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="720dp"
+                android:minWidth="720dp"
+                android:minHeight="450dp" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          规则 1/2：主窗口之外的悬浮纵向导航栏，跑在独立系统窗口里。
+
+          窗口尺寸在这里固定（不是 Compose 里自适应），这样悬停展开时只做内部动画，
+          窗口本身不改变空间尺寸，胶囊左边缘纹丝不动 —— 与 Animeko 的
+          `WindowModifier.size(expandedWidth + shadowPad * 2, tabBarHeight + shadowPad * 2)` 一致。
+          宽度 = 156dp 展开宽 + 16dp * 2 阴影留白 = 188dp；
+          高度 = 7 项 * 44dp + 6 * 12dp 间距 + 上下 12dp 内边距 = 404dp，再加 16dp * 2 = 436dp。
+        -->
+        <activity
+            android:name=".nav.QuestNavActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.QuestNavActivity"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <meta-data
+                android:name="com.oculus.vrshell.supports_blend_effects"
+                android:value="true" />
+            <meta-data
+                android:name="com.oculus.vrshell.supports_panel_shading"
+                android:value="true" />
+            <layout
+                android:defaultWidth="188dp"
+                android:defaultHeight="436dp" />
+        </activity>
+
+        <!-- Background Daemon: Auto-Optimizer, Automation Engine, Telemetry, Downloads -->
+        <service
+            android:name=".service.OmniDaemonService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|dataSync">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Quest system telemetry, auto game optimizer, automation and local companion server" />
+        </service>
+
+        <!-- Spatial Overlay Service: Performance HUD, Control Center & Spatial Widgets -->
+        <service
+            android:name=".service.SpatialOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Spatial performance monitor overlay, control center and floating widgets" />
+        </service>
+
+        <!-- Screen Casting / MediaProjection Service -->
+        <service
+            android:name=".service.ScreenCastService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- OmniLink: Quest → 浏览器反向投屏（H.264 fMP4 over WebSocket + MJPEG 兜底） -->
+        <service
+            android:name=".service.QuestWebCastService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-initiated local browser casting from Shizuku screenrecord" />
+        </service>
+
+        <!-- Boot Receiver -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <service android:name=".shizuku.ShizukuPairingService" android:exported="false" android:foregroundServiceType="shortService" />
+
+        <receiver android:name=".shizuku.ShizukuBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".shizuku.ShizukuRecoveryJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".shizuku.RishBinderReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="rikka.shizuku.intent.action.REQUEST_BINDER" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".shizuku.ShizukuPermissionActivity"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.shizuku.prompt"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultHeight="360dp"
+                android:defaultWidth="320dp"
+                android:minHeight="360dp"
+                android:minWidth="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+            <intent-filter>
+                <action android:name="${applicationId}.intent.action.REQUEST_PERMISSION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".installerx.InstallerXBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-requested background Android package installation" />
+        </service>
+
+        <activity
+            android:name=".ui.ShizukuMainWindow"
+            android:icon="@drawable/ic_tool_shizuku_window"
+            android:label="Shizuku"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.shizuku.main"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1000dp" android:defaultHeight="670dp"
+                android:minWidth="580dp" android:minHeight="440dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.InstallerXMainWindow"
+            android:icon="@drawable/ic_tool_installerx_window"
+            android:label="InstallerX"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.installerx.main"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1000dp" android:defaultHeight="670dp"
+                android:minWidth="580dp" android:minHeight="440dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name="dev.izumi.appopsnext.MainActivity"
+            android:icon="@drawable/ic_tool_appops_window"
+            android:label="AppOpsNext"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.appops.main"
+            android:configChanges="locale|layoutDirection|uiMode|density|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1000dp" android:defaultHeight="670dp"
+                android:minWidth="580dp" android:minHeight="440dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.KeyMapperMainWindow"
+            android:label="按键映射"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.keymapper.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
+                android:minWidth="640dp" android:minHeight="480dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.AppVolumeMainWindow"
+            android:label="应用音量"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.appvolume.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
+                android:minWidth="640dp" android:minHeight="480dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".homescreen.HomeScreenWindow"
+            android:label="Omni启动器"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:theme="@style/QuestTransparentWindow"
+            android:taskAffinity="${applicationId}.homeScreen">
+            <layout android:defaultWidth="1440dp" android:defaultHeight="720dp"
+                android:minWidth="1440dp" android:minHeight="720dp" />
+        </activity>
+
+        <activity
+            android:name=".homescreen.HomeMenuSettingsWindow"
+            android:label="Omni启动器设置"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:taskAffinity="${applicationId}.homeMenuSettings">
+            <layout android:defaultWidth="860dp" android:defaultHeight="620dp"
+                android:minWidth="740dp" android:minHeight="520dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.OptimizerMainWindow"
+            android:label="OmniBoost"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.qgo.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
+                android:minWidth="640dp" android:minHeight="480dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.PhoneCastMainWindow"
+            android:label="OmniLink"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
+                android:minWidth="640dp" android:minHeight="480dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneAppWindowActivity"
+            android:label="OmniLink 手机应用"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="960dp" android:defaultHeight="720dp"
+                android:minWidth="360dp" android:minHeight="360dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorWindowActivity"
+            android:label="OmniLink 手机镜像"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="374dp" android:defaultHeight="840dp"
+                android:minWidth="320dp" android:minHeight="640dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneFileManagerActivity"
+            android:label="手机文件管理"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.files"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="860dp" android:defaultHeight="600dp"
+                android:minWidth="560dp" android:minHeight="420dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneTerminalActivity"
+            android:label="手机 ADB 终端"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.terminal"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="820dp" android:defaultHeight="560dp"
+                android:minWidth="540dp" android:minHeight="400dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhonePairWindowActivity"
+            android:label="OmniLink 无线调试配对"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.phonecast.prompt"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultWidth="320dp"
+                android:defaultHeight="448dp"
+                android:minWidth="320dp"
+                android:minHeight="448dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneConnectWindowActivity"
+            android:label="OmniLink 无线连接"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.phonecast.prompt"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultWidth="320dp"
+                android:defaultHeight="396dp"
+                android:minWidth="320dp"
+                android:minHeight="396dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.OpenSourceLicensesWindow"
+            android:label="开源许可证"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.licenses.main"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1040dp" android:defaultHeight="680dp"
+                android:minWidth="640dp" android:minHeight="460dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".installerx.InstallerXActivity"
+            android:documentLaunchMode="always"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.installerx"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout android:defaultWidth="540dp" android:defaultHeight="640dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.INSTALL_PACKAGE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.INSTALL_PACKAGE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.INSTALL_PACKAGE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/x-apks" />
+                <data android:mimeType="application/x-apkm" />
+                <data android:mimeType="application/x-xapk" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".installerx.InternalInstallerXActivity"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.installerx"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout android:defaultWidth="540dp" android:defaultHeight="640dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".installerx.VisionOsInstallerXActivity"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.installerx"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout android:defaultWidth="320dp" android:defaultHeight="283dp"
+                android:minWidth="320dp" android:minHeight="283dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".installerx.PlatformInstallerXActivity"
+            android:documentLaunchMode="always"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.INSTALL_PACKAGES"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.installerx"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout android:defaultWidth="540dp" android:defaultHeight="640dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+            <intent-filter>
+                <action android:name="android.content.pm.action.CONFIRM_INSTALL" />
+                <action android:name="android.content.pm.action.CONFIRM_PERMISSIONS" />
+                <action android:name="android.content.pm.action.CONFIRM_PRE_APPROVAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".installerx.UninstallerXActivity"
+            android:documentLaunchMode="always"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.installerx"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout android:defaultWidth="380dp" android:defaultHeight="400dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+            <intent-filter>
+                <action android:name="android.intent.action.DELETE" />
+                <action android:name="android.intent.action.UNINSTALL_PACKAGE" />
+                <action android:name="android.intent.action.SHOW_APP_INFO" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="package" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SHOW_APP_INFO" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".shizuku.ShizukuPairingWindow"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.shizuku.prompt"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultHeight="412dp"
+                android:defaultWidth="320dp"
+                android:minHeight="412dp"
+                android:minWidth="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".shizuku.ShizukuAppActionWindow"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.shizuku.prompt"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultHeight="376dp"
+                android:defaultWidth="320dp"
+                android:minHeight="376dp"
+                android:minWidth="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".shizuku.ShizukuConfirmWindow"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.shizuku.prompt"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultHeight="316dp"
+                android:defaultWidth="320dp"
+                android:minHeight="316dp"
+                android:minWidth="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <provider
+            android:name=".shizuku.OmniShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <service
+            android:name=".ime.OmniQuestInputMethodService"
+            android:exported="true"
+            android:label="OmniQuest 键盘"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/quest_input_method" />
+        </service>
+
+        <activity
+            android:name=".ime.OmniQuestKeyboardWindow"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.keyboard">
+            <layout
+                android:defaultHeight="331dp"
+                android:defaultWidth="544dp"
+                android:minHeight="331dp"
+                android:minWidth="544dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <!-- Built-in Key Mapper Accessibility Service (auto-authorized via Shizuku) -->
+        <service
+            android:name=".keymapper.OmniKeyMapperAccessibilityService"
+            android:exported="true"
+            android:label="@string/key_mapper_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_key_mapper" />
+        </service>
+
+        <!-- FileProvider for APK Install & Export -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

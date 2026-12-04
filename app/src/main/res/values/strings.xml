@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OmniQuest</string>
+    <string name="key_mapper_service_label">OmniQuest 按键映射</string>
+    <string name="key_mapper_service_description">用于监听硬件按键（音量键、蓝牙手柄、外接键盘）并执行自定义按键映射与快捷动作</string>
+</resources>

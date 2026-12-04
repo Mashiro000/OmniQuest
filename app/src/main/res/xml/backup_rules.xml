@@ -1,0 +1,5 @@
+<full-backup-content>
+    <exclude domain="file" path="adb_keys/" />
+    <exclude domain="sharedpref" path="shizuku_wireless_key.xml" />
+    <exclude domain="file" path="datastore/" />
+</full-backup-content>

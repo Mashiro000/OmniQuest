@@ -1,0 +1,16 @@
+.gradle/
+build/
+*/build/
+*/*/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.apk
+*.aab
+*.keystore
+*.jks
+.kotlin/
+/artifacts/
+/app/release/
+/app/src/main/assets/store_artwork/
