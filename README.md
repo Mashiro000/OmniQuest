@@ -48,10 +48,10 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 
 ### 工具实机截图
 
-| Shizuku | InstallerX | AppOpsNext |
+| [Shizuku](https://github.com/RikkaApps/Shizuku) | [InstallerX](https://github.com/wxxsfxyzm/InstallerX-Revived) | [AppOpsNext](https://github.com/1zumiii/AppOpsNext) |
 | --- | --- | --- |
 | ![Shizuku](docs/screenshots/shizuku.jpg) | ![InstallerX](docs/screenshots/installerx.jpg) | ![AppOpsNext](docs/screenshots/appopsnext.jpg) |
-| **无障碍管理** | **OmniBoost** | **OmniLink** |
+| **[无障碍管理](https://github.com/luqijun9/AccessibilityManager)** | **OmniBoost** | **OmniLink** |
 | ![无障碍管理](docs/screenshots/accessibility.jpg) | ![OmniBoost](docs/screenshots/omniboost.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
 | **OmniFiles 文件管理** | **应用音量** | **OmniKey** |
 | ![OmniFiles 文件管理](docs/screenshots/files.jpg) | ![应用音量](docs/screenshots/app-volume.jpg) | ![OmniKey](docs/screenshots/omnikey.jpg) |

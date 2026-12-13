@@ -48,10 +48,10 @@ Quest 3 is the primary device used for hardware testing. Available metrics and p
 
 ### Quest 3 tool screenshots
 
-| Shizuku | InstallerX | AppOpsNext |
+| [Shizuku](https://github.com/RikkaApps/Shizuku) | [InstallerX](https://github.com/wxxsfxyzm/InstallerX-Revived) | [AppOpsNext](https://github.com/1zumiii/AppOpsNext) |
 | --- | --- | --- |
 | ![Shizuku](docs/screenshots/shizuku.jpg) | ![InstallerX](docs/screenshots/installerx.jpg) | ![AppOpsNext](docs/screenshots/appopsnext.jpg) |
-| **Accessibility Manager** | **OmniBoost** | **OmniLink** |
+| **[Accessibility Manager](https://github.com/luqijun9/AccessibilityManager)** | **OmniBoost** | **OmniLink** |
 | ![Accessibility Manager](docs/screenshots/accessibility.jpg) | ![OmniBoost](docs/screenshots/omniboost.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
 | **OmniFiles** | **Per-app Volume** | **OmniKey** |
 | ![OmniFiles](docs/screenshots/files.jpg) | ![Per-app Volume](docs/screenshots/app-volume.jpg) | ![OmniKey](docs/screenshots/omnikey.jpg) |
