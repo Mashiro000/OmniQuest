@@ -1,0 +1,20 @@
+<resources>
+    <item name="phone_panel" type="id" />
+    <item name="quest_panel" type="id" />
+    <item name="left_controls" type="id" />
+    <item name="right_controls" type="id" />
+    <item name="left_more" type="id" />
+    <item name="right_more" type="id" />
+    <item name="dock_base" type="id" />
+    <item name="dock_targets" type="id" />
+    <item name="dock_tooltip" type="id" />
+    <item name="floor_scan_badge" type="id" />
+    <item name="home_tab_rail" type="id" />
+    <item name="home_pager_bar" type="id" />
+    <item name="home_gesture_plane" type="id" />
+    <item name="home_panel" type="id" />
+    <style name="HudPanelTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+</resources>

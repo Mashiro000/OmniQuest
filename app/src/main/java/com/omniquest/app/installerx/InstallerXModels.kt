@@ -106,7 +106,7 @@ data class InstallerXConfig(
 
 @Serializable
 enum class InstallerXWindowStyle(val label: String) {
-    QUEST_GLASS("Quest 玻璃"),
+    QUEST_GLASS("Quest 系统风格"),
     VISION_OS("visionOS 风格"),
     ORIGINAL_M3("原版 Material 3"),
     ORIGINAL_MIUIX("原版 Miuix")

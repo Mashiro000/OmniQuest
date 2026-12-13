@@ -12,6 +12,10 @@ import java.util.UUID
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.activity.result.contract.ActivityResultContracts
 import com.omniquest.app.webcast.QuestWebCast
 import com.omniquest.app.webcast.WebCastSource
@@ -23,6 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -40,7 +45,10 @@ internal fun openToolWindow(context: Context, tool: String) {
         "installerx" -> InstallerXMainWindow::class.java
         "appops" -> dev.izumi.appopsnext.MainActivity::class.java
         "keymapper" -> KeyMapperMainWindow::class.java
+        "accessibility" -> AccessibilityManagerMainWindow::class.java
+        "omniguard" -> OmniGuardMainWindow::class.java
         "appvolume" -> AppVolumeMainWindow::class.java
+        "omnifiles" -> OmniFilesMainWindow::class.java
         "qgo" -> OptimizerMainWindow::class.java
         "phonecast" -> PhoneCastMainWindow::class.java
         "licenses" -> OpenSourceLicensesWindow::class.java
@@ -62,15 +70,23 @@ internal fun openAppOpsForPackage(context: Context, packageName: String) {
     )
 }
 
-abstract class ToolMainWindow : ComponentActivity() {
-    private val vm: OmniQuestViewModel by viewModels()
-    protected abstract val shizuku: Boolean
+abstract class SpatialToolActivity : ComponentActivity() {
+    protected val vm: OmniQuestViewModel by viewModels()
+    protected open val wrapWithQuestTheme: Boolean = false
+    protected open val enableSystemWindowBlur: Boolean = false
+
+    @Composable
+    protected abstract fun ToolContent()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureQuestGlass()
         setContent {
             val settings by vm.settings.collectAsState()
+            val ambientColor = com.omniquest.app.rememberSyncedAmbientColor(settings)
+            if (enableSystemWindowBlur) {
+                com.omniquest.app.SystemWindowBlur(window = window, lowOverheadMode = settings.lowOverheadMode)
+            }
             OmniQuestSpatialTheme(
                 themeMode = settings.themeMode,
                 glassOpacity = settings.glassOpacity,
@@ -78,37 +94,40 @@ abstract class ToolMainWindow : ComponentActivity() {
                 lowOverheadMode = settings.lowOverheadMode,
                 animationsEnabled = settings.animationsEnabled,
                 glassSpecularHighlight = settings.glassSpecularHighlight,
-                sidebarOpacity = settings.sidebarOpacity
+                sidebarOpacity = settings.sidebarOpacity,
+                ambientColor = ambientColor
             ) {
-                // Full-bleed edge-to-edge VisionOS split-pane glass panel (no duplicate top nav bar)
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(LocalSpatialTokens.current.windowSurface)
-                        .systemBarsPadding()
-                ) {
-                    if (shizuku) {
-                        ShizukuScreen(vm.container)
-                    } else {
-                        InstallerXScreen(vm)
+                val content: @Composable () -> Unit = {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(LocalSpatialTokens.current.windowSurface)
+                            .systemBarsPadding()
+                    ) {
+                        ToolContent()
                     }
+                }
+                if (wrapWithQuestTheme) {
+                    dev.questui.QuestTheme(content = content)
+                } else {
+                    content()
                 }
             }
         }
     }
 }
 
-class ShizukuMainWindow : ToolMainWindow() {
-    override val shizuku = true
+class ShizukuMainWindow : SpatialToolActivity() {
+    @Composable
+    override fun ToolContent() = ShizukuScreen(vm.container)
 }
 
-class InstallerXMainWindow : ToolMainWindow() {
-    override val shizuku = false
+class InstallerXMainWindow : SpatialToolActivity() {
+    @Composable
+    override fun ToolContent() = InstallerXScreen(vm)
 }
 
-class KeyMapperMainWindow : ComponentActivity() {
-    private val vm: OmniQuestViewModel by viewModels()
-
+class KeyMapperMainWindow : SpatialToolActivity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (vm.container.keyMapper.handleActivityKeyEvent(event)) {
             return true
@@ -116,94 +135,46 @@ class KeyMapperMainWindow : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        configureQuestGlass()
-        setContent {
-            val settings by vm.settings.collectAsState()
-            OmniQuestSpatialTheme(
-                themeMode = settings.themeMode,
-                glassOpacity = settings.glassOpacity,
-                blurStrength = settings.blurStrength,
-                lowOverheadMode = settings.lowOverheadMode,
-                animationsEnabled = settings.animationsEnabled,
-                glassSpecularHighlight = settings.glassSpecularHighlight,
-                sidebarOpacity = settings.sidebarOpacity
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(LocalSpatialTokens.current.windowSurface)
-                        .systemBarsPadding()
-                ) {
-                    com.omniquest.app.keymapper.KeyMapperScreen(vm)
-                }
-            }
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (vm.container.keyMapper.handleActivityGenericMotionEvent(ev)) {
+            return true
         }
+        return super.dispatchGenericMotionEvent(ev)
     }
+
+    @Composable
+    override fun ToolContent() = com.omniquest.app.keymapper.KeyMapperScreen(vm)
 }
 
-class AppVolumeMainWindow : ComponentActivity() {
-    private val vm: OmniQuestViewModel by viewModels()
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        configureQuestGlass()
-        setContent {
-            val settings by vm.settings.collectAsState()
-            OmniQuestSpatialTheme(
-                themeMode = settings.themeMode,
-                glassOpacity = settings.glassOpacity,
-                blurStrength = settings.blurStrength,
-                lowOverheadMode = settings.lowOverheadMode,
-                animationsEnabled = settings.animationsEnabled,
-                glassSpecularHighlight = settings.glassSpecularHighlight,
-                sidebarOpacity = settings.sidebarOpacity
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(LocalSpatialTokens.current.windowSurface)
-                        .systemBarsPadding()
-                ) {
-                    com.omniquest.app.appvolume.AppVolumeScreen(vm)
-                }
-            }
-        }
-    }
+class AppVolumeMainWindow : SpatialToolActivity() {
+    @Composable
+    override fun ToolContent() = com.omniquest.app.appvolume.AppVolumeScreen(vm)
 }
 
-class OptimizerMainWindow : ComponentActivity() {
-    private val vm: OmniQuestViewModel by viewModels()
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        configureQuestGlass()
-        setContent {
-            val settings by vm.settings.collectAsState()
-            OmniQuestSpatialTheme(
-                themeMode = settings.themeMode,
-                glassOpacity = settings.glassOpacity,
-                blurStrength = settings.blurStrength,
-                lowOverheadMode = settings.lowOverheadMode,
-                animationsEnabled = settings.animationsEnabled,
-                glassSpecularHighlight = settings.glassSpecularHighlight,
-                sidebarOpacity = settings.sidebarOpacity
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(LocalSpatialTokens.current.windowSurface)
-                        .systemBarsPadding()
-                ) {
-                    com.omniquest.app.qgo.QgoScreen(vm)
-                }
-            }
-        }
-    }
+class AccessibilityManagerMainWindow : SpatialToolActivity() {
+    @Composable
+    override fun ToolContent() = com.omniquest.app.accessibility.AccessibilityManagerScreen(vm)
 }
 
-class PhoneCastMainWindow : ComponentActivity() {
+class OmniGuardMainWindow : SpatialToolActivity() {
+    @Composable
+    override fun ToolContent() = com.omniquest.app.omniguard.OmniGuardScreen(vm)
+}
+
+class OmniFilesMainWindow : SpatialToolActivity() {
+    override val wrapWithQuestTheme = true
+    override val enableSystemWindowBlur = true
+
+    @Composable
+    override fun ToolContent() = com.omniquest.app.omnifiles.OmniFilesScreen()
+}
+
+class OptimizerMainWindow : SpatialToolActivity() {
+    @Composable
+    override fun ToolContent() = com.omniquest.app.qgo.QgoScreen(vm)
+}
+
+class PhoneCastMainWindow : SpatialToolActivity() {
     private var projectionTarget = WebCastTarget.DISPLAY
     private var adbWithAudio = false
     private val projectionConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -237,6 +208,17 @@ class PhoneCastMainWindow : ComponentActivity() {
             .onFailure { QuestWebCast.reportError("无法启动投屏服务") }
     }
 
+    private fun switchToProjection() {
+        if (!QuestWebCast.state.value.running) return
+        QuestWebCast.stop(this)
+        lifecycleScope.launch {
+            val stopped = withTimeoutOrNull(4000) { QuestWebCast.state.first { !it.running && !it.starting } }
+            if (stopped == null) return@launch
+            QuestWebCast.updateConfig(this@PhoneCastMainWindow) { it.copy(source = WebCastSource.PROJECTION) }
+            startWebCast()
+        }
+    }
+
     private fun startWebCast() {
         if (!QuestWebCast.markStarting()) return
         val config = QuestWebCast.config.value
@@ -248,10 +230,6 @@ class PhoneCastMainWindow : ComponentActivity() {
             return
         }
         if (config.source == WebCastSource.ADB) {
-            if (!Shizuku.pingBinder()) {
-                QuestWebCast.reportError("请先在 Shizuku 工具中启动服务")
-                return
-            }
             if (!config.captureAudio) {
                 runCatching { QuestWebCast.startAdb(this) }
                     .onFailure { QuestWebCast.reportError("无法启动 ADB 录屏") }
@@ -277,8 +255,6 @@ class PhoneCastMainWindow : ComponentActivity() {
         }.onFailure { QuestWebCast.reportError("无法打开系统投屏授权") }
     }
 
-    private val vm: OmniQuestViewModel by viewModels()
-
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("web_cast_projection_target", projectionTarget.name)
@@ -286,31 +262,17 @@ class PhoneCastMainWindow : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         projectionTarget = savedInstanceState?.getString("web_cast_projection_target")
             ?.let { WebCastTarget.valueOf(it) } ?: WebCastTarget.DISPLAY
         adbWithAudio = savedInstanceState?.getBoolean("web_cast_adb_audio") ?: false
-        configureQuestGlass()
-        setContent {
-            val settings by vm.settings.collectAsState()
-            OmniQuestSpatialTheme(
-                themeMode = settings.themeMode,
-                glassOpacity = settings.glassOpacity,
-                blurStrength = settings.blurStrength,
-                lowOverheadMode = settings.lowOverheadMode,
-                animationsEnabled = settings.animationsEnabled,
-                glassSpecularHighlight = settings.glassSpecularHighlight,
-                sidebarOpacity = settings.sidebarOpacity
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(LocalSpatialTokens.current.windowSurface)
-                        .systemBarsPadding()
-                ) {
-                    com.omniquest.app.phonecast.PhoneCastScreen(onStartWebCast = ::startWebCast)
-                }
-            }
-        }
+        super.onCreate(savedInstanceState)
+    }
+
+    @Composable
+    override fun ToolContent() {
+        com.omniquest.app.phonecast.PhoneCastScreen(
+            onStartWebCast = ::startWebCast,
+            onSwitchToProjection = ::switchToProjection
+        )
     }
 }

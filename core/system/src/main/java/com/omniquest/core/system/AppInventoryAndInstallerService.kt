@@ -351,6 +351,10 @@ class AppInventoryAndInstallerService(
         )
     }
 
+    suspend fun queryUsageDurationByPackage(days: Int): Map<String, Long> = withContext(Dispatchers.IO) {
+        queryUsageMap(days.toLong() * 24 * 60 * 60 * 1000L).mapValues { it.value.first }
+    }
+
     private fun queryUsageMap(windowMs: Long): Map<String, Pair<Long, Long>> {
         return runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager

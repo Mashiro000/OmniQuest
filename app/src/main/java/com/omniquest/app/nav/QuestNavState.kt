@@ -16,12 +16,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * 因此用它做一层极薄的进程内状态桥：导航栏写，主窗口读。
  */
 object QuestNavState {
-    /** 当前选中的一级分类。 */
-    var category: TopLevelCategory by mutableStateOf(TopLevelCategory.Overview)
+    /** 当前选中的一级分类（冷启动默认进入工具台）。 */
+    var category: TopLevelCategory by mutableStateOf(TopLevelCategory.Tools)
         private set
 
     /** 当前选中的二级分类（分类内的小节 id）。 */
-    var subSection: String by mutableStateOf(TopLevelCategory.Overview.subNav.first().id)
+    var subSection: String by mutableStateOf("home")
         private set
 
     private val lastSections = mutableMapOf<TopLevelCategory, String>()
@@ -91,16 +91,19 @@ object QuestNavState {
 
     fun select(categoryId: String) {
         when (categoryId) {
-            "connect" -> navigate(TopLevelCategory.Tools, "devices")
-            "system" -> navigate(TopLevelCategory.Tools, "toolbox")
+            "connect" -> navigate(TopLevelCategory.Tools, "phonecast")
+            "system" -> navigate(TopLevelCategory.Tools, "home")
             "keymapper" -> navigate(TopLevelCategory.Tools, "keymapper")
             "appvolume" -> navigate(TopLevelCategory.Tools, "appvolume")
             "qgo" -> navigate(TopLevelCategory.Tools, "qgo")
             "phonecast" -> navigate(TopLevelCategory.Tools, "phonecast")
-            "install", "installerx", "shizuku" -> navigate(TopLevelCategory.Tools, "home")
-            "usage" -> navigate(TopLevelCategory.Apps, "usage")
-            "launcher" -> navigate(TopLevelCategory.Apps, "drawer")
-            "optimizer" -> navigate(TopLevelCategory.Settings, "settings")
+            "install", "installerx", "shizuku", "files" -> navigate(TopLevelCategory.Tools, "home")
+            "apps", "launcher" -> navigate(TopLevelCategory.Overview, "apps")
+            "usage" -> navigate(TopLevelCategory.Overview, "usage")
+            "performance", "monitor" -> navigate(TopLevelCategory.Overview, "monitor")
+            "benchmark" -> navigate(TopLevelCategory.Overview, "benchmark")
+            "report" -> navigate(TopLevelCategory.Overview, "report")
+            "optimizer" -> navigate(TopLevelCategory.Tools, "qgo")
             else -> select(TopLevelCategory.byId(categoryId))
         }
     }

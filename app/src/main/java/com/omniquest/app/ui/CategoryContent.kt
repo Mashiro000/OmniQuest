@@ -1,6 +1,7 @@
 package com.omniquest.app.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import com.omniquest.app.OmniQuestViewModel
 import com.omniquest.app.nav.TopLevelCategory
 import com.omniquest.app.ui.category.*
@@ -15,71 +16,38 @@ fun CategoryContent(
     settingsCategory: String
 ) {
     val jump = com.omniquest.app.nav.QuestNavState::navigate
+    val context = LocalContext.current
 
     when (category) {
         TopLevelCategory.Overview -> when (subSection) {
             "device" -> DashboardScreen(vm) { legacyId ->
-                // 兼容旧的一级 id 深链，映射到新的分类/小节。
-                jumpLegacy(vm, jump, legacyId)
+                // 兼容旧的一级 id 深链，映射到新的分类/小节或独立工具。
+                jumpLegacy(vm, context, jump, legacyId)
             }
             "status" -> DeviceStatusScreen(vm)
             "quick" -> QuickActionsScreen(vm, onNavigateSection = { section ->
-                jump(TopLevelCategory.Overview, section)
+                when (section) {
+                    "global", "game" -> openToolWindow(context, "qgo")
+                    "monitor" -> jump(TopLevelCategory.Overview, "monitor")
+                    "all", "apps" -> jump(TopLevelCategory.Overview, "apps")
+                    "storage", "local" -> openToolWindow(context, "omnifiles")
+                    else -> jump(TopLevelCategory.Overview, section)
+                }
             })
-            else -> DashboardScreen(vm) { legacyId -> jumpLegacy(vm, jump, legacyId) }
-        }
-
-        TopLevelCategory.Apps -> when (subSection) {
-            "drawer" -> LauncherScreen(vm)
-            "all" -> AppManagerSection(vm)
-            "games" -> GamesLibraryScreen(vm)
-            "appusage" -> AppUsageScreen(vm)
-            "usage" -> UsageStatsScreen(vm)
-            else -> LauncherScreen(vm)
-        }
-
-        TopLevelCategory.Performance -> when (subSection) {
-            "game" -> GameOptimizerScreen(vm)
-            "presets" -> ProfileLibraryScreen(vm)
-            "custom" -> CustomProfileScreen(vm)
+            "apps", "all", "games" -> AppManagerSection(vm)
+            "usage", "appusage" -> UsageStatsScreen(vm)
             "monitor" -> MonitorScreen(vm)
             "benchmark" -> BenchmarkScreen(vm)
             "report" -> PerfReportScreen(vm)
-            else -> GameOptimizerScreen(vm)
-        }
-
-        TopLevelCategory.Files -> when (subSection) {
-            "local" -> FilesScreen(vm)
-            "downloads" -> DownloadManagerScreen(vm)
-            "backup" -> BackupRestoreScreen(vm)
-            "external" -> ExternalStorageScreen(vm)
-            "network" -> NetworkStorageScreen(vm)
-            "gallery" -> GalleryScreen(vm)
-            "captures" -> CapturesScreen(vm)
-            "storage" -> StorageAnalysisScreen(vm)
-            "cleanup" -> CleanupScreen(vm)
-            else -> FilesScreen(vm)
+            else -> DashboardScreen(vm) { legacyId -> jumpLegacy(vm, context, jump, legacyId) }
         }
 
         TopLevelCategory.Tools -> when (subSection) {
             "home" -> ToolsHomeScreen()
             "qgo" -> com.omniquest.app.qgo.QgoScreen(vm)
             "keymapper" -> com.omniquest.app.keymapper.KeyMapperScreen(vm)
+            "accessibility" -> com.omniquest.app.accessibility.AccessibilityManagerScreen(vm)
             "appvolume" -> com.omniquest.app.appvolume.AppVolumeScreen(vm)
-            "devices" -> ConnectedDevicesScreen(vm)
-            "cast" -> CastScreen(vm, onRequestCast, onStopCast)
-            "remote" -> RemoteControlScreen(vm)
-            "pair" -> PairingScreen(vm)
-            "transfer" -> TransferScreen(vm)
-            "clipboard" -> ClipboardScreen(vm)
-            "input" -> InputScreen(vm)
-            "desktop" -> DesktopLinkScreen(vm)
-            "toolbox" -> ToolboxScreen(vm)
-            "terminal" -> AdbTerminalScreen(vm)
-            "automation" -> AutomationScreen(vm)
-            "controlcenter" -> ControlCenterScreen(vm)
-            "widgets" -> WidgetsScreen(vm)
-            "ai" -> AiScreen(vm)
             else -> ToolsHomeScreen()
         }
 
@@ -87,21 +55,20 @@ fun CategoryContent(
     }
 }
 
-/** 旧版一级 id → 新分类/小节。 */
-private fun jumpLegacy(vm: OmniQuestViewModel, jump: (TopLevelCategory, String) -> Unit, legacyId: String) {
+/** 旧版一级 id → 新分类/小节或独立工具窗口。 */
+private fun jumpLegacy(
+    vm: OmniQuestViewModel,
+    context: android.content.Context,
+    jump: (TopLevelCategory, String) -> Unit,
+    legacyId: String
+) {
     when (legacyId) {
         "dashboard" -> jump(TopLevelCategory.Overview, "device")
-        "apps" -> jump(TopLevelCategory.Apps, "drawer")
-        "optimizer" -> {
-            vm.updateSettings { it.copy(settingsCategory = "performance") }
-            jump(TopLevelCategory.Settings, "settings")
-        }
-        "monitor" -> jump(TopLevelCategory.Performance, "monitor")
-        "files" -> jump(TopLevelCategory.Files, "local")
-        "media" -> jump(TopLevelCategory.Tools, "cast")
-        "toolbox" -> jump(TopLevelCategory.Tools, "toolbox")
-        "automation" -> jump(TopLevelCategory.Tools, "automation")
-        "ai" -> jump(TopLevelCategory.Tools, "ai")
+        "apps" -> jump(TopLevelCategory.Overview, "apps")
+        "optimizer" -> openToolWindow(context, "qgo")
+        "monitor" -> jump(TopLevelCategory.Overview, "monitor")
+        "files" -> openToolWindow(context, "omnifiles")
+        "media", "toolbox", "automation", "ai" -> jump(TopLevelCategory.Tools, "home")
         "settings" -> jump(TopLevelCategory.Settings, "settings")
     }
 }

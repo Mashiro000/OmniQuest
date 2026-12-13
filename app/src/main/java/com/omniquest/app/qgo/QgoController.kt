@@ -3,7 +3,6 @@ package com.omniquest.app.qgo
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -181,9 +180,11 @@ internal class QgoController(
         if (cfg.autoCleanRamOnLaunch && commandGateway.isConnected) {
             cleanBackgroundMemory()
         }
+        val coldStopped = forceStopForColdStartIfEligible(packageName, appLabel)
         val profile = cfg.gameProfiles[packageName]
         if (profile != null && commandGateway.isConnected) {
-            applyProfileInternal(profile, appLabel, "启动游戏前自动应用")
+            val applyReason = if (coldStopped) "冷启动前强停旧进程并写入属性" else "启动游戏前写入属性"
+            applyProfileInternal(profile, appLabel, applyReason)
         }
         if (cfg.autoRecordSession) {
             startSessionRecording(packageName, appLabel, profile?.tier?.badge ?: "默认")
@@ -192,11 +193,41 @@ internal class QgoController(
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (intent != null) {
             mainHandler.post { runCatching { context.startActivity(intent) } }
-            Result.success("已启动 $appLabel")
+            Result.success(if (coldStopped) "已冷启动 $appLabel（旧进程已结束，参数将在 VrApi 初始化时生效）" else "已启动 $appLabel")
         } else {
             commandGateway.runShell("monkey -p $packageName -c android.intent.category.LAUNCHER 1", "QGO")
-                .map { "已通过 Shizuku 启动 $appLabel" }
+                .map { if (coldStopped) "已通过 Shizuku 冷启动 $appLabel" else "已通过 Shizuku 启动 $appLabel" }
         }
+    }
+
+    /**
+     * 仅针对非系统/非自身的第三方目标应用执行 `am force-stop`，确保 OpenXR/VrApi 重新初始化并读取新属性。
+     */
+    private suspend fun forceStopForColdStartIfEligible(packageName: String, appLabel: String): Boolean {
+        if (!commandGateway.isConnected) return false
+        if (packageName.isBlank() || packageName == context.packageName || packageName == QgoConfig.PACKAGE_HOME) return false
+        val isSystem = runCatching {
+            val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
+            (flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+        }.getOrDefault(false)
+        if (isSystem) return false
+
+        val stopRes = commandGateway.forceStopPackage(packageName)
+        if (stopRes.isSuccess) {
+            delay(250L)
+            appendLog(
+                QgoApplyLog(
+                    packageName = packageName,
+                    appLabel = appLabel,
+                    profileBadge = "冷启动",
+                    reason = "已执行 am force-stop 结束旧进程，确保 VrApi 重新读取画质属性",
+                    success = true
+                )
+            )
+            return true
+        }
+        return false
     }
 
     private suspend fun applyProfileInternal(
@@ -237,6 +268,10 @@ internal class QgoController(
             applied["debug.oculus.adrenoboost"] = if (profile.adrenoBoost) "1" else "0"
             applied["debug.oculus.foveation.level"] = profile.ffrLevel?.value?.toString().orEmpty()
             applied["debug.oculus.foveation.dynamic"] = profile.dynamicFfr?.let { if (it) "1" else "0" }.orEmpty()
+            applied["debug.oculus.layerFilter"] = profile.sharpeningMode.propValue
+            applied["debug.oculus.dynResScaler"] = if (profile.disableDrs) "1.0" else ""
+            applied["debug.oculus.forceSpaceWarp"] = if (profile.disableAppSw) "0" else ""
+            applied["debug.oculus.adaptiveSpaceWarp"] = if (profile.disableAppSw) "0" else ""
         }
 
         val cmd = applied.entries.joinToString(" && ") { (k, v) -> "setprop $k \"$v\"" }
@@ -285,6 +320,10 @@ internal class QgoController(
             }
         }
 
+        if (profile.tier != QgoTier.ORIGINAL && !reason.contains("冷启动")) {
+            warnings += "系统属性已写入，需冷启动目标 VR 应用后在 VrApi / 合成器生效"
+        }
+
         val log = QgoApplyLog(
             packageName = profile.packageName,
             appLabel = appLabel,
@@ -304,7 +343,7 @@ internal class QgoController(
             )
         }
         if (_config.value.showApplyToast) {
-            showToast("OmniBoost 已应用：$appLabel · ${profile.tier.badge} (${profile.compactSummary()})")
+            showToast("OmniBoost 已写入属性：$appLabel · ${profile.tier.badge}（冷启动生效）")
         }
         return Result.success(log)
     }
@@ -405,12 +444,8 @@ internal class QgoController(
 
     fun toggleHud(show: Boolean) {
         mainHandler.post {
-            val intent = Intent(context, SpatialOverlayService::class.java)
-                .setAction(if (show) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-                else context.startService(intent)
-            }
+            val action = if (show) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD
+            runCatching { SpatialOverlayService.request(context, action) }
         }
     }
 
@@ -672,7 +707,11 @@ internal class QgoController(
             "debug.oculus.gpuLevel",
             "debug.oculus.adrenoboost",
             "debug.oculus.foveation.level",
-            "debug.oculus.foveation.dynamic"
+            "debug.oculus.foveation.dynamic",
+            "debug.oculus.layerFilter",
+            "debug.oculus.dynResScaler",
+            "debug.oculus.forceSpaceWarp",
+            "debug.oculus.adaptiveSpaceWarp"
         )
 
         private val OCULUS_CAPTURE_KEYS = listOf(

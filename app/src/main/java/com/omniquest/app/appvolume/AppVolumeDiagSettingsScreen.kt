@@ -267,9 +267,23 @@ internal fun VolumeSettingsTab(
 ) {
     val context = LocalContext.current
     val tokens = LocalSpatialTokens.current
+    val keyMapper = vm.container.keyMapper
+    val kmConfig by keyMapper.config.collectAsState()
+    val kmRuntime by keyMapper.runtimeState.collectAsState()
     var subTab by remember { mutableIntStateOf(0) } // 0=服务与偏好, 1=快捷与高级音频, 2=备份与关于
     var backupText by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<VolumeBackupPreview?>(null) }
+    var selectedTriggerType by remember { mutableStateOf(com.omniquest.app.keymapper.KeyTriggerType.SHORT_PRESS) }
+    var recordingHotkey by remember { mutableStateOf(false) }
+    var pendingConflict by remember { mutableStateOf<Pair<Int, List<com.omniquest.app.keymapper.KeyMappingRule>>?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            if (recordingHotkey) keyMapper.stopRecordingKey()
+        }
+    }
+
+    val boundRule = remember(kmConfig.rules) { keyMapper.findVolumeOverlayRule() }
 
     CategoryList {
         item {
@@ -288,10 +302,14 @@ internal fun VolumeSettingsTab(
                 item {
                     SectionCard(title = "6.1 服务与权限") {
                         InfoRow("内置 Shizuku", if (runtime.shizukuConnected) "已授权并运行" else "未启动", valueColor = if (runtime.shizukuConnected) tokens.accentGreen else tokens.accentAmber)
-                        InfoRow("跨应用悬浮窗权限（用于快捷面板）", if (runtime.overlayGranted) "已授予" else "可选", valueColor = if (runtime.overlayGranted) tokens.accentGreen else tokens.textSecondary)
+                        InfoRow("跨应用悬浮窗权限（用于独立音量弹窗）", if (runtime.overlayGranted) "已授予" else "未授予", valueColor = if (runtime.overlayGranted) tokens.accentGreen else tokens.accentAmber)
+                        InfoRow("全局热键与键盘控制（OmniKey 无障碍）", if (kmRuntime.fullyActive) "运行中" else "未启用", valueColor = if (kmRuntime.fullyActive) tokens.accentGreen else tokens.accentAmber)
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SpatialActionButton(text = "打开 Shizuku", icon = Icons.Rounded.Security, accent = tokens.accentGreen, compact = true, onClick = { openToolWindow(context, "shizuku") })
+                            if (!runtime.overlayGranted) {
+                                SpatialActionButton(text = "授予悬浮窗权限", accent = tokens.accentAmber, compact = true, onClick = { vm.openPermission("overlay") })
+                            }
                             SpatialActionButton(text = "重新应用已保存配置", icon = Icons.Rounded.Refresh, compact = true, onClick = {
                                 controller.reapplyAllSavedVolumes()
                                 vm.showNotice("已重新下发所有已保存音量配置")
@@ -326,7 +344,19 @@ internal fun VolumeSettingsTab(
 
             1 -> {
                 item {
-                    SectionCard(title = "6.3 快捷入口与面板") {
+                    SectionCard(
+                        title = "6.3 独立音量弹窗与全局快捷键",
+                        subtitle = "固定尺寸独立空间弹窗，不隐藏其他窗口，支持 Esc 或超时自动关闭以及 ↑↓←→ / Space 纯键盘调节"
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SpatialActionButton(
+                                text = "立即呼出独立弹窗",
+                                accent = tokens.accentBlue,
+                                compact = true,
+                                onClick = { AppVolumePopupWindowActivity.toggle(context) }
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
                         SpatialSliderRow(
                             title = "快捷面板最多显示应用数",
                             valueLabel = "${config.maxPinnedInQuickPanel} 个",
@@ -335,6 +365,121 @@ internal fun VolumeSettingsTab(
                             steps = 6,
                             onValueChange = { v -> controller.updateConfig { it.copy(maxPinnedInQuickPanel = v.roundToInt()) } }
                         )
+                        SpatialSliderRow(
+                            title = "无操作自动隐藏",
+                            valueLabel = if (config.overlayAutoHideSeconds <= 0) "不自动隐藏" else "${config.overlayAutoHideSeconds} 秒",
+                            value = config.overlayAutoHideSeconds.toFloat(),
+                            valueRange = 0f..15f,
+                            steps = 14,
+                            onValueChange = { v -> controller.updateConfig { it.copy(overlayAutoHideSeconds = v.roundToInt()) } }
+                        )
+                        SpatialToggleRow(
+                            title = "在弹窗底部显示快捷键提示",
+                            checked = config.enableQuickPanelHint,
+                            onCheckedChange = { v -> controller.updateConfig { it.copy(enableQuickPanelHint = v) } }
+                        )
+
+                        HorizontalDivider(color = tokens.divider)
+                        Spacer(Modifier.height(8.dp))
+
+                        val boundSummary = boundRule?.let { rule ->
+                            val keys = com.omniquest.app.keymapper.KeyCodeCatalog.formatTriggerKeys(rule.triggerKeyCodes)
+                            "${rule.triggerType.shortLabel} $keys" + if (rule.enabled) "" else "（已停用）"
+                        } ?: "未绑定"
+                        InfoRow("全局唤出快捷键", boundSummary, valueColor = if (boundRule?.enabled == true) tokens.accentGreen else tokens.textSecondary)
+                        InfoRow("无障碍按键服务", if (kmRuntime.fullyActive) "已启用（支持全局热键与键盘控制）" else "未启用（请先在按键映射中开启）", valueColor = if (kmRuntime.fullyActive) tokens.accentGreen else tokens.accentAmber)
+
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                com.omniquest.app.keymapper.KeyTriggerType.SHORT_PRESS,
+                                com.omniquest.app.keymapper.KeyTriggerType.DOUBLE_PRESS,
+                                com.omniquest.app.keymapper.KeyTriggerType.LONG_PRESS
+                            ).forEach { trigger ->
+                                KmSelectablePill(
+                                    label = trigger.label,
+                                    selected = selectedTriggerType == trigger,
+                                    accent = tokens.accentBlue,
+                                    onClick = { selectedTriggerType = trigger }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SpatialActionButton(
+                                text = if (recordingHotkey) "等待按键…（点击取消）" else "录制全局快捷键",
+                                accent = if (recordingHotkey) tokens.accentAmber else tokens.accentBlue,
+                                compact = true,
+                                onClick = {
+                                    if (recordingHotkey) {
+                                        keyMapper.stopRecordingKey()
+                                        recordingHotkey = false
+                                    } else {
+                                        pendingConflict = null
+                                        recordingHotkey = true
+                                        keyMapper.startRecordingKey { keyCode, _, _ ->
+                                            recordingHotkey = false
+                                            val conflicts = keyMapper.findConflictingRules(
+                                                keyCode = keyCode,
+                                                triggerType = selectedTriggerType,
+                                                excludeRuleId = boundRule?.id
+                                            )
+                                            if (conflicts.isNotEmpty()) {
+                                                pendingConflict = keyCode to conflicts
+                                            } else {
+                                                val res = keyMapper.bindVolumeOverlayHotkey(keyCode, selectedTriggerType)
+                                                vm.showNotice(res.fold({ it }, { it.message ?: "绑定失败" }))
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                            if (boundRule != null) {
+                                SpatialActionButton(
+                                    text = "清除绑定",
+                                    compact = true,
+                                    onClick = {
+                                        keyMapper.clearVolumeOverlayHotkey()
+                                        pendingConflict = null
+                                        vm.showNotice("已清除独立音量弹窗快捷键")
+                                    }
+                                )
+                            }
+                            SpatialActionButton(
+                                text = "打开按键映射",
+                                compact = true,
+                                onClick = { openToolWindow(context, "keymapper") }
+                            )
+                        }
+
+                        pendingConflict?.let { (conflictKeyCode, conflictRules) ->
+                            Spacer(Modifier.height(8.dp))
+                            val keyName = com.omniquest.app.keymapper.KeyCodeCatalog.displayName(conflictKeyCode)
+                            val names = conflictRules.joinToString("、") { it.displayTitle() }
+                            Text(
+                                text = "热键冲突：「${selectedTriggerType.shortLabel} $keyName」已被 $names 使用，是否仍要绑定？",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.accentAmber
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SpatialActionButton(
+                                    text = "仍然绑定",
+                                    accent = tokens.accentAmber,
+                                    compact = true,
+                                    onClick = {
+                                        val res = keyMapper.bindVolumeOverlayHotkey(conflictKeyCode, selectedTriggerType)
+                                        pendingConflict = null
+                                        vm.showNotice(res.fold({ it }, { it.message ?: "绑定失败" }))
+                                    }
+                                )
+                                SpatialActionButton(
+                                    text = "取消",
+                                    compact = true,
+                                    onClick = { pendingConflict = null }
+                                )
+                            }
+                        }
                     }
                 }
 

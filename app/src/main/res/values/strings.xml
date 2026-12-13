@@ -1,6 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OmniQuest</string>
-    <string name="key_mapper_service_label">OmniQuest 按键映射</string>
-    <string name="key_mapper_service_description">用于监听硬件按键（音量键、蓝牙手柄、外接键盘）并执行自定义按键映射与快捷动作</string>
+    <string name="key_mapper_service_label">@string/omnikey_name</string>
+    <string name="key_mapper_service_description">Listens for hardware key events and runs key mappings and shortcut actions.</string>
+    <string name="omnikey_name">OmniKey</string>
+    <string name="omnikey_open_home">Open OmniQuest Home</string>
+    <string name="omnikey_open_link">Open OmniLink</string>
+    <string name="omnikey_open_boost">Open OmniBoost</string>
+    <string name="omnikey_open_tool">Open a tool</string>
+    <string name="omnikey_open_settings">Open Settings</string>
+    <string name="omnikey_stop_cast">Stop active casting</string>
+    <string name="omnikey_start_monitor">Start performance HUD</string>
+    <string name="omnikey_stop_monitor">Stop performance HUD</string>
+    <string name="omnikey_switch_scene">Switch profile</string>
+    <string name="omnikey_activity_intent">Open public Intent</string>
+    <string name="omnikey_pages">OmniQuest pages</string>
+    <string name="omnikey_features">OmniQuest features</string>
+    <string name="omnikey_apps">Apps</string>
+    <string name="omnikey_shortcuts">App shortcuts</string>
+    <string name="omnikey_advanced">Advanced actions</string>
+    <string name="omnikey_reserved_keys">System and Touch inputs are available only when Android delivers key events. Missing events do not establish that the system intercepted a key.</string>
+    <string name="omnikey_app_shortcut">Start app shortcut</string>
+    <string name="omnikey_settings_title">OmniKey Settings</string>
+    <string name="omnikey_recovery">OmniKey Recovery</string>
+    <string name="omnikey_recovery_description">Mappings are suspended while this window is open. Pause all mappings to keep them paused after closing. Your rules and profiles are saved.</string>
+    <string name="omnikey_pause_all">Pause all mappings</string>
+    <string name="omnikey_resume_all">Resume all mappings</string>
+    <string name="omni_external_tool_unavailable">Unable to open this tool</string>
 </resources>

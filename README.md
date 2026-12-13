@@ -4,19 +4,19 @@
 
 OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空间启动器。在一个界面里查看设备状态、管理游戏与应用、整理文件和下载、监控性能，也能打开专门为 Quest 适配的工具，把 Android 手机带进头显，或把 Quest 画面投到浏览器。
 
-[下载 OmniQuest v1.0.0 APK](https://github.com/Mashiro000/OmniQuest/releases/tag/v1.0.0)
+[下载最新版 OmniQuest APK](https://github.com/Mashiro000/OmniQuest/releases/latest)
 
 ## Quest 3 实机截图
 
 ![OmniQuest 主界面，展示设备概览、快捷操作和实时状态](docs/screenshots/overview.jpg)
 
-| 应用抽屉 | 本地文件 |
+| 应用管理 | 文件管理 |
 | --- | --- |
-| ![OmniQuest 应用抽屉](docs/screenshots/apps.jpg) | ![OmniQuest 本地文件管理](docs/screenshots/files.jpg) |
+| ![OmniQuest 应用管理](docs/screenshots/apps.jpg) | ![OmniQuest 本地文件管理](docs/screenshots/files.jpg) |
 | **实时性能监控** | **设置中心** |
 | ![OmniQuest 实时性能监控](docs/screenshots/monitor.jpg) | ![OmniQuest 设置中心](docs/screenshots/settings.jpg) |
 
-截图直接取自 Quest 3 上运行的应用窗口。设备概览已遮盖本机网络信息。
+截图来自运行于 Quest 3 的应用窗口。设备概览和 OmniLink 中的网络信息已遮盖。
 
 ## 主界面与核心功能
 
@@ -46,6 +46,20 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 | **应用音量** | 单独调节正在发声的应用，保留系统媒体音量。可以按应用和输出设备保存预设，并用场景和规则切换。 |
 | **Omni 启动器** | 用 visionOS 风格的空间主屏幕浏览和分类启动 Quest 游戏、Android 应用和内置工具。连接手机后也能从启动器访问手机应用。 |
 
+### 工具实机截图
+
+| Shizuku | InstallerX | AppOpsNext |
+| --- | --- | --- |
+| ![Shizuku](docs/screenshots/shizuku.jpg) | ![InstallerX](docs/screenshots/installerx.jpg) | ![AppOpsNext](docs/screenshots/appopsnext.jpg) |
+| **无障碍管理** | **OmniBoost** | **OmniLink** |
+| ![无障碍管理](docs/screenshots/accessibility.jpg) | ![OmniBoost](docs/screenshots/omniboost.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
+| **OmniFiles 文件管理** | **应用音量** | **OmniKey** |
+| ![OmniFiles 文件管理](docs/screenshots/files.jpg) | ![应用音量](docs/screenshots/app-volume.jpg) | ![OmniKey](docs/screenshots/omnikey.jpg) |
+| **OmniGuard 智域守护** | **Omni 启动器** | **OmniSpace HUD** |
+| ![OmniGuard 智域守护](docs/screenshots/omniguard.jpg) | ![Omni 启动器](docs/screenshots/home.jpg) | ![OmniSpace HUD](docs/screenshots/omnispace.jpg) |
+
+OmniSpace HUD 为独立的实验模块。截图时关闭了透视背景。
+
 ## Omni 启动器主屏幕
 
 ![Omni 启动器主屏幕正视图](docs/screenshots/home.jpg)
@@ -63,7 +77,7 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 ```sh
 git clone https://github.com/Mashiro000/OmniQuest.git
 git clone https://github.com/Mashiro000/visionos-ui-for-quest.git
-git -C visionos-ui-for-quest checkout 719af46d803f185f90feda733070d789dfa301ca
+git -C visionos-ui-for-quest checkout ffe907bb0a4961eb58dab881582dc013c03ab8df
 (cd visionos-ui-for-quest && ./scripts/prepare-quest-rime.sh)
 cd OmniQuest
 ./gradlew :app:assembleDebug

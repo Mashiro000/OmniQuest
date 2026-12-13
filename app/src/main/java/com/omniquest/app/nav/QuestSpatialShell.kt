@@ -5,11 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -43,9 +38,11 @@ fun QuestSpatialScene(
 ) {
     val panelBaseColor = com.omniquest.core.designsystem.LocalSpatialTokens.current.panelBaseColor
     val shadowPad = SpatialDims.NavWindowShadowPad
-    // 规则 2：SpatialWindow 尺寸与位置永久固定，仅在内部做展开/收起宽度动画，
-    // 保证外侧左边缘纹丝不动且展开流畅无卡顿。
+    // 窗口尺寸永久固定为展开宽，避免 Horizon OS 改变 SpatialWindow 尺寸时触发 Surface 重建和居中位移卡顿；
+    // - 收起态：z = -OffsetStep.Near（立即落回主窗口后方，零延迟交还主窗口左侧点击，防止收起过程误触其他 Tab）
+    // - 展开态：z = OffsetStep.Near（上浮到主窗口前方），原位向右丝滑展开。
     val windowWidth = SpatialDims.NavPillExpandedWidth + shadowPad * 2
+    val windowZ = if (QuestNavState.navExpanded) OffsetStep.Near else -OffsetStep.Near
     val entries = TopLevelCategory.entries.size
     val windowHeight = SpatialDims.NavPillItemHeight * entries +
         SpatialDims.NavPillItemSpacing * (entries + 1) + shadowPad * 2
@@ -62,22 +59,13 @@ fun QuestSpatialScene(
                         .size(windowWidth, windowHeight)
                         // 子窗口 Start 边锚主面板 Start 边：左边缘锁死，展开只向右长。
                         .anchor(WindowAnchor(parent = WindowEdge.Start, child = WindowEdge.Start))
-                        // 往主窗口左外侧推一个「可见胶囊宽 + 标准 17dp 间距 + 投影留白」，
-                        // 让胶囊视觉上正好贴在主窗口外沿左侧。
-                        // 关键几何：窗口宽 188dp 里，胶囊只占左侧 16dp 留白之后的 68dp（收起态），
-                        // 右边还剩 ~87dp 是刻意留出来跟主窗口重叠的。窗口左边缘推到
-                        // 「标准 17dp 间距 + 收起胶囊宽 + 16dp 阴影留白」之外，
-                        // 效果就是：收起时胶囊右缘距主窗口 17dp，展开时向右长进重叠区，
-                        // 那一块正好盖住主窗口内容，双层 Haze 的模糊才有东西可糊。
-                        //
-                        // x 的正方向实测：锚在 Start 边时正 x 朝窗口外侧（左），负值往内侧跑。
                         .offset(
                             x = SpatialDims.AttachedWindowGap +
                                 SpatialDims.NavPillCollapsedWidth +
                                 shadowPad +
                                 QuestNavState.navOffsetDx.dp,
                             y = 0.dp,
-                            z = OffsetStep.Near
+                            z = windowZ
                         )
                 ) {
                     QuestNavPill(

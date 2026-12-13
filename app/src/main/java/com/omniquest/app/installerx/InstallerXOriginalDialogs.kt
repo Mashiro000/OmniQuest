@@ -150,18 +150,15 @@ internal fun OriginalStyleDialogHost(
         )
     }
     MaterialTheme(colorScheme = colorScheme) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .systemBarsPadding()
-                .padding(14.dp),
-            contentAlignment = Alignment.Center
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = p.cardBg,
+            tonalElevation = if (p.isMiuix) 0.dp else 6.dp
         ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(p.cardRadius.dp),
-                color = p.cardBg,
-                tonalElevation = if (p.isMiuix) 0.dp else 6.dp
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
             ) {
                 content()
             }

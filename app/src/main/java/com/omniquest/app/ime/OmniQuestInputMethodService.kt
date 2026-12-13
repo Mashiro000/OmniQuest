@@ -10,12 +10,15 @@ import dev.questui.QuestKeyboardLabels
 class OmniQuestInputMethodService : QuestInputMethodService() {
     override fun onCreate() {
         val prefs = getSharedPreferences("quest_ui_ime", MODE_PRIVATE)
-        if (!prefs.contains("input_mode")) {
-            prefs.edit()
-                .putString("input_mode", "ICE_PINYIN")
-                .putString("last_chinese", "ICE_PINYIN")
-                .putBoolean("chinese", true)
-                .apply()
+        if (!prefs.getBoolean("omniquest_default_pinyin_migrated", false)) {
+            val editor = prefs.edit().putBoolean("omniquest_default_pinyin_migrated", true)
+            val mode = prefs.getString("input_mode", null)
+            if (mode == null || mode == "ENGLISH") {
+                editor.putString("input_mode", "ICE_PINYIN")
+                    .putString("last_chinese", "ICE_PINYIN")
+                    .putBoolean("chinese", true)
+            }
+            editor.apply()
         }
         super.onCreate()
     }

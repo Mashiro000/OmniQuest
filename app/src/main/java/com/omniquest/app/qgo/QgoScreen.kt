@@ -2,23 +2,32 @@ package com.omniquest.app.qgo
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.MonitorHeart
@@ -29,6 +38,8 @@ import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,11 +52,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniquest.app.OmniQuestViewModel
@@ -71,10 +88,15 @@ import com.omniquest.core.model.QuestModel
 import dev.questui.QuestPrompt
 import dev.questui.QuestPromptAction
 import dev.questui.QuestPromptRole
+import dev.questui.QuestSearchField
+import dev.questui.QuestSectionHeader
 import dev.questui.QuestSegmentedControl
+import dev.questui.QuestSymbolButton
+import dev.questui.QuestSymbolButtonSize
 import dev.questui.QuestTextField
 import dev.questui.QuestTextFieldShape
 import dev.questui.QuestToggle
+import dev.questui.visionSpecularBorder
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -97,6 +119,8 @@ fun QgoScreen(vm: OmniQuestViewModel) {
     val scope = rememberCoroutineScope()
 
     var currentTab by remember { mutableStateOf(QgoNavTab.LIBRARY) }
+    var libraryGridMode by remember { mutableStateOf(true) }
+    var librarySearch by remember { mutableStateOf("") }
     var editingGamePkg by remember { mutableStateOf<String?>(null) }
     var banner by remember { mutableStateOf<String?>(null) }
 
@@ -144,8 +168,32 @@ fun QgoScreen(vm: OmniQuestViewModel) {
             onBack = { editingGamePkg = null },
             bannerMessage = banner,
             onDismissBanner = { banner = null },
+            headerLeading = {
+                if (editingGamePkg == null && currentTab == QgoNavTab.LIBRARY) {
+                    QuestSearchField(
+                        value = librarySearch,
+                        onValueChange = { librarySearch = it },
+                        label = "搜索游戏与应用",
+                        placeholder = "搜索游戏与应用",
+                        shape = QuestTextFieldShape.Pill,
+                        clearContentDescription = "清除",
+                        modifier = Modifier.width(248.dp)
+                    )
+                }
+            },
             headerActions = {
                 if (editingGamePkg == null && currentTab == QgoNavTab.LIBRARY) {
+                    VisionCircleGlassButton(
+                        contentDescription = if (libraryGridMode) "切换列表视图" else "切换宫格视图",
+                        onClick = { libraryGridMode = !libraryGridMode }
+                    ) {
+                        Icon(
+                            if (libraryGridMode) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                            contentDescription = null,
+                            tint = VisionTokens.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     VisionCircleGlassButton(contentDescription = "新建文件夹", onClick = { showCreateFolderModal = true }) {
                         Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(20.dp))
                     }
@@ -191,6 +239,8 @@ fun QgoScreen(vm: OmniQuestViewModel) {
                         runtime = runtime,
                         questModel = questModel,
                         controller = controller,
+                        search = librarySearch,
+                        gridMode = libraryGridMode,
                         onOpenGameDetail = { editingGamePkg = it },
                         onNotice = { banner = it }
                     )
@@ -280,12 +330,13 @@ private fun QgoLibraryTab(
     runtime: QgoRuntimeState,
     questModel: QuestModel,
     controller: QgoController,
+    search: String,
+    gridMode: Boolean,
     onOpenGameDetail: (String) -> Unit,
     onNotice: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var search by remember { mutableStateOf("") }
     var filterIdx by remember { mutableIntStateOf(0) } // 0=全部, 1=VR/MR, 2=2D, 3=已优化, 4=收藏
     var activeFolderId by remember { mutableStateOf<String?>(null) }
 
@@ -311,39 +362,39 @@ private fun QgoLibraryTab(
         )
     }
 
-    VisionContentList {
-        // Hero 状态卡
-        item(key = "qgo_hero") {
-            VisionHeroStatusCard(
-                icon = Icons.Rounded.RocketLaunch,
-                accent = if (runtime.privilegedReady) VisionTokens.Green else VisionTokens.Amber,
-                title = if (runtime.privilegedReady) "${questModel.displayName} 智擎引擎就绪" else "等待连接内置 Shizuku",
-                badgeText = runtime.activeAppliedBadge,
-                badgeColor = if (runtime.activeAppliedPackage != null) VisionTokens.Green else VisionTokens.Blue,
-                subtitle = buildString {
-                    append("原生单眼 ${questModel.nativeEyeWidth}×${questModel.nativeEyeHeight}")
-                    append(" · Auto-Detect ")
-                    append(if (config.autoDetectEnabled && runtime.accessibilityAutoDetectReady) "毫秒级监听中" else if (config.autoDetectEnabled) "后台守护中" else "已关闭")
-                },
-                trailing = if (!runtime.privilegedReady) {
-                    {
-                        VisionGlassActionButton("启动 Shizuku", VisionButtonStyle.Primary, onClick = { openToolWindow(context, "shizuku") })
-                    }
-                } else null
-            )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gridColumns = when {
+            maxWidth >= 680.dp -> 3
+            maxWidth >= 420.dp -> 2
+            else -> 1
         }
+        val sectionTitle = activeFolderId?.let { id -> config.folders.firstOrNull { it.id == id }?.name } ?: "已安装应用 (${filteredApps.size})"
+        val visible = remember(filteredApps) { filteredApps.take(60) }
 
-        // 搜索 + 分类筛选
-        item(key = "qgo_filter") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                QuestTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    label = "搜索游戏与应用",
-                    placeholder = "按名称或包名搜索",
-                    shape = QuestTextFieldShape.Pill,
-                    modifier = Modifier.fillMaxWidth()
+        VisionContentList {
+            // Hero 状态卡
+            item(key = "qgo_hero") {
+                VisionHeroStatusCard(
+                    icon = Icons.Rounded.RocketLaunch,
+                    accent = if (runtime.privilegedReady) VisionTokens.Green else VisionTokens.Amber,
+                    title = if (runtime.privilegedReady) "${questModel.displayName} 智擎引擎就绪" else "等待连接内置 Shizuku",
+                    badgeText = runtime.activeAppliedBadge,
+                    badgeColor = if (runtime.activeAppliedPackage != null) VisionTokens.Green else VisionTokens.Blue,
+                    subtitle = buildString {
+                        append("原生单眼 ${questModel.nativeEyeWidth}×${questModel.nativeEyeHeight}")
+                        append(" · Auto-Detect ")
+                        append(if (config.autoDetectEnabled && runtime.accessibilityAutoDetectReady) "毫秒级监听中" else if (config.autoDetectEnabled) "后台守护中" else "已关闭")
+                    },
+                    trailing = if (!runtime.privilegedReady) {
+                        {
+                            VisionGlassActionButton("启动 Shizuku", VisionButtonStyle.Primary, onClick = { openToolWindow(context, "shizuku") })
+                        }
+                    } else null
                 )
+            }
+
+            // 分类筛选
+            item(key = "qgo_filter") {
                 QuestSegmentedControl(
                     labels = listOf("全部", "VR / MR", "2D", "已优化", "收藏"),
                     selected = filterIdx,
@@ -351,65 +402,267 @@ private fun QgoLibraryTab(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-        }
 
-        // 自定义文件夹行（精简展示，点选过滤）
-        if (config.folders.isNotEmpty()) {
-            item(key = "qgo_folders") {
-                VisionGroup("自定义文件夹") {
-                    config.folders.forEachIndexed { idx, folder ->
-                        val selected = activeFolderId == folder.id
-                        VisionRow(
-                            icon = Icons.Rounded.Folder,
-                            iconTint = if (selected) VisionTokens.Green else VisionTokens.Blue,
-                            title = folder.name,
-                            subtitle = "${folder.packageNames.size} 个应用${if (selected) " · 当前筛选中" else ""}",
-                            showDivider = idx < config.folders.lastIndex,
-                            onClick = { activeFolderId = if (selected) null else folder.id },
-                            trailing = { VisionChevronTrailing(if (selected) "显示全部" else null) }
-                        )
+            // 自定义文件夹行（精简展示，点选过滤）
+            if (config.folders.isNotEmpty()) {
+                item(key = "qgo_folders") {
+                    VisionGroup("自定义文件夹") {
+                        config.folders.forEachIndexed { idx, folder ->
+                            val selected = activeFolderId == folder.id
+                            VisionRow(
+                                icon = Icons.Rounded.Folder,
+                                iconTint = if (selected) VisionTokens.Green else VisionTokens.Blue,
+                                title = folder.name,
+                                subtitle = "${folder.packageNames.size} 个应用${if (selected) " · 当前筛选中" else ""}",
+                                showDivider = idx < config.folders.lastIndex,
+                                onClick = { activeFolderId = if (selected) null else folder.id },
+                                trailing = { VisionChevronTrailing(if (selected) "显示全部" else null) }
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // 游戏列表分组表（极简行：图标 + 名称/配置摘要 + 一键启动圆形按钮 + 箭头进详情）
-        item(key = "qgo_apps") {
-            val title = activeFolderId?.let { id -> config.folders.firstOrNull { it.id == id }?.name } ?: "已安装应用 (${filteredApps.size})"
-            VisionGroup(title) {
-                if (filteredApps.isEmpty()) {
-                    VisionRow(title = "暂无匹配的应用", subtitle = "请更换筛选分类或清空搜索词")
+            if (gridMode) {
+                item(key = "qgo_grid_header") {
+                    QuestSectionHeader(
+                        title = sectionTitle,
+                        modifier = Modifier.padding(start = 12.dp, end = 8.dp)
+                    )
+                }
+                if (visible.isEmpty()) {
+                    item(key = "qgo_grid_empty") {
+                        VisionGroup {
+                            VisionRow(title = "暂无匹配的应用", subtitle = "请更换筛选分类或清空搜索词")
+                        }
+                    }
                 } else {
-                    val visible = filteredApps.take(60)
-                    visible.forEachIndexed { idx, app ->
-                        val prof = config.gameProfiles[app.packageName]
-                        val fav = app.packageName in config.favoritePackages
-                        VisionRow(
-                            icon = if (fav) Icons.Rounded.Star else Icons.Rounded.SportsEsports,
-                            iconTint = if (fav) VisionTokens.Amber else if (prof != null) VisionTokens.Green else VisionTokens.Blue,
-                            title = app.label,
-                            subtitle = prof?.let { "${it.tier.badge} · ${it.compactSummary()}" } ?: "未配置（点击进入画质与联动设置）",
-                            showDivider = idx < visible.lastIndex,
-                            onClick = { onOpenGameDetail(app.packageName) },
-                            trailing = {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (prof != null) {
-                                        VisionStatusBadge(prof.tier.badge, VisionTokens.Green)
-                                    }
-                                    VisionCircleGlassButton(contentDescription = "启动并优化", onClick = {
+                    val rows = visible.chunked(gridColumns)
+                    items(rows.size, key = { idx -> "qgo_grid_row_${rows[idx].first().packageName}" }) { rowIdx ->
+                        val rowApps = rows[rowIdx]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            rowApps.forEach { app ->
+                                val prof = config.gameProfiles[app.packageName]
+                                val fav = app.packageName in config.favoritePackages
+                                QgoAppGridCard(
+                                    app = app,
+                                    profile = prof,
+                                    isFavorite = fav,
+                                    onClick = { onOpenGameDetail(app.packageName) },
+                                    onToggleFavorite = { controller.toggleFavorite(app.packageName) },
+                                    onQuickLaunch = {
                                         scope.launch {
                                             val r = controller.launchGameWithProfile(app.packageName, app.label)
                                             onNotice(r.getOrElse { it.message ?: "启动失败" })
                                         }
-                                    }) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(20.dp))
-                                    }
-                                    VisionChevronTrailing()
-                                }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                        )
+                            repeat(gridColumns - rowApps.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
+            } else {
+                // 游戏列表分组表（应用真实图标 + 名称/配置摘要 + 一键启动圆形按钮 + 箭头进详情）
+                item(key = "qgo_apps") {
+                    VisionGroup(sectionTitle) {
+                        if (visible.isEmpty()) {
+                            VisionRow(title = "暂无匹配的应用", subtitle = "请更换筛选分类或清空搜索词")
+                        } else {
+                            visible.forEachIndexed { idx, app ->
+                                val prof = config.gameProfiles[app.packageName]
+                                VisionRow(
+                                    title = app.label,
+                                    subtitle = prof?.let { "${it.tier.badge} · ${it.compactSummary()}" } ?: "未配置（点击进入画质与联动设置）",
+                                    showDivider = idx < visible.lastIndex,
+                                    onClick = { onOpenGameDetail(app.packageName) },
+                                    leading = {
+                                        QgoAppIconBadge(
+                                            packageName = app.packageName,
+                                            label = app.label,
+                                            size = 38.dp,
+                                            cornerRadius = 10.dp
+                                        )
+                                    },
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            if (prof != null) {
+                                                VisionStatusBadge(prof.tier.badge, VisionTokens.Green)
+                                            }
+                                            VisionCircleGlassButton(contentDescription = "启动并优化", onClick = {
+                                                scope.launch {
+                                                    val r = controller.launchGameWithProfile(app.packageName, app.label)
+                                                    onNotice(r.getOrElse { it.message ?: "启动失败" })
+                                                }
+                                            }) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(20.dp))
+                                            }
+                                            VisionChevronTrailing()
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QgoAppGridCard(
+    app: InstalledAppInfo,
+    profile: QgoGameProfile?,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onQuickLaunch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val cardBg by animateColorAsState(
+        if (hovered || focused) Color.White.copy(alpha = 0.08f) else VisionTokens.TableSurface,
+        label = "QgoCardBg"
+    )
+    val shape = RoundedCornerShape(20.dp)
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(cardBg)
+            .visionSpecularBorder(20.dp, interactions)
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9.5f)
+        ) {
+            QgoAppCardCover(
+                packageName = app.packageName,
+                label = app.label,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.20f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.55f)
+                            )
+                        )
+                    )
+            )
+            // 左上角：优化档位或应用类型角标
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            ) {
+                if (profile != null) {
+                    VisionStatusBadge(profile.tier.badge, VisionTokens.Green)
+                } else {
+                    val typeLabel = when (app.displayType) {
+                        AppDisplayType.VR -> "VR"
+                        AppDisplayType.MR -> "MR"
+                        AppDisplayType.FLAT_2D -> "2D"
+                    }
+                    Text(
+                        text = typeLabel,
+                        color = VisionTokens.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            // 右上角：收藏按钮
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                QuestSymbolButton(
+                    onClick = onToggleFavorite,
+                    size = QuestSymbolButtonSize.Small,
+                    showBackground = true,
+                    contentDescription = if (isFavorite) "取消收藏" else "收藏"
+                ) { tint ->
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = null,
+                        tint = if (isFavorite) VisionTokens.Amber else tint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            QgoAppIconBadge(
+                packageName = app.packageName,
+                label = app.label,
+                size = 36.dp,
+                cornerRadius = 9.dp
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = app.label,
+                    color = VisionTokens.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = profile?.compactSummary() ?: "未配置 · 点击调优",
+                    color = VisionTokens.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            QuestSymbolButton(
+                onClick = onQuickLaunch,
+                size = QuestSymbolButtonSize.Small,
+                showBackground = true,
+                contentDescription = "快速启动 ${app.label}"
+            ) { tint ->
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -458,22 +711,50 @@ private fun QgoGameDetailScreen(
                     title = "${draft.resolutionPercent}% ($w × $h)",
                     badgeText = draft.tier.badge,
                     subtitle = draft.compactSummary(),
+                    leading = if (packageName != QgoConfig.PACKAGE_HOME) {
+                        {
+                            QgoAppIconBadge(
+                                packageName = packageName,
+                                label = appLabel,
+                                size = 48.dp,
+                                cornerRadius = 12.dp
+                            )
+                        }
+                    } else null,
                     trailing = {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             VisionGlassActionButton("保存", VisionButtonStyle.Secondary, onClick = {
                                 controller.saveGameProfile(draft)
                                 onNotice("已保存 $appLabel 的优化配置")
                             })
-                            VisionGlassActionButton("保存并应用", VisionButtonStyle.Primary, onClick = {
-                                controller.saveGameProfile(draft)
-                                scope.launch {
-                                    val res = controller.applyGameProfile(draft, appLabel, "详情页立即应用")
-                                    onNotice(res.fold(
-                                        onSuccess = { "已应用并回读验证 $appLabel (${draft.tier.badge})" },
-                                        onFailure = { "应用失败：${it.message}" }
-                                    ))
+                            VisionGlassActionButton(
+                                label = if (packageName == QgoConfig.PACKAGE_HOME) "保存并应用" else "应用",
+                                style = if (packageName == QgoConfig.PACKAGE_HOME) VisionButtonStyle.Primary else VisionButtonStyle.Secondary,
+                                onClick = {
+                                    controller.saveGameProfile(draft)
+                                    scope.launch {
+                                        val res = controller.applyGameProfile(draft, appLabel, "详情页立即应用")
+                                        onNotice(res.fold(
+                                            onSuccess = { "已写入 $appLabel 属性（${draft.tier.badge}），冷启动 VR 应用后在 VrApi 生效" },
+                                            onFailure = { "应用失败：${it.message}" }
+                                        ))
+                                    }
                                 }
-                            })
+                            )
+                            if (packageName != QgoConfig.PACKAGE_HOME) {
+                                VisionGlassActionButton(
+                                    label = "快速启动",
+                                    style = VisionButtonStyle.Primary,
+                                    icon = Icons.Rounded.PlayArrow,
+                                    onClick = {
+                                        controller.saveGameProfile(draft)
+                                        scope.launch {
+                                            val res = controller.launchGameWithProfile(packageName, appLabel)
+                                            onNotice(res.getOrElse { "启动失败：${it.message}" })
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 )
@@ -589,6 +870,56 @@ private fun QgoGameDetailScreen(
                         subtitle = "根据 GPU 负载自动调节边缘降采样强度",
                         checked = draft.dynamicFfr == true,
                         onCheckedChange = { draft = draft.copy(tier = QgoTier.CUSTOM, dynamicFfr = it) }
+                    )
+                }
+            }
+
+            // 3.5 超分与画面稳定（Quest 3 专属增强）
+            item(key = "gd_stability") {
+                val sharpenModes = QgoSharpeningMode.entries
+                VisionGroup("超分与画面稳定") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("超分与锐化", color = VisionTokens.TextPrimary, fontSize = 15.sp, modifier = Modifier.weight(0.45f))
+                            QuestSegmentedControl(
+                                labels = sharpenModes.map { it.badge },
+                                selected = sharpenModes.indexOf(draft.sharpeningMode).coerceAtLeast(0),
+                                onSelect = { idx -> draft = draft.copy(tier = QgoTier.CUSTOM, sharpeningMode = sharpenModes[idx]) },
+                                modifier = Modifier.weight(1.55f)
+                            )
+                        }
+                        Text(
+                            text = "${draft.sharpeningMode.description}（通过 debug.oculus.layerFilter 实时通知 Horizon OS 合成器）",
+                            color = VisionTokens.TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        color = VisionTokens.Divider
+                    )
+                    VisionToggleRow(
+                        title = "锁定动态分辨率 100% (禁用 DRS 降画质)",
+                        subtitle = "写入 debug.oculus.dynResScaler=1.0，防止游戏动态下调渲染分辨率导致画面发糊",
+                        checked = draft.disableDrs,
+                        showDivider = true,
+                        onCheckedChange = { draft = draft.copy(tier = QgoTier.CUSTOM, disableDrs = it) }
+                    )
+                    VisionToggleRow(
+                        title = "强制关闭 AppSW 补帧",
+                        subtitle = "写入 debug.oculus.forceSpaceWarp=0 与 adaptiveSpaceWarp=0，消除 36/45fps 果冻感与拖影",
+                        checked = draft.disableAppSw,
+                        onCheckedChange = { draft = draft.copy(tier = QgoTier.CUSTOM, disableAppSw = it) }
                     )
                 }
             }

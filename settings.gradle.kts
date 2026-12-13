@@ -38,3 +38,5 @@ project(":quest-ui").projectDir = file(
         }
     ).get()
 )
+
+include(":omnispace-hud")

@@ -4,6 +4,7 @@ import com.omniquest.core.model.cpuUsageLabel
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -20,6 +21,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.omniquest.app.OmniQuestApplication
+import com.omniquest.app.nav.QuestNavState
+import com.omniquest.core.model.DeviceTelemetry
+import com.omniquest.core.model.PerformanceOverlayConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +52,26 @@ class SpatialOverlayService : Service() {
         const val ACTION_SHOW_HUD = "com.omniquest.ACTION_SHOW_HUD"
         const val ACTION_HIDE_HUD = "com.omniquest.ACTION_HIDE_HUD"
         const val ACTION_TOGGLE_HUD = "com.omniquest.ACTION_TOGGLE_HUD"
+        private val _visible = MutableStateFlow(false)
+        val visible = _visible.asStateFlow()
+
+        fun request(context: Context, action: String) {
+            if (QuestNavState.isXrHeadset()) {
+                // Android application overlays can take over the Quest shell's display.
+                _visible.update { showing ->
+                    when (action) {
+                        ACTION_SHOW_HUD -> true
+                        ACTION_TOGGLE_HUD -> !showing
+                        else -> false
+                    }
+                }
+                return
+            }
+
+            val intent = Intent(context, SpatialOverlayService::class.java).setAction(action)
+            if (action == ACTION_HIDE_HUD) context.stopService(intent)
+            else context.startForegroundService(intent)
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -70,6 +97,10 @@ class SpatialOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (QuestNavState.isXrHeadset()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_HIDE_HUD -> {
                 removeHud()
@@ -93,7 +124,7 @@ class SpatialOverlayService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun showHudIfNeeded() {
@@ -161,27 +192,18 @@ class SpatialOverlayService : Service() {
         runCatching {
             windowManager?.addView(containerLayout, params)
             hudView = containerLayout
+            _visible.value = true
             startUpdating()
-        }
+        }.onFailure { stopSelf() }
     }
 
     private fun startUpdating() {
         val appContainer = (application as OmniQuestApplication).container
-        val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         updateJob?.cancel()
         updateJob = scope.launch {
             while (isActive) {
                 val cfg = appContainer.settingsRepository.overlayConfigFlow.first()
-                val t = appContainer.latestTelemetry.value
-                val parts = mutableListOf<String>()
-                parts += fmt.format(Date())
-                if (cfg.showFps) parts += "${t.currentRefreshRateHz.toInt()}Hz"
-                if (cfg.showCpu) parts += "CPU ${t.cpuUsageLabel}"
-                if (cfg.showGpu) parts += "GPU ${t.gpuUsagePercent?.toInt() ?: 0}%"
-                if (cfg.showMemory) parts += "RAM ${t.ramUsedBytes / (1024 * 1024)}MB"
-                if (cfg.showBattery) parts += "BAT ${t.batteryPercent}%"
-                if (cfg.showTemp) parts += "${"%.1f".format(t.batteryTempC)}°C"
-                textView?.text = parts.joinToString("  ·  ")
+                textView?.text = formatPerformanceHud(cfg, appContainer.latestTelemetry.value)
                 hudView?.alpha = cfg.opacity.coerceIn(0.35f, 1.0f)
                 delay(cfg.sampleIntervalMs.coerceIn(500L, 5000L))
             }
@@ -192,6 +214,7 @@ class SpatialOverlayService : Service() {
         updateJob?.cancel()
         hudView?.let { runCatching { windowManager?.removeView(it) } }
         hudView = null
+        if (!QuestNavState.isXrHeadset()) _visible.value = false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -201,4 +224,18 @@ class SpatialOverlayService : Service() {
         scope.cancel()
         super.onDestroy()
     }
+}
+
+
+internal fun formatPerformanceHud(config: PerformanceOverlayConfig, telemetry: DeviceTelemetry): String {
+    val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    return buildList {
+        add(fmt.format(Date()))
+        if (config.showFps) add("${telemetry.currentRefreshRateHz.toInt()} Hz")
+        if (config.showCpu) add("CPU ${telemetry.cpuUsageLabel}")
+        if (config.showGpu) add("GPU ${telemetry.gpuUsagePercent?.toInt() ?: 0}%")
+        if (config.showMemory) add("RAM ${telemetry.ramUsedBytes / (1024 * 1024)} MB")
+        if (config.showBattery) add("电量 ${telemetry.batteryPercent}%")
+        if (config.showTemp) add("${"%.1f".format(telemetry.batteryTempC)} °C")
+    }.joinToString("  ·  ")
 }

@@ -4,19 +4,19 @@ English · [简体中文](README.md)
 
 OmniQuest is a headset management app and spatial launcher for **Meta Quest and Horizon OS**. Check device status, manage games and apps, organize files and downloads, and monitor performance from one interface. Quest-specific tools also let you use an Android phone from inside the headset or cast your Quest view to a browser.
 
-[Download OmniQuest v1.0.0](https://github.com/Mashiro000/OmniQuest/releases/tag/v1.0.0)
+[Download the latest OmniQuest APK](https://github.com/Mashiro000/OmniQuest/releases/latest)
 
 ## Quest 3 screenshots
 
 ![OmniQuest dashboard with device status and quick actions](docs/screenshots/overview.jpg)
 
-| App drawer | Local files |
+| App management | File manager |
 | --- | --- |
-| ![OmniQuest app drawer](docs/screenshots/apps.jpg) | ![OmniQuest file manager](docs/screenshots/files.jpg) |
+| ![OmniQuest app management](docs/screenshots/apps.jpg) | ![OmniQuest file manager](docs/screenshots/files.jpg) |
 | **Live performance monitor** | **Settings** |
 | ![OmniQuest live performance monitor](docs/screenshots/monitor.jpg) | ![OmniQuest settings](docs/screenshots/settings.jpg) |
 
-These screenshots were captured directly from app windows running on a Quest 3. Local network details are redacted in the dashboard screenshot.
+These screenshots were captured on Quest 3. Network details are redacted in the dashboard and OmniLink screenshots.
 
 ## Dashboard and core features
 
@@ -46,6 +46,20 @@ Quest 3 is the primary device used for hardware testing. Available metrics and p
 | **Per-app volume** | Adjust the volume of individual apps while keeping system media volume independent. Save presets by app and output device and switch them with scenes and rules. |
 | **Omni Launcher** | Browse and launch Quest games, Android apps, and built-in tools from a visionOS-style home screen. When a phone is paired, the launcher can also open its apps. |
 
+### Quest 3 tool screenshots
+
+| Shizuku | InstallerX | AppOpsNext |
+| --- | --- | --- |
+| ![Shizuku](docs/screenshots/shizuku.jpg) | ![InstallerX](docs/screenshots/installerx.jpg) | ![AppOpsNext](docs/screenshots/appopsnext.jpg) |
+| **Accessibility Manager** | **OmniBoost** | **OmniLink** |
+| ![Accessibility Manager](docs/screenshots/accessibility.jpg) | ![OmniBoost](docs/screenshots/omniboost.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
+| **OmniFiles** | **Per-app Volume** | **OmniKey** |
+| ![OmniFiles](docs/screenshots/files.jpg) | ![Per-app Volume](docs/screenshots/app-volume.jpg) | ![OmniKey](docs/screenshots/omnikey.jpg) |
+| **OmniGuard** | **Omni Launcher** | **OmniSpace HUD** |
+| ![OmniGuard](docs/screenshots/omniguard.jpg) | ![Omni Launcher](docs/screenshots/home.jpg) | ![OmniSpace HUD](docs/screenshots/omnispace.jpg) |
+
+OmniSpace HUD is a separate prototype. Passthrough was disabled for its screenshot.
+
 ## Omni Launcher home screen
 
 ![Front-on view of the Omni Launcher home screen](docs/screenshots/home.jpg)
@@ -63,7 +77,7 @@ You need JDK 21, Android SDK Platform 36, Android NDK r28c (`28.2.13676358`), an
 ```sh
 git clone https://github.com/Mashiro000/OmniQuest.git
 git clone https://github.com/Mashiro000/visionos-ui-for-quest.git
-git -C visionos-ui-for-quest checkout 719af46d803f185f90feda733070d789dfa301ca
+git -C visionos-ui-for-quest checkout ffe907bb0a4961eb58dab881582dc013c03ab8df
 (cd visionos-ui-for-quest && ./scripts/prepare-quest-rime.sh)
 cd OmniQuest
 ./gradlew :app:assembleDebug

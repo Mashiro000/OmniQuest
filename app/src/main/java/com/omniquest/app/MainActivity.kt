@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import com.omniquest.app.keymapper.KeyMapperRecoveryWindow
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -57,6 +61,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.omniquest.app.nav.QuestNavShell
 import com.omniquest.app.nav.QuestNavState
 import com.omniquest.app.nav.SubNav
+import com.omniquest.app.nav.localizedLabel
 import com.omniquest.app.nav.TopLevelCategory
 import com.omniquest.app.service.ScreenCastService
 import com.omniquest.app.ui.CategoryContent
@@ -85,6 +90,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (vm.container.keyMapper.handleActivityGenericMotionEvent(ev)) {
+            return true
+        }
         if (ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_ENTER ||
             ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_MOVE ||
             ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_EXIT
@@ -102,6 +110,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         applyIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            vm.updateChecker.check()
+        }
     }
 
     private fun applyIntent(intent: Intent?) {
@@ -158,6 +169,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) vm.updateChecker.check()
+        lifecycleScope.launch(Dispatchers.IO) {
+            KeyMapperRecoveryWindow.publishShortcut(applicationContext)
+        }
         com.omniquest.app.homescreen.HomeAppCatalog.start(this)
         applyIntent(intent)
         val spatialWindow = QuestNavState.isXrHeadset()
@@ -205,17 +220,23 @@ class MainActivity : ComponentActivity() {
                 sidebarOpacity = s.sidebarOpacity,
                 ambientColor = ambientColor
             ) {
+                com.omniquest.app.update.UpdateDialog(vm)
                 CompositionLocalProvider(LocalAmbientGlassStatus provides ambientStatus) {
-                    Shell(
-                        vm = vm,
-                        onRequestCast = {
-                            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                            castLauncher.launch(mpm.createScreenCaptureIntent())
-                        },
-                        onStopCast = {
-                            stopService(Intent(this, ScreenCastService::class.java))
+                    Column(Modifier.fillMaxSize()) {
+                        if (spatialWindow) com.omniquest.app.ui.PerformanceHudBar(vm)
+                        Box(Modifier.weight(1f)) {
+                            Shell(
+                                vm = vm,
+                                onRequestCast = {
+                                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                    castLauncher.launch(mpm.createScreenCaptureIntent())
+                                },
+                                onStopCast = {
+                                    stopService(Intent(this@MainActivity, ScreenCastService::class.java))
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -292,15 +313,14 @@ private fun Shell(
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val toolsHome = category == TopLevelCategory.Tools && subSection == "home"
                     val ownsLayout = category == TopLevelCategory.Settings || toolsHome
-                    val hasSubNav = category != TopLevelCategory.Tools && category.subNav.size > 1 &&
-                        !(category == TopLevelCategory.Apps && subSection == "drawer")
+                    val hasSubNav = category != TopLevelCategory.Tools && category.subNav.size > 1
                     val showSidebar = hasSubNav && maxWidth >= 820.dp
                     BackHandler(category == TopLevelCategory.Tools && !toolsHome) { QuestNavState.selectSub("home") }
                     Row(Modifier.fillMaxSize()) {
                         if (showSidebar) {
                             SpatialCategorySidebar(
                                 title = category.label,
-                                items = category.subNav.map { SpatialSidebarItem(it.id, it.label, it.icon, group = it.group) },
+                                items = category.subNav.map { SpatialSidebarItem(it.id, it.localizedLabel(), it.icon, group = it.group) },
                                 selectedId = subSection,
                                 onSelect = QuestNavState::selectSub
                             )
@@ -321,7 +341,7 @@ private fun Shell(
                         ) {
                             if (!ownsLayout) {
                                 if (category == TopLevelCategory.Tools) {
-                                    dev.questui.QuestNavigationBar(category.subNav.first { it.id == subSection }.label,
+                                    dev.questui.QuestNavigationBar(category.subNav.first { it.id == subSection }.localizedLabel(),
                                         navigation = {
                                             dev.questui.VisionGlassButton(onClick = { QuestNavState.selectSub("home") }) {
                                                 Text("返回工具", Modifier.padding(12.dp))
@@ -330,9 +350,6 @@ private fun Shell(
                                 } else PageHeader(category, subSection, vm, t, showSidebar)
                             }
                             if (hasSubNav && !showSidebar) DrawerNavigation(category.subNav, subSection)
-                            if (category == TopLevelCategory.Apps && subSection == "drawer") {
-                                DrawerNavigation(category.subNav.drop(1))
-                            }
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 pageState.SaveableStateProvider("${category.id}/$subSection") {
                                     CategoryContent(
@@ -351,7 +368,7 @@ private fun Shell(
                 }
 
                 toast?.let {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)) {
                         SpatialOrnamentContainer(frosted = true) {
                             Text(
                                 it,
@@ -362,57 +379,6 @@ private fun Shell(
                         }
                     }
                 }
-
-                // 规则 1 + interface-patterns：常用跨页操作放主窗口底部居中的悬浮工具栏（Ornament），
-                // 与窗口底边重叠 20dp。它消费主窗口自己的 HazeState，是主窗口内双层磨砂的消费方：
-                // 内容从它下面穿过，模糊才有真实输入；这也是它必须贴在内容之上而不是挤占内容高度的原因。
-                BottomFloatingToolbar(
-                    actions = listOf(
-                        ToolbarAction(
-                            id = "quick",
-                            label = "快捷操作",
-                            icon = Icons.Rounded.Bolt,
-                            onClick = {
-                                QuestNavState.navigate(TopLevelCategory.Overview, "quick")
-                            }
-                        ),
-                        ToolbarAction(
-                            id = "apps",
-                            label = "应用",
-                            icon = Icons.Rounded.Apps,
-                            onClick = {
-                                QuestNavState.navigate(TopLevelCategory.Apps, "drawer")
-                            }
-                        ),
-                        ToolbarAction(
-                            id = "monitor",
-                            label = "性能监控",
-                            icon = Icons.Rounded.Speed,
-                            onClick = {
-                                QuestNavState.navigate(TopLevelCategory.Performance, "monitor")
-                            }
-                        ),
-                        ToolbarAction(
-                            id = "cast",
-                            label = "投屏",
-                            icon = Icons.Rounded.Cast,
-                            onClick = {
-                                QuestNavState.navigate(TopLevelCategory.Tools, "cast")
-                            }
-                        ),
-                        ToolbarAction(
-                            id = "settings",
-                            label = "设置",
-                            icon = Icons.Rounded.Settings,
-                            onClick = {
-                                QuestNavState.navigate(TopLevelCategory.Settings, "settings")
-                            }
-                        )
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = SpatialDims.ToolbarBottomOverlap)
-                )
             }
         }
     }
@@ -426,60 +392,10 @@ private fun DrawerNavigation(items: List<SubNav>, current: String? = null) {
     ) {
         items(items, key = { it.id }) { item ->
             com.omniquest.core.designsystem.SpatialActionButton(
-                text = item.label,
+                text = item.localizedLabel(),
                 enabled = item.id != current,
                 onClick = { QuestNavState.selectSub(item.id) }
             )
-        }
-    }
-}
-
-/** 底部悬浮工具栏的单个动作。 */
-private data class ToolbarAction(
-    val id: String,
-    val label: String,
-    val icon: ImageVector,
-    val onClick: () -> Unit
-)
-
-/**
- * 主窗口底部居中的悬浮工具栏（Ornament）。
- *
- * 规则 1：常用跨页操作放这里；规则 3：热区至少 48dp、相邻控件至少 4dp 间距。
- * 材质是主窗口内的双层 Haze：内容列是 `hazeSource`，本容器是 `hazeEffect` 消费方。
- */
-@Composable
-private fun BottomFloatingToolbar(
-    actions: List<ToolbarAction>,
-    modifier: Modifier = Modifier
-) {
-    val tokens = LocalSpatialTokens.current
-    SpatialOrnamentContainer(modifier = modifier, cornerRadius = SpatialDims.PanelCornerRadius, frosted = true) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            actions.forEach { action ->
-                val interaction = remember { MutableInteractionSource() }
-                val hovered by interaction.collectIsHoveredAsState()
-                Box(
-                    modifier = Modifier
-                        .size(SpatialDims.MinTouchTarget)
-                        .clip(SpatialPillShape)
-                        .background(if (hovered) tokens.hoverFill else Color.Transparent)
-                        .hoverable(interaction)
-                        .clickable(interactionSource = interaction, indication = null) { action.onClick() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = action.icon,
-                        contentDescription = action.label,
-                        tint = if (hovered) tokens.textPrimary else tokens.textSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
         }
     }
 }
@@ -493,7 +409,7 @@ private fun PageHeader(
     showSidebar: Boolean
 ) {
     val tokens = LocalSpatialTokens.current
-    val subLabel = category.subNav.firstOrNull { it.id == subSection }?.label
+    val subLabel = category.subNav.firstOrNull { it.id == subSection }?.localizedLabel()
     Row(
         modifier = Modifier
             .fillMaxWidth()

@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <permission
+        android:name="${applicationId}.permission.EMBED_HOME_SCREEN"
+        android:protectionLevel="signature" />
+
     <!-- Network & Local Discovery -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -40,6 +44,8 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DUMP"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -53,6 +59,10 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="com.oculus.intent.category.VR" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.omniquest.intent.category.TOOL" />
         </intent>
     </queries>
 
@@ -139,7 +149,7 @@
                 android:value="true" />
             <layout
                 android:defaultWidth="188dp"
-                android:defaultHeight="436dp" />
+                android:defaultHeight="212dp" />
         </activity>
 
         <!-- Background Daemon: Auto-Optimizer, Automation Engine, Telemetry, Downloads -->
@@ -161,6 +171,64 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Spatial performance monitor overlay, control center and floating widgets" />
         </service>
+
+        <!-- Standalone Fixed-Size App Volume Popup Window -->
+        <activity
+            android:name=".appvolume.AppVolumePopupWindowActivity"
+            android:label="应用音量"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.appvolume.popup"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="440dp"
+                android:defaultHeight="460dp"
+                android:minWidth="440dp"
+                android:minHeight="460dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <!-- OmniFiles 独立固定大小「简介（Get Info）」窗口（不可调整大小、无边框无高光） -->
+        <activity
+            android:name=".omnifiles.OmniFileInfoWindowActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.omnifiles.info"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="400dp"
+                android:defaultHeight="580dp"
+                android:minWidth="400dp"
+                android:minHeight="580dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <!-- OmniFiles 独立图片查看窗口（按图片实际宽高比启动，无边框无高光） -->
+        <activity
+            android:name=".omnifiles.OmniImageViewerWindowActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.omnifiles.imageviewer"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="680dp"
+                android:defaultHeight="520dp"
+                android:minWidth="320dp"
+                android:minHeight="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
 
         <!-- Screen Casting / MediaProjection Service -->
         <service
@@ -285,7 +353,7 @@
 
         <activity
             android:name=".ui.KeyMapperMainWindow"
-            android:label="按键映射"
+            android:label="@string/omnikey_name"
             android:exported="false"
             android:resizeableActivity="true"
             android:launchMode="singleTask"
@@ -314,6 +382,49 @@
         </activity>
 
         <activity
+            android:name=".ui.AccessibilityManagerMainWindow"
+            android:label="无障碍管理"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.accessibility.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
+                android:minWidth="640dp" android:minHeight="480dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".ui.OmniGuardMainWindow"
+            android:label="智域守护"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.omniguard.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
+                android:minWidth="640dp" android:minHeight="480dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <service
+            android:name=".accessibility.AccessibilityKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep accessibility services active and recover crashed services" />
+        </service>
+
+        <receiver
+            android:name=".accessibility.AccessibilityTimerReceiver"
+            android:exported="false" />
+
+        <activity
             android:name=".homescreen.HomeScreenWindow"
             android:label="Omni启动器"
             android:exported="false"
@@ -325,6 +436,20 @@
                 android:minWidth="1440dp" android:minHeight="720dp" />
         </activity>
 
+        <service
+            android:name=".homescreen.SpatialAppBridgeService"
+            android:exported="true"
+            android:permission="${applicationId}.permission.EMBED_HOME_SCREEN" />
+
+        <activity
+            android:name=".homescreen.EmbeddedHomeScreenWindow"
+            android:allowEmbedded="true"
+            android:exported="true"
+            android:permission="${applicationId}.permission.EMBED_HOME_SCREEN"
+            android:resizeableActivity="true"
+            android:theme="@style/QuestTransparentWindow"
+            android:taskAffinity="${applicationId}.embeddedHomeScreen" />
+
         <activity
             android:name=".homescreen.HomeMenuSettingsWindow"
             android:label="Omni启动器设置"
@@ -335,6 +460,25 @@
             android:taskAffinity="${applicationId}.homeMenuSettings">
             <layout android:defaultWidth="860dp" android:defaultHeight="620dp"
                 android:minWidth="740dp" android:minHeight="520dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <!-- OmniFiles: Apple visionOS Files-inspired Standalone File Manager -->
+        <activity
+            android:name=".ui.OmniFilesMainWindow"
+            android:label="OmniFiles 文件管理"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.omnifiles.main"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="1180dp"
+                android:defaultHeight="700dp"
+                android:minWidth="880dp"
+                android:minHeight="580dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
@@ -483,12 +627,12 @@
             android:enabled="false"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:resizeableActivity="true"
+            android:resizeableActivity="false"
             android:taskAffinity="${applicationId}.installerx"
             android:theme="@style/Theme.OmniQuest.SpatialGlass"
             android:windowSoftInputMode="adjustResize">
-            <layout android:defaultWidth="540dp" android:defaultHeight="640dp"
-                android:minWidth="320dp" android:minHeight="320dp" />
+            <layout android:defaultWidth="460dp" android:defaultHeight="640dp"
+                android:minWidth="460dp" android:minHeight="640dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
             <intent-filter>
@@ -535,12 +679,12 @@
             android:documentLaunchMode="always"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:resizeableActivity="true"
+            android:resizeableActivity="false"
             android:taskAffinity="${applicationId}.installerx"
             android:theme="@style/Theme.OmniQuest.SpatialGlass"
             android:windowSoftInputMode="adjustResize">
-            <layout android:defaultWidth="540dp" android:defaultHeight="640dp"
-                android:minWidth="320dp" android:minHeight="320dp" />
+            <layout android:defaultWidth="460dp" android:defaultHeight="640dp"
+                android:minWidth="460dp" android:minHeight="640dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
@@ -554,8 +698,8 @@
             android:taskAffinity="${applicationId}.installerx"
             android:theme="@style/Theme.OmniQuest.SpatialGlass"
             android:windowSoftInputMode="adjustResize">
-            <layout android:defaultWidth="320dp" android:defaultHeight="283dp"
-                android:minWidth="320dp" android:minHeight="283dp" />
+            <layout android:defaultWidth="380dp" android:defaultHeight="540dp"
+                android:minWidth="380dp" android:minHeight="540dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
@@ -567,12 +711,12 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:permission="android.permission.INSTALL_PACKAGES"
-            android:resizeableActivity="true"
+            android:resizeableActivity="false"
             android:taskAffinity="${applicationId}.installerx"
             android:theme="@style/Theme.OmniQuest.SpatialGlass"
             android:windowSoftInputMode="adjustResize">
-            <layout android:defaultWidth="540dp" android:defaultHeight="640dp"
-                android:minWidth="320dp" android:minHeight="320dp" />
+            <layout android:defaultWidth="460dp" android:defaultHeight="640dp"
+                android:minWidth="460dp" android:minHeight="640dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
             <intent-filter>
@@ -589,12 +733,12 @@
             android:enabled="false"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:resizeableActivity="true"
+            android:resizeableActivity="false"
             android:taskAffinity="${applicationId}.installerx"
             android:theme="@style/Theme.OmniQuest.SpatialGlass"
             android:windowSoftInputMode="adjustResize">
-            <layout android:defaultWidth="380dp" android:defaultHeight="400dp"
-                android:minWidth="320dp" android:minHeight="320dp" />
+            <layout android:defaultWidth="380dp" android:defaultHeight="460dp"
+                android:minWidth="380dp" android:minHeight="460dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
             <intent-filter>
@@ -693,6 +837,20 @@
                 android:defaultWidth="544dp"
                 android:minHeight="331dp"
                 android:minWidth="544dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".keymapper.KeyMapperRecoveryWindow"
+            android:label="@string/omnikey_recovery"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.keymapper.recovery"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout android:defaultWidth="900dp" android:defaultHeight="520dp"
+                android:minWidth="580dp" android:minHeight="380dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>

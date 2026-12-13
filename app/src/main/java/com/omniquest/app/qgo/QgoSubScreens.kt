@@ -135,6 +135,14 @@ internal fun QgoProfilesTab(
                             title = entry.gameTitle,
                             subtitle = "${best?.compactSummary().orEmpty()} · ${entry.notes}",
                             showDivider = idx < catalog.lastIndex,
+                            leading = {
+                                QgoAppIconBadge(
+                                    packageName = entry.packageName,
+                                    label = entry.gameTitle,
+                                    size = 36.dp,
+                                    cornerRadius = 9.dp
+                                )
+                            },
                             trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (!isInstalled) VisionStatusBadge("未安装", VisionTokens.TextSecondary)
@@ -283,6 +291,7 @@ internal fun QgoHudTab(
     onNotice: (String) -> Unit
 ) {
     val overlayCfg by vm.overlayConfig.collectAsState()
+    val hudVisible by com.omniquest.app.service.SpatialOverlayService.visible.collectAsState()
     val config by controller.config.collectAsState()
     val runtime by controller.runtime.collectAsState()
     var inspectingReport by remember { mutableStateOf<QgoSessionReport?>(null) }
@@ -292,25 +301,20 @@ internal fun QgoHudTab(
             item(key = "hud_hero") {
                 VisionHeroStatusCard(
                     icon = Icons.Rounded.MonitorHeart,
-                    accent = if (overlayCfg.enabled) VisionTokens.Green else VisionTokens.Blue,
-                    title = if (overlayCfg.enabled) "性能浮窗 HUD 运行中" else "性能浮窗 HUD 已关闭",
+                    accent = if (hudVisible) VisionTokens.Green else VisionTokens.Blue,
+                    title = if (hudVisible) "性能浮窗 HUD 运行中" else "性能浮窗 HUD 已关闭",
                     badgeText = if (runtime.isRecordingSession) "复盘录制中" else null,
                     badgeColor = VisionTokens.Red,
                     subtitle = if (runtime.isRecordingSession) {
                         "正在记录：${runtime.recordingSessionLabel}"
                     } else {
-                        "实时显示 FPS、CPU/GPU 负载、温度与电量，支持游戏结束后生成单局帧率功耗复盘"
+                        "显示刷新率、CPU/GPU 负载、温度与电量；Quest 上固定在 OmniQuest 主窗口顶部"
                     },
                     trailing = {
                         VisionGlassActionButton(
-                            label = if (overlayCfg.enabled) "关闭浮窗" else "立即显示",
-                            style = if (overlayCfg.enabled) VisionButtonStyle.Destructive else VisionButtonStyle.Primary,
-                            onClick = {
-                                val next = !overlayCfg.enabled
-                                vm.updateOverlayConfig(overlayCfg.copy(enabled = next))
-                                controller.toggleHud(next)
-                                onNotice(if (next) "已显示性能浮窗 HUD" else "已关闭性能浮窗 HUD")
-                            }
+                            label = if (hudVisible) "关闭浮窗" else "立即显示",
+                            style = if (hudVisible) VisionButtonStyle.Destructive else VisionButtonStyle.Primary,
+                            onClick = { vm.setPerformanceHudVisible(!hudVisible) }
                         )
                     }
                 )
@@ -538,7 +542,7 @@ internal fun QgoToolsDiagTab(
                 ) {
                     val entries = runtime.liveOculusProps.entries.toList()
                     if (entries.isEmpty()) {
-                        VisionRow(title = "暂无实时属性", subtitle = "连接内置 Shizuku 后点击「重新读取」查看真实生效值")
+                        VisionRow(title = "暂无实时属性", subtitle = "连接内置 Shizuku 后点击「重新读取」查看当前系统属性（需冷启动 VR 应用后在 VrApi 生效）")
                     } else {
                         entries.forEachIndexed { idx, (k, v) ->
                             VisionRow(
@@ -563,7 +567,7 @@ internal fun QgoToolsDiagTab(
                                 title = "${fmt.format(Date(log.timestampMs))} · ${log.appLabel} (${log.profileBadge})",
                                 subtitle = log.reason + if (log.warnings.isNotEmpty()) " · ${log.warnings.first()}" else "",
                                 showDivider = idx < logs.take(12).lastIndex,
-                                trailing = { VisionStatusBadge(if (log.success) "已验证" else "失败", if (log.success) VisionTokens.Green else VisionTokens.Red) }
+                                trailing = { VisionStatusBadge(if (log.success) "已写入" else "失败", if (log.success) VisionTokens.Green else VisionTokens.Red) }
                             )
                         }
                     }

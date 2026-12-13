@@ -117,6 +117,8 @@ internal fun VisionToolSplitPane(
     onBack: (() -> Unit)? = null,
     bannerMessage: String? = null,
     onDismissBanner: (() -> Unit)? = null,
+    titleAlignStart: Boolean = false,
+    headerLeading: @Composable RowScope.() -> Unit = {},
     headerActions: @Composable RowScope.() -> Unit = {},
     sidebarFooter: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable () -> Unit
@@ -231,18 +233,17 @@ internal fun VisionToolSplitPane(
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
-                        // 92dp 居中标题栏 + 右上角极简圆形玻璃按钮
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(92.dp)
-                                .padding(horizontal = 28.dp)
-                        ) {
-                            if (showBackButton && onBack != null) {
-                                Row(
-                                    Modifier.align(Alignment.CenterStart),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                        // 92dp 标题栏 + 右上角操作区
+                        if (titleAlignStart) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(92.dp)
+                                    .padding(horizontal = tableInset),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (showBackButton && onBack != null) {
                                     VisionCircleGlassButton(contentDescription = "返回", onClick = onBack) {
                                         Icon(
                                             Icons.Rounded.ArrowBackIosNew,
@@ -251,12 +252,7 @@ internal fun VisionToolSplitPane(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                }
-                            } else if (compact) {
-                                Row(
-                                    Modifier.align(Alignment.CenterStart),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                } else if (compact) {
                                     VisionCircleGlassButton(contentDescription = "返回", onClick = { showCompactDetail = false }) {
                                         Icon(
                                             Icons.Rounded.ArrowBackIosNew,
@@ -266,25 +262,84 @@ internal fun VisionToolSplitPane(
                                         )
                                     }
                                 }
+                                Text(
+                                    text = pageTitle,
+                                    modifier = Modifier.weight(1f),
+                                    color = VisionTokens.TextPrimary,
+                                    fontSize = 28.sp,
+                                    lineHeight = 34.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    content = headerActions
+                                )
                             }
+                        } else {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(92.dp)
+                                    .padding(horizontal = 28.dp)
+                            ) {
+                                if (showBackButton && onBack != null) {
+                                    Row(
+                                        Modifier.align(Alignment.CenterStart),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        VisionCircleGlassButton(contentDescription = "返回", onClick = onBack) {
+                                            Icon(
+                                                Icons.Rounded.ArrowBackIosNew,
+                                                contentDescription = null,
+                                                tint = VisionTokens.TextPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (compact) {
+                                    Row(
+                                        Modifier.align(Alignment.CenterStart),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        VisionCircleGlassButton(contentDescription = "返回", onClick = { showCompactDetail = false }) {
+                                            Icon(
+                                                Icons.Rounded.ArrowBackIosNew,
+                                                contentDescription = null,
+                                                tint = VisionTokens.TextPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        Modifier.align(Alignment.CenterStart),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        content = headerLeading
+                                    )
+                                }
 
-                            Text(
-                                text = pageTitle,
-                                modifier = Modifier.align(Alignment.Center),
-                                color = VisionTokens.TextPrimary,
-                                fontSize = 28.sp,
-                                lineHeight = 34.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                Text(
+                                    text = pageTitle,
+                                    modifier = Modifier.align(Alignment.Center),
+                                    color = VisionTokens.TextPrimary,
+                                    fontSize = 28.sp,
+                                    lineHeight = 34.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
 
-                            Row(
-                                Modifier.align(Alignment.CenterEnd),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                content = headerActions
-                            )
+                                Row(
+                                    Modifier.align(Alignment.CenterEnd),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    content = headerActions
+                                )
+                            }
                         }
 
                         Column(
@@ -398,7 +453,8 @@ internal fun VisionHeroStatusCard(
     subtitle: String,
     badgeText: String? = null,
     badgeColor: Color = accent,
-    trailing: (@Composable () -> Unit)? = null
+    trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null
 ) {
     Box(
         Modifier
@@ -413,14 +469,18 @@ internal fun VisionHeroStatusCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(26.dp))
+            if (leading != null) {
+                leading()
+            } else {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(26.dp))
+                }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
@@ -499,7 +559,8 @@ internal fun VisionRow(
     iconTint: Color = VisionTokens.Blue,
     showDivider: Boolean = false,
     onClick: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null
+    trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null
 ) {
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
@@ -530,7 +591,9 @@ internal fun VisionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (icon != null) {
+            if (leading != null) {
+                leading()
+            } else if (icon != null) {
                 Box(
                     Modifier
                         .size(34.dp)
@@ -565,7 +628,7 @@ internal fun VisionRow(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = if (icon != null) 68.dp else 20.dp, end = 20.dp),
+                modifier = Modifier.padding(start = if (leading != null || icon != null) 68.dp else 20.dp, end = 20.dp),
                 color = VisionTokens.Divider
             )
         }

@@ -12,6 +12,7 @@ import java.util.Calendar
 internal data class KeyEnvironmentSnapshot(
     val foregroundPackage: String = "",
     val deviceId: String = "",
+    val ownPackage: String = "",
     val deviceName: String = "",
     val screenOn: Boolean = true,
     val isLocked: Boolean = false,
@@ -40,8 +41,11 @@ internal class KeyMapperEngine(
 ) {
     private val lock = Any()
     private val pressedKeys = LinkedHashSet<Int>()
+    private val pressDevices = HashMap<Int, String>()
+    private val tapDevices = HashMap<Int, String>()
     private val consumedDuringPress = HashSet<Int>()
     private val heldForDecision = HashSet<Int>()
+    private val interceptedDown = HashSet<Int>()
     private val releaseBoundRules = HashMap<Int, List<Pair<KeyMappingRule, String>>>()
     private val longPressJobs = HashMap<Int, Job>()
     private val repeatJobs = HashMap<Int, Job>()
@@ -59,8 +63,11 @@ internal class KeyMapperEngine(
     fun reset() {
         synchronized(lock) {
             pressedKeys.clear()
+            pressDevices.clear()
+            tapDevices.clear()
             consumedDuringPress.clear()
             heldForDecision.clear()
+            interceptedDown.clear()
             releaseBoundRules.clear()
             tapCountMap.clear()
             recentSequence.clear()
@@ -74,20 +81,40 @@ internal class KeyMapperEngine(
         }
     }
 
-    fun onKeyEvent(keyCode: Int, action: Int, repeatCount: Int, deviceId: String = "", deviceName: String = ""): Boolean {
-        if (keyCode <= 0) return false
+    fun onKeyEvent(keyCode: Int, action: Int, repeatCount: Int, deviceId: String = "", deviceName: String = "", virtual: Boolean = false, passthroughOnly: Boolean = false): Boolean {
+        if (KeyProtection.binding(keyCode).unsupported) return false
         val config = configProvider()
         val (dryRunEnabled, dryRunExec, dryRunRuleId) = dryRunStateProvider()
         if (!dryRunEnabled && (!config.masterEnabled || config.paused)) return false
 
         val env = envProvider(deviceId, deviceName)
-        if (!dryRunEnabled && env.foregroundPackage.isNotBlank() && env.foregroundPackage in config.globalExcludedPackages) {
+        val filterDecision = shouldAllowTriggerInForeground(config, env.foregroundPackage)
+        if (!filterDecision.allowed) {
+            val activeSceneName = config.scenes.firstOrNull { it.id == config.activeSceneId }?.name ?: "全局"
+            val reason = filterDecision.skipReason ?: "已跳过：当前应用不在生效范围内"
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {
+                if (dryRunEnabled) {
+                    onDryRunTrace(
+                        DryRunTrace(
+                            receivedKey = "${KeyCodeCatalog.displayName(keyCode)} (#$keyCode)",
+                            recognizedGesture = "按下",
+                            matchedScene = activeSceneName,
+                            matchedRuleTitle = null,
+                            executionResult = reason,
+                            dryRunOnly = !dryRunExec,
+                            success = true
+                        )
+                    )
+                } else {
+                    onLogEvent(keyCode, reason, null, env, activeSceneName)
+                }
+            }
             return false
         }
 
         synchronized(lock) {
             val bypassUntil = replayBypassUntilMs[keyCode]
-            if (bypassUntil != null) {
+            if (bypassUntil != null && virtual) {
                 if (nowMs() <= bypassUntil) {
                     if (action == KeyEvent.ACTION_UP) replayBypassUntilMs.remove(keyCode)
                     return false
@@ -96,11 +123,30 @@ internal class KeyMapperEngine(
                 }
             }
 
+            val owner = pressDevices[keyCode]
+            val isEvdevBridgeMismatch = owner != null && owner != deviceId &&
+                (owner.startsWith("evdev:") || deviceId.startsWith("evdev:"))
+            if (owner != null && owner != deviceId) {
+                if (isEvdevBridgeMismatch) {
+                    // 同一物理手柄可能同时经由 Accessibility(id:X) 与 getevent(evdev:...) 上报：
+                    // - 重复 DOWN 直接忽略，避免破坏组合键状态；
+                    // - UP 允许跨通道释放，防止 pressedKeys / consumedDuringPress 永久卡死导致“第一下无效、第二下才有效”。
+                    if (action == KeyEvent.ACTION_DOWN) return keyCode in interceptedDown
+                } else {
+                    return false
+                }
+            }
+            if (action == KeyEvent.ACTION_UP && (owner == deviceId || isEvdevBridgeMismatch)) {
+                pressDevices.remove(keyCode)
+            }
             val activeScene = config.scenes.firstOrNull { it.id == config.activeSceneId }
                 ?: config.scenes.firstOrNull { it.id == KeyMappingRule.SCENE_GLOBAL_ID }
             val sceneName = activeScene?.name ?: "全局"
 
-            val candidateRules = resolveActiveRules(config, activeScene, env, dryRunRuleId)
+            val eligibleConfig = if (passthroughOnly) config.copy(
+                rules = config.rules.filter { it.keyBehavior == KeyBehaviorMode.KEEP_ORIGINAL }
+            ) else config
+            val candidateRules = resolveActiveRules(eligibleConfig, activeScene, env, dryRunRuleId)
             val relatedRules = candidateRules.filter { keyCode in it.triggerKeyCodes }
 
             if (relatedRules.isEmpty()) {
@@ -121,21 +167,40 @@ internal class KeyMapperEngine(
                     pressedKeys.remove(keyCode)
                     consumedDuringPress.remove(keyCode)
                     heldForDecision.remove(keyCode)
+                    longPressJobs.remove(keyCode)?.cancel()
+                    repeatJobs.remove(keyCode)?.cancel()
+                    releaseBoundRules.remove(keyCode)
+                    return interceptedDown.remove(keyCode) && (!dryRunEnabled || dryRunExec)
                 }
                 return false
             }
 
-            return if (action == KeyEvent.ACTION_DOWN) {
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0 && keyCode in pressedKeys) {
+                // 已经处于按下态的重复 DOWN（例如跨通道回声）不再重入 handleKeyDownLocked
+                return keyCode in interceptedDown
+            }
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {
+                pressDevices[keyCode] = deviceId
+                if (tapDevices[keyCode] != null && tapDevices[keyCode] != deviceId) {
+                    tapWindowJobs.remove(keyCode)?.cancel()
+                    tapCountMap.remove(keyCode)
+                    tapDevices.remove(keyCode)
+                }
+            }
+            val intercept = if (action == KeyEvent.ACTION_DOWN) {
                 if (repeatCount > 0) {
-                    keyCode in consumedDuringPress || keyCode in heldForDecision
+                    keyCode in interceptedDown
                 } else {
                     handleKeyDownLocked(keyCode, config, relatedRules, env, sceneName, dryRunEnabled, dryRunExec)
                 }
             } else if (action == KeyEvent.ACTION_UP) {
-                handleKeyUpLocked(keyCode, config, relatedRules, env, sceneName, dryRunEnabled, dryRunExec)
+                owner != null && handleKeyUpLocked(keyCode, config, relatedRules, env, sceneName, dryRunEnabled, dryRunExec)
             } else {
                 false
             }
+            if (dryRunEnabled && !dryRunExec) return false
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0 && intercept) interceptedDown.add(keyCode)
+            return intercept
         }
     }
 
@@ -149,7 +214,9 @@ internal class KeyMapperEngine(
         dryRunEnabled: Boolean,
         dryRunExec: Boolean
     ) {
+        var blocker: KeyMappingRule? = null
         for (rule in matchedRules) {
+            val blockedBy = blocker
             if (dryRunEnabled) {
                 onDryRunTrace(
                     DryRunTrace(
@@ -157,17 +224,22 @@ internal class KeyMapperEngine(
                         recognizedGesture = gestureLabel,
                         matchedScene = sceneName,
                         matchedRuleTitle = rule.displayTitle(),
-                        executionResult = if (dryRunExec) "试运行：已执行 ${rule.primaryActionSummary()}" else "干跑命中：${rule.primaryActionSummary()}",
+                        executionResult = when {
+                            blockedBy != null -> "被「${blockedBy.displayTitle()}」覆盖"
+                            dryRunExec -> "已提交执行，结果见执行日志"
+                            else -> "仅观察 · P${rule.priority} · ${rule.keyBehavior.label}"
+                        },
                         dryRunOnly = !dryRunExec,
                         success = true
                     )
                 )
             }
+            if (blockedBy != null) continue
             if (!dryRunEnabled || dryRunExec) {
                 onLogEvent(keyCode, "触发$gestureLabel", rule, env, sceneName)
                 onExecuteRule(rule, keyCode, isRelease, env, sceneName)
             }
-            if (rule.stopPropagation) break
+            if (rule.stopPropagation) blocker = rule
         }
     }
 
@@ -194,8 +266,8 @@ internal class KeyMapperEngine(
         // 1. 优先匹配组合键
         val comboMatches = relatedRules
             .filter { it.triggerType == KeyTriggerType.COMBO && it.triggerKeyCodes.size >= 2 }
-            .filter { rule -> rule.triggerKeyCodes.all { it in pressedKeys } }
-            .sortedWith(compareByDescending<KeyMappingRule> { it.triggerKeyCodes.size }.thenByDescending { it.priority })
+            .filter { rule -> rule.triggerKeyCodes.all { it in pressedKeys && it !in consumedDuringPress } }
+            .sortedByDescending { it.triggerKeyCodes.size }
 
         if (comboMatches.isNotEmpty()) {
             val primary = comboMatches.first()
@@ -204,8 +276,10 @@ internal class KeyMapperEngine(
                 repeatJobs.remove(k)?.cancel()
                 tapWindowJobs.remove(k)?.cancel()
                 tapCountMap.remove(k)
+                tapDevices.remove(k)
                 consumedDuringPress.add(k)
                 heldForDecision.remove(k)
+                releaseBoundRules.remove(k)
             }
             fireMatches(comboMatches, keyCode, "组合键", env, sceneName, false, dryRunEnabled, dryRunExec)
             return primary.keyBehavior != KeyBehaviorMode.KEEP_ORIGINAL
@@ -250,7 +324,7 @@ internal class KeyMapperEngine(
             doubleRules.isEmpty() && multiRules.isEmpty() && keyUpRules.isEmpty() && !hasComboOrSeq
         ) {
             val intercept = shortRules.any { it.keyBehavior != KeyBehaviorMode.KEEP_ORIGINAL }
-            if (intercept) consumedDuringPress.add(keyCode)
+            consumedDuringPress.add(keyCode)
             fireMatches(shortRules, keyCode, "单按", env, sceneName, false, dryRunEnabled, dryRunExec)
             return intercept
         }
@@ -266,6 +340,8 @@ internal class KeyMapperEngine(
                     if (keyCode in pressedKeys && keyCode !in consumedDuringPress) {
                         consumedDuringPress.add(keyCode)
                         heldForDecision.remove(keyCode)
+                        tapWindowJobs.remove(keyCode)?.cancel()
+                        tapCountMap.remove(keyCode)
                         longPressJobs.remove(keyCode)
                         shouldFire = true
                     }
@@ -313,6 +389,7 @@ internal class KeyMapperEngine(
         dryRunEnabled: Boolean,
         dryRunExec: Boolean
     ): Boolean {
+        val intercepted = interceptedDown.remove(keyCode)
         pressedKeys.remove(keyCode)
         longPressJobs.remove(keyCode)?.cancel()
         repeatJobs.remove(keyCode)?.cancel()
@@ -326,7 +403,7 @@ internal class KeyMapperEngine(
 
         if (consumedDuringPress.remove(keyCode)) {
             heldForDecision.remove(keyCode)
-            return true
+            return intercepted
         }
 
         val wasHeld = heldForDecision.remove(keyCode)
@@ -344,6 +421,7 @@ internal class KeyMapperEngine(
 
         // 双击 / 多击计数窗口
         if (doubleRules.isNotEmpty() || multiRules.isNotEmpty()) {
+            tapDevices[keyCode] = env.deviceId
             val nextCount = (tapCountMap[keyCode] ?: 0) + 1
             tapCountMap[keyCode] = nextCount
             tapWindowJobs.remove(keyCode)?.cancel()
@@ -354,13 +432,14 @@ internal class KeyMapperEngine(
             )
             if (nextCount >= maxTarget) {
                 tapCountMap.remove(keyCode)
+                tapDevices.remove(keyCode)
                 val exactMulti = multiRules.filter { it.multiPressCount == nextCount }
                 if (exactMulti.isNotEmpty()) {
                     fireMatches(exactMulti, keyCode, "${nextCount}连击", env, sceneName, false, dryRunEnabled, dryRunExec)
                 } else if (nextCount == 2 && doubleRules.isNotEmpty()) {
                     fireMatches(doubleRules, keyCode, "双击", env, sceneName, false, dryRunEnabled, dryRunExec)
                 }
-                return true
+                return intercepted
             }
 
             val windowMs = (doubleRules.firstOrNull()?.customDoublePressMs ?: config.doublePressDelayMs).coerceIn(140L, 800L)
@@ -368,6 +447,7 @@ internal class KeyMapperEngine(
                 delay(windowMs)
                 val count = synchronized(lock) {
                     tapWindowJobs.remove(keyCode)
+                    tapDevices.remove(keyCode)
                     tapCountMap.remove(keyCode) ?: 0
                 }
                 if (count == 2 && doubleRules.isNotEmpty()) {
@@ -385,7 +465,7 @@ internal class KeyMapperEngine(
                     }
                 }
             }
-            return true
+            return intercepted
         }
 
         if (shortRules.isNotEmpty()) {
@@ -405,6 +485,85 @@ internal class KeyMapperEngine(
     }
 
     companion object {
+        const val SYSTEM_HOME_FALLBACK_PACKAGE = "com.oculus.vrshell"
+
+        private val systemHomePackages = setOf(
+            "com.oculus.vrshell",
+            "com.oculus.shellenv",
+            "com.oculus.systemux",
+            "com.oculus.home",
+            "com.oculus.panelapp.library",
+            "com.meta.systemui",
+            "com.android.systemui",
+            "com.android.launcher",
+            "com.android.launcher2",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher"
+        )
+
+        data class ForegroundFilterDecision(
+            val allowed: Boolean,
+            val skipReason: String? = null
+        )
+
+        /** 统一判定包名是否属于 Quest / Horizon OS 系统主界面或系统桌面 Shell。 */
+        fun isSystemHomePackage(packageName: String): Boolean {
+            val pkg = packageName.trim()
+            if (pkg.isEmpty()) return false
+            return pkg in systemHomePackages || pkg.startsWith("com.oculus.panelapp.")
+        }
+
+        /**
+         * 统一的全局生效范围判定逻辑：
+         * 1. 若当前处于系统主界面，直接由 [KeyMapperConfig.allowTriggerOnSystemHome] 决定；
+         * 2. 若处于普通应用/游戏，按 [KeyMapperConfig.appFilterMode]（全部 / 黑名单 / 白名单）判定。
+         */
+        fun shouldAllowTriggerInForeground(
+            config: KeyMapperConfig,
+            foregroundPackage: String
+        ): ForegroundFilterDecision {
+            val fg = foregroundPackage.trim()
+            if (isSystemHomePackage(fg)) {
+                return if (config.allowTriggerOnSystemHome) {
+                    ForegroundFilterDecision(true)
+                } else {
+                    ForegroundFilterDecision(false, "已跳过：系统主界面触发已关闭")
+                }
+            }
+            return when (config.appFilterMode) {
+                GlobalAppFilterMode.ALL -> ForegroundFilterDecision(true)
+                GlobalAppFilterMode.BLACKLIST -> {
+                    if (fg.isNotBlank() && fg in config.globalExcludedPackages) {
+                        ForegroundFilterDecision(false, "已跳过：当前应用在黑名单中")
+                    } else {
+                        ForegroundFilterDecision(true)
+                    }
+                }
+                GlobalAppFilterMode.WHITELIST -> {
+                    if (fg.isNotBlank() && fg in config.globalIncludedPackages) {
+                        ForegroundFilterDecision(true)
+                    } else {
+                        ForegroundFilterDecision(false, "已跳过：未在白名单中")
+                    }
+                }
+            }
+        }
+
+        fun formatFilterModeSummary(config: KeyMapperConfig): String {
+            val modeText = when (config.appFilterMode) {
+                GlobalAppFilterMode.ALL -> "全部应用"
+                GlobalAppFilterMode.BLACKLIST -> "黑名单（排除 ${config.globalExcludedPackages.size} 个应用）"
+                GlobalAppFilterMode.WHITELIST -> "白名单（仅 ${config.globalIncludedPackages.size} 个应用）"
+            }
+            val homeText = if (config.allowTriggerOnSystemHome) "主界面可触发" else "主界面已禁用"
+            return "$modeText · $homeText"
+        }
+
+        private val ruleOrder = compareByDescending<KeyMappingRule> {
+            it.conditions.scopeMode in setOf(KeyScopeMode.ONLY_APPS, KeyScopeMode.OMNIQUEST_ONLY) &&
+                it.conditions.matchMode == ConditionMatchMode.ALL
+        }.thenByDescending { it.priority }
+
         /** 按当前激活场景 + 合并策略 + 条件过滤 + 优先级排序，得出有效规则列表。 */
         fun resolveActiveRules(
             config: KeyMapperConfig,
@@ -413,7 +572,7 @@ internal class KeyMapperEngine(
             onlyRuleId: String? = null
         ): List<KeyMappingRule> {
             val enabledRules = config.rules.filter { rule ->
-                rule.enabled &&
+                rule.enabled && KeyProtection.unsupportedReason(rule) == null &&
                     rule.triggerKeyCodes.isNotEmpty() &&
                     (onlyRuleId == null || rule.id == onlyRuleId) &&
                     matchesConditions(rule.conditions, env)
@@ -423,7 +582,7 @@ internal class KeyMapperEngine(
             val sceneId = activeScene?.id ?: KeyMappingRule.SCENE_GLOBAL_ID
             val globalRules = enabledRules.filter { it.sceneId == KeyMappingRule.SCENE_GLOBAL_ID }
             if (sceneId == KeyMappingRule.SCENE_GLOBAL_ID) {
-                return globalRules.sortedByDescending { it.priority }
+                return globalRules.sortedWith(ruleOrder)
             }
 
             val sceneRules = enabledRules.filter { it.sceneId == sceneId }
@@ -440,7 +599,7 @@ internal class KeyMapperEngine(
             }
             return merged.sortedWith(
                 compareByDescending<KeyMappingRule> { if (it.sceneId == sceneId) 1 else 0 }
-                    .thenByDescending { it.priority }
+                    .then(ruleOrder)
             )
         }
 
@@ -449,8 +608,23 @@ internal class KeyMapperEngine(
 
             when (c.scopeMode) {
                 KeyScopeMode.GLOBAL -> Unit
-                KeyScopeMode.ONLY_APPS -> checks += (env.foregroundPackage.isNotBlank() && env.foregroundPackage in c.scopePackages)
-                KeyScopeMode.EXCLUDE_APPS -> checks += (env.foregroundPackage.isBlank() || env.foregroundPackage !in c.scopePackages)
+                KeyScopeMode.OMNIQUEST_ONLY -> if (env.ownPackage.isBlank() || env.foregroundPackage != env.ownPackage) return false
+                KeyScopeMode.ONLY_APPS -> {
+                    val matched = if (isSystemHomePackage(env.foregroundPackage)) {
+                        c.includeSystemHome
+                    } else {
+                        env.foregroundPackage.isNotBlank() && env.foregroundPackage in c.scopePackages
+                    }
+                    checks += matched
+                }
+                KeyScopeMode.EXCLUDE_APPS -> {
+                    val matched = if (isSystemHomePackage(env.foregroundPackage)) {
+                        c.includeSystemHome
+                    } else {
+                        env.foregroundPackage.isBlank() || env.foregroundPackage !in c.scopePackages
+                    }
+                    checks += matched
+                }
             }
             if (c.inputDeviceIds.isNotEmpty()) {
                 checks += (env.deviceId.isNotBlank() && env.deviceId in c.inputDeviceIds)
@@ -502,7 +676,7 @@ internal class KeyMapperEngine(
             val bySignature = enabled.groupBy { Triple(it.sceneId, it.triggerKeyCodes.sorted(), it.triggerType) }
             for ((sig, group) in bySignature) {
                 if (group.size >= 2) {
-                    val sorted = group.sortedByDescending { it.priority }
+                    val sorted = group.sortedWith(ruleOrder)
                     val winner = sorted.first()
                     val sceneName = sceneMap[sig.first]?.name ?: "全局"
                     conflicts += KeyConflictItem(
@@ -516,6 +690,24 @@ internal class KeyMapperEngine(
                         winningRuleId = winner.id
                     )
                 }
+            }
+
+            for (specific in enabled.filter { it.sceneId != KeyMappingRule.SCENE_GLOBAL_ID }) {
+                val globals = enabled.filter {
+                    it.sceneId == KeyMappingRule.SCENE_GLOBAL_ID && it.triggerType == specific.triggerType &&
+                        it.triggerKeyCodes.toSet() == specific.triggerKeyCodes.toSet()
+                }
+                if (globals.isEmpty()) continue
+                val scene = sceneMap[specific.sceneId] ?: continue
+                conflicts += KeyConflictItem(
+                    id = "scene_${specific.id}",
+                    severity = "中",
+                    title = "配置规则优先 · ${specific.displayTitle()}",
+                    detail = "「${scene.name}」生效且条件匹配时，P${specific.priority} 场景规则按「${scene.mergeMode.label}」处理同触发的全局规则。",
+                    sceneName = scene.name,
+                    ruleIds = listOf(specific.id) + globals.map { it.id },
+                    winningRuleId = specific.id
+                )
             }
 
             // 2. 同键单按与双击/多击竞争（引入延迟提示）

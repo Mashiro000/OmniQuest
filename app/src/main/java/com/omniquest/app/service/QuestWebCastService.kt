@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.view.Display
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -35,14 +36,18 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.omniquest.app.webcast.AdbWebCastSource
+import com.omniquest.app.webcast.QuestSystemCastSource
+import com.omniquest.app.webcast.WebCastSurfaceDecoder
 import com.omniquest.app.webcast.Fmp4Muxer
+import com.omniquest.app.webcast.KeyFrameReason
 import com.omniquest.app.webcast.QuestWebCast
 import com.omniquest.app.webcast.QuestWebCastServer
 import com.omniquest.app.webcast.WebCastConfig
+import com.omniquest.app.webcast.WebCastCropMode
 import com.omniquest.app.webcast.WebCastGlPipeline
 import com.omniquest.app.webcast.WebCastJpegDecoder
 import com.omniquest.app.webcast.WebCastState
@@ -74,10 +79,12 @@ class QuestWebCastService : Service() {
         const val ACTION_RECORD = "com.omniquest.webcast.RECORD"
         const val ACTION_ROTATE_CODE = "com.omniquest.webcast.ROTATE_CODE"
         const val ACTION_REMOVE_VIEWER = "com.omniquest.webcast.REMOVE_VIEWER"
+        const val ACTION_APPLY_CONFIG = "com.omniquest.webcast.APPLY_CONFIG"
         const val EXTRA_VIEWER = "viewer"
         const val ACTION_STOP = "com.omniquest.webcast.STOP"
         private const val AUDIO_SAMPLE_RATE = 48_000
         private const val AUDIO_CHANNELS = 2
+        private const val IDLE_WARM_GOP_FRAMES = 300
     }
 
     @Volatile private var running = false
@@ -90,7 +97,9 @@ class QuestWebCastService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var glPipeline: WebCastGlPipeline? = null
 
-    private var adbSource: AdbWebCastSource? = null
+    private var adbSource: QuestSystemCastSource? = null
+    private var systemDecoder: WebCastSurfaceDecoder? = null
+    private var systemCaptureThread: Thread? = null
     private var videoEncoder: MediaCodec? = null
     private var videoDrainThread: Thread? = null
 
@@ -101,10 +110,21 @@ class QuestWebCastService : Service() {
     @Volatile private var audioActive = false
 
     private var muxer: Fmp4Muxer? = null
+    @Volatile private var muxerGeneration = 0
+    @Volatile private var latestVideoTimeUs = -1L
     private var activeConfig = WebCastConfig()
     private var streamWidth = 1280
     private var streamHeight = 720
     private var lastSyncRequestMs = 0L
+    @Volatile private var lastKeyFrameAtMs = 0L
+    private val pipelineRebuildLock = Any()
+    private var pendingRehandshakeCheck: Runnable? = null
+    private val debouncedPanelConfigApply = Runnable {
+        if (!running) return@Runnable
+        val latest = QuestWebCast.config.value
+        val ver = QuestWebCast.configVersion
+        applyLiveConfigAndBroadcast(activeConfig, latest, ver)
+    }
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -130,6 +150,10 @@ class QuestWebCastService : Service() {
                 QuestWebCast.updateState { it.copy(accessCode = code) }
             }
             ACTION_REMOVE_VIEWER -> server?.removeViewer(intent.getLongExtra(EXTRA_VIEWER, 0))
+            ACTION_APPLY_CONFIG -> if (running) {
+                mainHandler.removeCallbacks(debouncedPanelConfigApply)
+                mainHandler.postDelayed(debouncedPanelConfigApply, 120L)
+            }
         }
         if (running) return START_NOT_STICKY
         val adb = intent?.action == ACTION_ADB
@@ -162,16 +186,18 @@ class QuestWebCastService : Service() {
         streamHeight = streamWidth * 9 / 16
 
         // 1. 启动 HTTP + WebSocket 推流服务器
+        val passthrough = adb && !cfg.transcodeCompat
         val html = assets.open("webcast_viewer.html").use { it.readBytes() }
         val srv = QuestWebCastServer(
             pageHtml = html,
-            onKeyFrameNeeded = { requestKeyFrame() },
+            onKeyFrameNeeded = { reason -> requestKeyFrame(reason) },
             onViewersChanged = { list ->
                 QuestWebCast.updateState { it.copy(viewers = list) }
                 updateNotification()
             },
             statusJson = { buildStatusJson() },
-            cacheGop = adb
+            cacheGop = passthrough,
+            onConfigUpdate = { body -> handleRemoteConfigUpdate(body) }
         )
         val code = if (cfg.accessCodeEnabled) "%04d".format(SecureRandom().nextInt(10_000)) else null
         srv.accessCode = code
@@ -208,41 +234,9 @@ class QuestWebCastService : Service() {
         }
 
         // 4. 配置 H.264 硬件编码器 + GPU 零拷贝管线 + VirtualDisplay
-        val vCodec = createVideoEncoder(streamWidth, streamHeight, cfg.fps, cfg.bitrateMbps)
-        videoEncoder = vCodec
-        val encoderInputSurface = vCodec.createInputSurface()
-        try {
-            vCodec.start()
-        } catch (e: Exception) {
-            encoderInputSurface.release()
-            throw e
-        }
-
-        val gl = WebCastGlPipeline(
-            width = streamWidth,
-            height = streamHeight,
-            fps = cfg.fps,
-            encoderSurface = encoderInputSurface,
-            mjpegWanted = { server?.mjpegWanted == true },
-            onJpeg = { jpg -> server?.pushJpeg(jpg) }
-        )
-        glPipeline = gl
-        gl.start()
-
-        val density = resources.displayMetrics.densityDpi.coerceAtLeast(160)
-        virtualDisplay = checkNotNull(mp.createVirtualDisplay(
-            "OmniQuestWebCast",
-            streamWidth,
-            streamHeight,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            gl.inputSurface,
-            null,
-            null
-        ))
+        setupProjectionVideoPipeline(mp, streamWidth, streamHeight, cfg.fps, cfg.bitrateMbps)
 
         running = true
-
 
         registerNetworkCallback()
 
@@ -251,6 +245,7 @@ class QuestWebCastService : Service() {
             WebCastState(
                 target = target,
                 targetFps = cfg.fps,
+                displayRefreshHz = currentDisplayRefreshHz(),
                 running = true,
                 starting = false,
                 ip = ip,
@@ -262,11 +257,68 @@ class QuestWebCastService : Service() {
                 audioActive = audioActive,
                 viewers = emptyList(),
                 notice = notice,
-                error = null
+                error = null,
+                capabilities = QuestWebCast.capabilitiesFor(WebCastSource.PROJECTION)
             )
         }
+        startProjectionDrainThread()
+        if (audioActive) startAudioThreads()
+        updateNotification()
+    }
+
+    private fun setupProjectionVideoPipeline(
+        mp: MediaProjection,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateMbps: Int
+    ) {
+        val vCodec = createVideoEncoder(width, height, fps, bitrateMbps)
+        videoEncoder = vCodec
+        val encoderInputSurface = vCodec.createInputSurface()
+        try {
+            vCodec.start()
+        } catch (e: Exception) {
+            encoderInputSurface.release()
+            vCodec.release()
+            videoEncoder = null
+            throw e
+        }
+
+        val gl = WebCastGlPipeline(
+            width = width,
+            height = height,
+            fps = fps,
+            encoderSurface = encoderInputSurface,
+            mjpegWanted = { server?.mjpegWanted == true },
+            onJpeg = { jpg -> server?.pushJpeg(jpg) },
+            videoInUse = {
+                val currentServer = server
+                currentServer != null && (currentServer.initSegment == null ||
+                    currentServer.websocketViewerCount > 0 || currentServer.recording != null)
+            }
+        )
+        glPipeline = gl
+        gl.start()
+
+        val density = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+        virtualDisplay = checkNotNull(mp.createVirtualDisplay(
+            "OmniQuestWebCast",
+            width,
+            height,
+            density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            gl.inputSurface,
+            null,
+            null
+        ))
+    }
+
+    private fun startProjectionDrainThread() {
+        val vCodec = videoEncoder ?: return
+        val gl = glPipeline ?: return
         videoDrainThread = Thread({
-            val result = runCatching { drainVideoLoop(vCodec) }
+            val result = runCatching { drainVideoLoop(vCodec, gl) }
             mainHandler.post {
                 if (running && videoEncoder === vCodec) {
                     QuestWebCast.reportError(result.exceptionOrNull()?.message ?: "视频编码已停止")
@@ -274,8 +326,53 @@ class QuestWebCastService : Service() {
                 }
             }
         }, "WebCast-VideoDrain").apply { start() }
-        if (audioActive) startAudioThreads()
-        updateNotification()
+    }
+
+    /** 普通录屏运行中修改分辨率或帧率时，平滑重建视频采集/编码管线，不中断授权与 WebSocket 连接。 */
+    private fun rebuildProjectionVideoPipeline(updated: WebCastConfig) {
+        synchronized(pipelineRebuildLock) {
+            val mp = projection ?: return
+            if (!running || adbSource != null) return
+            val newW = updated.resolution.longSide
+            val newH = newW * 9 / 16
+            val oldCodec = videoEncoder
+            val oldGl = glPipeline
+            val oldVd = virtualDisplay
+            val oldThread = videoDrainThread
+
+            videoEncoder = null
+            glPipeline = null
+            virtualDisplay = null
+            videoDrainThread = null
+
+            runCatching { oldVd?.release() }
+            runCatching { oldGl?.release() }
+            runCatching { oldCodec?.stop() }
+            runCatching { oldCodec?.release() }
+            runCatching { oldThread?.join(600) }
+
+            synchronized(muxerLock) {
+                muxer = null
+                server?.resetStream(disconnectClients = false)
+            }
+            streamWidth = newW
+            streamHeight = newH
+            runCatching {
+                setupProjectionVideoPipeline(mp, newW, newH, updated.fps, updated.bitrateMbps)
+                startProjectionDrainThread()
+                QuestWebCast.updateState {
+                    it.copy(
+                        width = newW,
+                        height = newH,
+                        targetFps = updated.fps,
+                        bitrateMbps = updated.bitrateMbps
+                    )
+                }
+            }.onFailure { err ->
+                Log.e(TAG, "rebuildProjectionVideoPipeline failed", err)
+                QuestWebCast.reportError("切换分辨率失败：${err.message}")
+            }
+        }
     }
 
     private fun startProjection(resultCode: Int, data: Intent, target: WebCastTarget): MediaProjection {
@@ -304,119 +401,281 @@ class QuestWebCastService : Service() {
     }
 
     private data class VideoSample(val time: Long, val bytes: ByteArray, val key: Boolean)
+    private class PendingFmp4Frame(val dts90k: Long, val bytes: ByteArray, val isKey: Boolean)
 
     private fun startAdbCapture(cfg: WebCastConfig, port: Int, code: String?, notice: String?) {
-        val source = AdbWebCastSource(streamWidth, streamHeight, cfg.bitrateMbps)
+        val passthrough = !cfg.transcodeCompat
+        val effectiveRefresh = if (cfg.adbRefreshRate > 0) cfg.adbRefreshRate else if (cfg.fps >= 90) cfg.fps else 0
+        val source = QuestSystemCastSource(
+            context = this,
+            width = streamWidth,
+            height = streamHeight,
+            fps = cfg.fps,
+            bitrateMbps = cfg.bitrateMbps,
+            refreshRate = effectiveRefresh,
+            eye = if (cfg.defaultCrop in setOf(WebCastCropMode.RIGHT_EYE, WebCastCropMode.RIGHT_EYE_WIDE)) 0 else 1
+        )
         adbSource = source
-        val srv = checkNotNull(server)
+        if (!passthrough) {
+            val codec = createVideoEncoder(streamWidth, streamHeight, cfg.fps, cfg.bitrateMbps)
+            videoEncoder = codec
+            val encoderSurface = codec.createInputSurface()
+            try {
+                codec.start()
+            } catch (error: Exception) {
+                encoderSurface.release()
+                throw error
+            }
+            val gl = WebCastGlPipeline(
+                width = streamWidth,
+                height = streamHeight,
+                fps = cfg.fps,
+                encoderSurface = encoderSurface,
+                mjpegWanted = { server?.mjpegWanted == true },
+                onJpeg = { server?.pushJpeg(it) },
+                videoInUse = {
+                    val currentServer = server
+                    currentServer != null && (currentServer.initSegment == null ||
+                        currentServer.websocketViewerCount > 0 || currentServer.recording != null)
+                },
+                throttleFps = false
+            )
+            glPipeline = gl
+            gl.start()
+            videoDrainThread = Thread({
+                val result = runCatching { drainVideoLoop(codec, gl) }
+                mainHandler.post {
+                    if (running && videoEncoder === codec) {
+                        QuestWebCast.reportError(result.exceptionOrNull()?.message ?: "视频编码已停止")
+                        stopSelf()
+                    }
+                }
+            }, "WebCast-VideoDrain").apply { start() }
+        }
         running = true
         registerNetworkCallback()
         QuestWebCast.updateState {
-            WebCastState(source = WebCastSource.ADB, starting = true, ip = QuestWebCast.findLanIpv4(), port = port,
-                accessCode = code, width = streamWidth, height = streamHeight, bitrateMbps = cfg.bitrateMbps, audioActive = audioActive, notice = notice)
+            WebCastState(
+                source = WebCastSource.ADB,
+                targetFps = cfg.fps,
+                adbRefreshRate = effectiveRefresh,
+                displayRefreshHz = currentDisplayRefreshHz(),
+                passthrough = passthrough,
+                starting = true,
+                ip = QuestWebCast.findLanIpv4(),
+                port = port,
+                accessCode = code,
+                width = streamWidth,
+                height = streamHeight,
+                bitrateMbps = cfg.bitrateMbps,
+                audioActive = audioActive,
+                notice = notice,
+                capabilities = QuestWebCast.capabilitiesFor(WebCastSource.ADB)
+            )
         }
         val timeout = Runnable {
             if (adbSource === source && !QuestWebCast.state.value.running) {
-                stopCast()
-                QuestWebCast.reportError("ADB 录屏未输出画面，请戴上并唤醒头显后重试")
+                QuestWebCast.reportError("系统投屏尚未交付画面，请确认头显追踪正常")
                 stopSelf()
             }
         }
-        mainHandler.postDelayed(timeout, 10_000)
-        videoDrainThread = Thread({
-            var jpegDecoder: WebCastJpegDecoder? = null
+        mainHandler.postDelayed(timeout, 15_000)
+        systemCaptureThread = Thread({
             val result = runCatching {
-                lateinit var decoderConfig: Pair<ByteArray, ByteArray>
-                var jpegFailed = false
-                fun configureStream(sps: ByteArray, pps: ByteArray) {
-                    val (width, height) = avcDimensions(sps)
-                    streamWidth = width
-                    streamHeight = height
-                    val stream = Fmp4Muxer(width, height, cfg.fps, sps, pps,
-                        if (audioActive) AUDIO_SAMPLE_RATE else null, AUDIO_CHANNELS)
-                    synchronized(muxerLock) {
-                        muxer = stream
-                        srv.setStream(stream.buildInitSegment(),
-                            """{"mime":${jsonStr(stream.mimeType)},"width":$width,"height":$height,"audio":${stream.hasAudio},"source":"ADB","crop":${jsonStr(streamCrop(cfg, true))}}""")
-                    }
-                    QuestWebCast.updateState { it.copy(width = width, height = height, codec = stream.mimeType) }
-                }
-                var previous: VideoSample? = null
-                var firstFrameNs = 0L
-                var fpsWindowNs = 0L
-                var frames = 0
-                var videoBytes = 0L
-                source.read(onConfig = { sps, pps ->
-                    decoderConfig = sps to pps
-                    configureStream(sps, pps)
-                }, onFrame = { frame, key ->
-                    if (running) {
-                        if (muxer?.hasAudio == true && !audioActive) {
-                            srv.resetStream()
-                            val (sps, pps) = decoderConfig
-                            configureStream(sps, pps)
-                            previous = null
-                        }
-                        val now = System.nanoTime()
-                        if (firstFrameNs == 0L) {
-                            firstFrameNs = now
-                            fpsWindowNs = now
-                            mainHandler.removeCallbacks(timeout)
-                            QuestWebCast.updateState { it.copy(running = true, starting = false) }
-                            if (audioActive) startAudioThreads()
-                            updateNotification()
-                        }
-                        val dts = maxOf((previous?.time ?: -1) + 1, (now - firstFrameNs) * 90_000 / 1_000_000_000)
-                        previous?.let { sample ->
-                            synchronized(muxerLock) {
-                                muxer?.videoFragment(sample.time, sample.bytes, sample.key,
-                                    (dts - sample.time).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                                    ?.let { srv.broadcastVideo(it, sample.key) }
-                            }
-                        }
-                        previous = VideoSample(dts, frame, key)
-                        frames++
-                        videoBytes += frame.size
-                        if (now - fpsWindowNs >= 1_000_000_000L) {
-                            val measured = (frames * 1_000_000_000L / (now - fpsWindowNs)).toInt()
-                            QuestWebCast.updateState { it.copy(fps = measured, videoKbps = (videoBytes * 8_000_000L / (now - fpsWindowNs)).toInt()) }
-                            fpsWindowNs = now
-                            frames = 0
-                            videoBytes = 0
-                        }
-                        if (!srv.mjpegWanted) {
-                            jpegDecoder?.close()
-                            jpegDecoder = null
-                            jpegFailed = false
-                        } else if (!jpegFailed) {
-                            runCatching {
-                                if (key && jpegDecoder == null) {
-                                    val (sps, pps) = decoderConfig
-                                    jpegDecoder = WebCastJpegDecoder(streamWidth, streamHeight, cfg.fps,
-                                        sps, pps, { srv.mjpegWanted }, srv::pushJpeg)
+                if (passthrough) {
+                    runCastPassthroughLoop(source, cfg, timeout)
+                } else {
+                    val gl = checkNotNull(glPipeline)
+                    source.read(onConfig = { sps, pps ->
+                        check(running && adbSource === source) { "投屏已停止" }
+                        systemDecoder?.close()
+                        val (width, height) = avcDimensions(sps)
+                        val decoder = WebCastSurfaceDecoder(width, height, sps, pps, gl.inputSurface) { error ->
+                            mainHandler.post {
+                                if (adbSource === source) {
+                                    QuestWebCast.reportError(error.message ?: "系统投屏解码停止")
+                                    stopSelf()
                                 }
-                                jpegDecoder?.offer(frame, dts * 1000 / 90, key)
-                            }.onFailure {
-                                Log.w(TAG, "ADB MJPEG decoder failed", it)
-                                jpegDecoder?.close()
-                                jpegDecoder = null
-                                jpegFailed = true
-                                srv.disconnectMjpeg()
                             }
                         }
-                    }
-                })
+                        if (!running || adbSource !== source) {
+                            decoder.close()
+                            error("投屏已停止")
+                        }
+                        systemDecoder = decoder
+                        mainHandler.removeCallbacks(timeout)
+                        QuestWebCast.updateState { it.copy(running = true, starting = false, sourceWidth = width, sourceHeight = height) }
+                        if (audioActive && audioCaptureThread == null) startAudioThreads()
+                    }, onFrame = { bytes, _, _ -> systemDecoder?.offer(bytes) })
+                }
             }
-            jpegDecoder?.close()
             mainHandler.post {
                 mainHandler.removeCallbacks(timeout)
                 if (adbSource === source) {
-                    stopCast()
-                    QuestWebCast.reportError(result.exceptionOrNull()?.message ?: "ADB 录屏已结束")
+                    QuestWebCast.reportError(result.exceptionOrNull()?.message ?: "系统投屏已停止")
                     stopSelf()
                 }
             }
-        }, "WebCast-ADB").apply { start() }
+        }, "WebCast-SystemCapture").apply { start() }
+    }
+
+    /**
+     * Cast 2.0 零转码直通循环：直接将系统服务输出的 H.264 推送到 WebCodecs / fMP4，
+     * 避免硬解 → GL → 二次硬编带来的多帧管线延迟和 VPU 过载。
+     */
+    private fun runCastPassthroughLoop(source: QuestSystemCastSource, cfg: WebCastConfig, timeout: Runnable) {
+        var startUs = -1L
+        var pendingFmp4: PendingFmp4Frame? = null
+        var frames = 0
+        var videoBytes = 0L
+        var metricsAt = System.nanoTime()
+        var currentSps: ByteArray? = null
+        var currentPps: ByteArray? = null
+
+        fun ensureMuxerInitialized(sps: ByteArray, pps: ByteArray) {
+            synchronized(muxerLock) {
+                if (muxer != null) return
+                val (width, height) = avcDimensions(sps)
+                streamWidth = width
+                streamHeight = height
+                val currentFps = activeConfig.fps
+                val m = Fmp4Muxer(
+                    width = width,
+                    height = height,
+                    fps = currentFps,
+                    sps = sps,
+                    pps = pps,
+                    audioSampleRate = if (audioActive) AUDIO_SAMPLE_RATE else null,
+                    audioChannels = AUDIO_CHANNELS
+                )
+                muxer = m
+                muxerGeneration++
+                latestVideoTimeUs = -1L
+                val init = m.buildInitSegment()
+                val meta = buildStreamMetaJson(m, passthrough = true)
+                val rawMeta = buildRawStreamMetaJson(sps, pps, width, height, currentFps, m.hasAudio, passthrough = true)
+                server?.setStream(init, meta, rawMeta)
+                QuestWebCast.updateState {
+                    it.copy(
+                        running = true,
+                        starting = false,
+                        width = width,
+                        height = height,
+                        sourceWidth = width,
+                        sourceHeight = height,
+                        codec = m.mimeType
+                    )
+                }
+            }
+        }
+
+        source.read(onConfig = { sps, pps ->
+            check(running && adbSource === source) { "投屏已停止" }
+            val spsChanged = currentSps == null || !currentSps.contentEquals(sps) || currentPps == null || !currentPps.contentEquals(pps)
+            currentSps = sps
+            currentPps = pps
+            // 首帧 SPS/PPS 伴随 IDR 一起到达，提前标记关键帧时间，防止初始化阶段误判超时重握手
+            lastKeyFrameAtMs = android.os.SystemClock.elapsedRealtime()
+            mainHandler.removeCallbacks(timeout)
+            if (spsChanged) {
+                pendingFmp4 = null
+                synchronized(muxerLock) {
+                    if (muxer != null) {
+                        // 保持现有 WebSocket 连接不断开，直接下发新的 stream init / rawMeta
+                        server?.resetStream(disconnectClients = false)
+                        muxer = null
+                    }
+                }
+            }
+            ensureMuxerInitialized(sps, pps)
+            if (audioActive && audioCaptureThread == null) startAudioThreads()
+        }, onFrame = { bytes, isKey, timestampUs ->
+            if (!running || adbSource !== source) return@read
+            if (isKey) lastKeyFrameAtMs = android.os.SystemClock.elapsedRealtime()
+            synchronized(muxerLock) {
+                if (muxer?.hasAudio == true && !audioActive) {
+                    pendingFmp4 = null
+                    server?.resetStream(disconnectClients = true)
+                    muxer = null
+                }
+            }
+            if (muxer == null) {
+                val s = currentSps
+                val p = currentPps
+                if (s != null && p != null) ensureMuxerInitialized(s, p)
+            }
+            if (startUs < 0) startUs = timestampUs
+            val relUs = (timestampUs - startUs).coerceAtLeast(0L)
+            val srv = server
+            if (srv != null) {
+                // 保持 GOP 严格连续：要么从 IDR 起每一帧都连续存入，要么在无观众跳过 P 帧时立即清空 GOP
+                val keepWarmRawGop = isKey || (srv.hasValidRawGop && srv.rawGopFrameCount < IDLE_WARM_GOP_FRAMES)
+                if (srv.rawViewerCount > 0 || keepWarmRawGop) {
+                    val avcc = Fmp4Muxer.annexBToAvcc(bytes)
+                    if (avcc != null) {
+                        srv.broadcastRawVideo(avcc, isKey, relUs)
+                    } else if (!isKey) {
+                        srv.invalidateRawGop()
+                    }
+                } else {
+                    srv.invalidateRawGop()
+                }
+
+                // 1 帧前瞻精确计算 fMP4 帧时长：保证 prev.dts90k + duration == curr.dts90k，
+                // 若遇重握手或画面停顿 > 1 秒，前移 startUs 消除时间轴断档，彻底杜绝 Chromium MSE 缓冲分段冻帧
+                var dts90k = relUs * 90L / 1000L
+                val prev = pendingFmp4
+                if (prev != null) {
+                    if (dts90k <= prev.dts90k) dts90k = prev.dts90k + 1L
+                    val maxStep90k = if (isKey) 90_000L else 180_000L
+                    val delta90k = dts90k - prev.dts90k
+                    val exactDuration = if (delta90k > maxStep90k) {
+                        val clamped = (90_000L / activeConfig.fps.coerceAtLeast(1)).coerceIn(1L, 9_000L)
+                        val excess90k = delta90k - clamped
+                        startUs += excess90k * 1000L / 90L
+                        dts90k = prev.dts90k + clamped
+                        clamped.toInt()
+                    } else {
+                        delta90k.coerceAtLeast(1L).toInt()
+                    }
+                    latestVideoTimeUs = prev.dts90k * 1000L / 90L
+                    val keepWarmFmp4Gop = prev.isKey || (srv.hasValidFmp4Gop && srv.fmp4GopFrameCount < IDLE_WARM_GOP_FRAMES)
+                    if (srv.fmp4ViewerCount > 0 || srv.recording != null || keepWarmFmp4Gop) {
+                        synchronized(muxerLock) {
+                            val frag = muxer?.videoFragment(prev.dts90k, prev.bytes, prev.isKey, exactDuration)
+                            if (frag != null) {
+                                srv.broadcastVideo(frag, prev.isKey)
+                            } else if (!prev.isKey) {
+                                srv.invalidateFmp4Gop()
+                            }
+                        }
+                    } else {
+                        srv.invalidateFmp4Gop()
+                    }
+                }
+                pendingFmp4 = PendingFmp4Frame(dts90k, bytes, isKey)
+            }
+            frames++
+            videoBytes += bytes.size
+            val now = System.nanoTime()
+            val elapsed = now - metricsAt
+            if (elapsed >= 1_000_000_000L) {
+                val measuredFps = (frames * 1_000_000_000L / elapsed).toInt()
+                val kbps = (videoBytes * 8_000_000L / elapsed).toInt()
+                QuestWebCast.updateState {
+                    it.copy(
+                        fps = measuredFps,
+                        captureFps = measuredFps,
+                        submittedFps = measuredFps,
+                        videoKbps = kbps,
+                        displayRefreshHz = currentDisplayRefreshHz()
+                    )
+                }
+                frames = 0
+                videoBytes = 0
+                metricsAt = now
+            }
+        })
     }
 
     private fun createVideoEncoder(width: Int, height: Int, fps: Int, bitrateMbps: Int): MediaCodec {
@@ -435,14 +694,16 @@ class QuestWebCastService : Service() {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps * 1_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
                 if (withProfileAndCbr) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
                     val profile = if (width >= 2560) MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
                         else MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                     setInteger(MediaFormat.KEY_PROFILE, profile)
-                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 }
             }
         }
@@ -461,15 +722,17 @@ class QuestWebCastService : Service() {
         return codec
     }
 
-    private fun drainVideoLoop(codec: MediaCodec) {
+    private fun drainVideoLoop(codec: MediaCodec, gl: WebCastGlPipeline) {
         val info = MediaCodec.BufferInfo()
         var sps: ByteArray? = null
         var pps: ByteArray? = null
         var startUs = -1L
-        var previous: VideoSample? = null
+        var pendingFmp4: PendingFmp4Frame? = null
         var frames = 0
         var videoBytes = 0L
         var metricsAt = System.nanoTime()
+        var capturedAtLastSample = 0L
+        var submittedAtLastSample = 0L
         val cap = activeConfig.bitrateMbps * 1_000_000
         var encoderBitrate = cap
         var congestedIntervals = 0
@@ -500,7 +763,6 @@ class QuestWebCastService : Service() {
                 stableIntervals = 0
             }
         }
-        val frameStep90k = 90_000L / activeConfig.fps.coerceAtLeast(1)
 
         fun tryInitMuxer() {
             val s = sps ?: return
@@ -520,10 +782,13 @@ class QuestWebCastService : Service() {
                     audioChannels = AUDIO_CHANNELS
                 )
                 muxer = m
+                muxerGeneration++
+                latestVideoTimeUs = -1L
                 QuestWebCast.updateState { it.copy(width = width, height = height, codec = m.mimeType) }
                 val init = m.buildInitSegment()
-                val meta = """{"mime":${jsonStr(m.mimeType)},"width":$streamWidth,"height":$streamHeight,"fps":${activeConfig.fps},"audio":${m.hasAudio},"crop":${jsonStr(streamCrop(activeConfig, false))}}"""
-                server?.setStream(init, meta)
+                val meta = buildStreamMetaJson(m, passthrough = false)
+                val rawMeta = buildRawStreamMetaJson(s, p, width, height, activeConfig.fps, m.hasAudio, passthrough = false)
+                server?.setStream(init, meta, rawMeta)
             }
         }
 
@@ -559,37 +824,67 @@ class QuestWebCastService : Service() {
                             } else {
                                 synchronized(muxerLock) {
                                     if (muxer?.hasAudio == true && !audioActive) {
+                                        pendingFmp4 = null
                                         server?.resetStream()
                                         muxer = null
-                                        previous = null
+                                        latestVideoTimeUs = -1L
                                     }
                                 }
                                 if (muxer == null) tryInitMuxer()
                                 val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                                if (isKey) lastKeyFrameAtMs = android.os.SystemClock.elapsedRealtime()
                                 if (startUs < 0) startUs = info.presentationTimeUs
-                                var dts90k = ((info.presentationTimeUs - startUs) * 90L / 1000L).coerceAtLeast(0L)
-                                previous?.let { sample ->
-                                    if (dts90k <= sample.time) dts90k = sample.time + frameStep90k
-                                    val duration = (dts90k - sample.time).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                                    synchronized(muxerLock) {
-                                        muxer?.videoFragment(sample.time, sample.bytes, sample.key, duration)
-                                            ?.let { server?.broadcastVideo(it, sample.key) }
+                                val relUs = (info.presentationTimeUs - startUs).coerceAtLeast(0L)
+                                val srv = server
+                                if (srv != null && srv.rawViewerCount > 0) {
+                                    Fmp4Muxer.annexBToAvcc(bytes)?.let { avcc ->
+                                        srv.broadcastRawVideo(avcc, isKey, relUs)
                                     }
                                 }
-                                previous = VideoSample(dts90k, bytes, isKey)
+                                var dts90k = relUs * 90L / 1000L
+                                val prev = pendingFmp4
+                                if (prev != null) {
+                                    if (dts90k <= prev.dts90k) dts90k = prev.dts90k + 1L
+                                    val maxStep90k = if (isKey) 90_000L else 180_000L
+                                    val delta90k = dts90k - prev.dts90k
+                                    val exactDuration = if (delta90k > maxStep90k) {
+                                        val clamped = (90_000L / activeConfig.fps.coerceAtLeast(1)).coerceIn(1L, 9_000L)
+                                        val excess90k = delta90k - clamped
+                                        startUs += excess90k * 1000L / 90L
+                                        dts90k = prev.dts90k + clamped
+                                        clamped.toInt()
+                                    } else {
+                                        delta90k.coerceAtLeast(1L).toInt()
+                                    }
+                                    latestVideoTimeUs = prev.dts90k * 1000L / 90L
+                                    if (srv != null && (srv.fmp4ViewerCount > 0 || srv.recording != null)) {
+                                        synchronized(muxerLock) {
+                                            muxer?.videoFragment(prev.dts90k, prev.bytes, prev.isKey, exactDuration)
+                                                ?.let { srv.broadcastVideo(it, prev.isKey) }
+                                        }
+                                    }
+                                }
+                                pendingFmp4 = PendingFmp4Frame(dts90k, bytes, isKey)
                                 frames++
                                 videoBytes += bytes.size
                                 val now = System.nanoTime()
                                 val elapsed = now - metricsAt
                                 if (elapsed >= 1_000_000_000L) {
                                     adjustBitrate()
+                                    val captured = gl.capturedFrames
+                                    val submitted = gl.submittedFrames
                                     QuestWebCast.updateState { it.copy(
                                         fps = (frames * 1_000_000_000L / elapsed).toInt(),
-                                        videoKbps = (videoBytes * 8_000_000L / elapsed).toInt()
+                                        captureFps = ((captured - capturedAtLastSample) * 1_000_000_000L / elapsed).toInt(),
+                                        submittedFps = ((submitted - submittedAtLastSample) * 1_000_000_000L / elapsed).toInt(),
+                                        videoKbps = (videoBytes * 8_000_000L / elapsed).toInt(),
+                                        displayRefreshHz = currentDisplayRefreshHz()
                                     ) }
                                     frames = 0
                                     videoBytes = 0
                                     metricsAt = now
+                                    capturedAtLastSample = captured
+                                    submittedAtLastSample = submitted
                                 }
                             }
                         }
@@ -609,17 +904,47 @@ class QuestWebCastService : Service() {
         return Fmp4Muxer.splitAnnexB(raw).firstOrNull()
     }
 
-    private fun requestKeyFrame() {
+    private fun requestKeyFrame(reason: KeyFrameReason = KeyFrameReason.CLIENT_REQUEST) {
         val now = System.currentTimeMillis()
         if (now - lastSyncRequestMs < 200) {
             glPipeline?.requestRedraw()
             return
         }
         lastSyncRequestMs = now
-        runCatching {
-            videoEncoder?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        val enc = videoEncoder
+        if (enc != null) {
+            runCatching {
+                enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+            }
+            glPipeline?.requestRedraw()
+            return
         }
-        glPipeline?.requestRedraw()
+        // Cast 2.0 直通模式：先发轻量 XRSP 101 同步，若超过对应阈值仍有观众卡在 waitingKey，则受控执行或排队重握手
+        adbSource?.requestSyncFrame()
+        val delayMs = when (reason) {
+            KeyFrameReason.NEW_VIEWER_NO_GOP -> 500L
+            KeyFrameReason.CLIENT_REQUEST -> 800L
+            KeyFrameReason.CLIENT_CONGESTED -> 1_200L
+        }
+        scheduleControlledRehandshakeCheck(delayMs, lastKeyFrameAtMs)
+    }
+
+    private fun scheduleControlledRehandshakeCheck(delayMs: Long, keySnapshot: Long) {
+        pendingRehandshakeCheck?.let(mainHandler::removeCallbacks)
+        val checkTask = Runnable {
+            if (!running) return@Runnable
+            val srv = server ?: return@Runnable
+            val source = adbSource ?: return@Runnable
+            // 如果期间已经收到新的 IDR 或已经没有等待关键帧的观众，无需重握手
+            if (lastKeyFrameAtMs != keySnapshot || !srv.hasWaitingClients()) return@Runnable
+            val remainingCooldownMs = source.requestRehandshakeWithDelayMs()
+            if (remainingCooldownMs > 0L) {
+                // 冷却期内不丢弃请求，排入冷却结束后自动复查并执行，防止快速刷新或二次连入永久卡死
+                scheduleControlledRehandshakeCheck(remainingCooldownMs + 60L, keySnapshot)
+            }
+        }
+        pendingRehandshakeCheck = checkTask
+        mainHandler.postDelayed(checkTask, delayMs)
     }
 
     // region 可选音频采集（AudioPlaybackCapture + AAC-LC）
@@ -704,7 +1029,9 @@ class QuestWebCastService : Service() {
 
         audioDrainThread = Thread({
             val info = MediaCodec.BufferInfo()
-            var sampleTime = 0L
+            var observedGen = -1
+            var sampleTime = -1L
+            val maxDriftSamples = AUDIO_SAMPLE_RATE * 120L / 1000L // ±120ms
             while (running && audioActive) {
                 val idx = try {
                     codec.dequeueOutputBuffer(info, 20_000)
@@ -716,14 +1043,37 @@ class QuestWebCastService : Service() {
                     try {
                         val buf = codec.getOutputBuffer(idx)
                         if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                            val aac = ByteArray(info.size)
-                            buf.position(info.offset)
-                            buf.get(aac)
-                            synchronized(muxerLock) {
-                                muxer?.takeIf { it.hasAudio }?.audioFragment(sampleTime, aac)
-                                    ?.let { server?.broadcastAudio(it) }
+                            val videoUs = latestVideoTimeUs
+                            if (videoUs >= 0L) {
+                                val gen = muxerGeneration
+                                val targetSampleTime = videoUs * AUDIO_SAMPLE_RATE / 1_000_000L
+                                var shouldEmit = true
+                                if (gen != observedGen || sampleTime < 0L) {
+                                    observedGen = gen
+                                    sampleTime = targetSampleTime
+                                } else {
+                                    val drift = sampleTime - targetSampleTime
+                                    if (drift > maxDriftSamples) {
+                                        // 音频时钟领先视频 > 120ms：跳过当前 21ms 帧等待视频对齐，避免回退重叠或 MSE 缓冲无交集
+                                        shouldEmit = false
+                                    } else if (drift < -maxDriftSamples) {
+                                        // 音频时钟落后视频 > 120ms：单调前跳对齐视频时间轴
+                                        sampleTime = targetSampleTime
+                                    }
+                                }
+                                if (shouldEmit) {
+                                    val aac = ByteArray(info.size)
+                                    buf.position(info.offset)
+                                    buf.get(aac)
+                                    val audioPtsUs = sampleTime * 1_000_000L / AUDIO_SAMPLE_RATE
+                                    server?.broadcastRawAudio(aac, audioPtsUs)
+                                    synchronized(muxerLock) {
+                                        muxer?.takeIf { it.hasAudio }?.audioFragment(sampleTime, aac)
+                                            ?.let { server?.broadcastAudio(it) }
+                                    }
+                                    sampleTime += 1024
+                                }
                             }
-                            sampleTime += 1024
                         }
                     } finally {
                         runCatching { codec.releaseOutputBuffer(idx, false) }
@@ -788,16 +1138,150 @@ class QuestWebCastService : Service() {
         updateNotification()
     }
 
-    private fun streamCrop(config: WebCastConfig, adb: Boolean): String =
-        when {
-            adb && config.defaultCrop.id in listOf("auto", "left", "right") -> "adb_eye_wide"
-            config.defaultCrop.id == "auto" -> "full"
-            else -> config.defaultCrop.id
+    private fun streamCrop(config: WebCastConfig): String =
+        config.resolvedViewerCrop(QuestWebCast.state.value.capabilities?.capturesCompositor ?: true)
+
+    private fun buildConfigBroadcastJson(cfg: WebCastConfig, version: Long): String {
+        val capturesCompositor = QuestWebCast.state.value.capabilities?.capturesCompositor ?: true
+        return """{"type":"config","version":$version,"config":${cfg.toSyncJson(capturesCompositor)}}"""
+    }
+
+    private fun buildStreamMetaJson(m: Fmp4Muxer, passthrough: Boolean): String {
+        val ver = QuestWebCast.configVersion
+        val cfg = activeConfig
+        return """{"mode":"fmp4","configVersion":$ver,"source":${jsonStr(QuestWebCast.state.value.source.name)},"passthrough":$passthrough,"capturesCompositor":true,"mime":${jsonStr(m.mimeType)},"width":$streamWidth,"height":$streamHeight,"fps":${cfg.fps},"audio":${m.hasAudio},"crop":${jsonStr(streamCrop(cfg))},"fit":${jsonStr(cfg.fitMode.id)},"rotation":${cfg.rotation},"mirrored":${cfg.mirrored},"bg":${jsonStr(cfg.bgMode.id)}}"""
+    }
+
+    private fun buildRawStreamMetaJson(
+        sps: ByteArray,
+        pps: ByteArray,
+        width: Int,
+        height: Int,
+        fps: Int,
+        hasAudio: Boolean,
+        passthrough: Boolean
+    ): String {
+        val ver = QuestWebCast.configVersion
+        val cfg = activeConfig
+        val codec = Fmp4Muxer.avcCodecString(sps)
+        val avcC = Base64.encodeToString(Fmp4Muxer.buildAvcC(sps, pps), Base64.NO_WRAP)
+        val asc = Base64.encodeToString(Fmp4Muxer.audioSpecificConfig(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS), Base64.NO_WRAP)
+        return """{"mode":"raw","configVersion":$ver,"source":${jsonStr(QuestWebCast.state.value.source.name)},"passthrough":$passthrough,"capturesCompositor":true,"codec":${jsonStr(codec)},"avcC":${jsonStr(avcC)},"width":$width,"height":$height,"fps":$fps,"audio":$hasAudio,"audioSampleRate":$AUDIO_SAMPLE_RATE,"audioChannels":$AUDIO_CHANNELS,"audioConfig":${jsonStr(asc)},"crop":${jsonStr(streamCrop(cfg))},"fit":${jsonStr(cfg.fitMode.id)},"rotation":${cfg.rotation},"mirrored":${cfg.mirrored},"bg":${jsonStr(cfg.bgMode.id)}}"""
+    }
+
+    private fun currentDisplayRefreshHz(): Int = runCatching {
+        val dm = getSystemService(DISPLAY_SERVICE) as? DisplayManager
+        val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        kotlin.math.round(display?.refreshRate ?: 0f).toInt()
+    }.getOrDefault(0)
+
+    /**
+     * 统一应用配置变更（来自网页端 `/api/config` 或头显端 OmniLink 面板），实时生效并通过 WS 广播给全部在线观众。
+     */
+    private fun applyLiveConfigAndBroadcast(prev: WebCastConfig, updated: WebCastConfig, version: Long): Pair<Boolean, String> {
+        val nextActive = updated.copy(target = activeConfig.target, captureAudio = activeConfig.captureAudio)
+        activeConfig = nextActive
+
+        // 1. 立即通过 WebSocket 向所有在线观众广播最新配置快照（画面/视觉参数零延迟同步）
+        server?.broadcastConfig(buildConfigBroadcastJson(nextActive, version))
+
+        val streamChanged = prev.resolution != nextActive.resolution ||
+            prev.fps != nextActive.fps ||
+            prev.bitrateMbps != nextActive.bitrateMbps ||
+            prev.adbRefreshRate != nextActive.adbRefreshRate ||
+            prev.defaultCrop != nextActive.defaultCrop
+
+        if (!streamChanged) {
+            return true to "画面与视觉设置已实时同步"
         }
+
+        val castSource = adbSource
+        if (castSource != null) {
+            val newW = nextActive.resolution.longSide
+            val newH = newW * 9 / 16
+            val newEye = if (nextActive.defaultCrop in setOf(WebCastCropMode.RIGHT_EYE, WebCastCropMode.RIGHT_EYE_WIDE)) 0 else 1
+            val effectiveRefresh = if (nextActive.adbRefreshRate > 0) nextActive.adbRefreshRate else if (nextActive.fps >= 90) nextActive.fps else 0
+            Thread({
+                castSource.updateLiveConfig(newW, newH, nextActive.fps, nextActive.bitrateMbps, effectiveRefresh, newEye)
+                val desiredBps = nextActive.bitrateMbps * 1_000_000
+                runCatching {
+                    videoEncoder?.setParameters(Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, desiredBps)
+                    })
+                }
+                QuestWebCast.updateState {
+                    it.copy(
+                        targetFps = nextActive.fps,
+                        adbRefreshRate = effectiveRefresh,
+                        bitrateMbps = nextActive.bitrateMbps,
+                        displayRefreshHz = currentDisplayRefreshHz()
+                    )
+                }
+            }, "WebCast-LiveConfig").start()
+            return true to "已实时同步（${nextActive.resolution.label} · ${nextActive.fps} FPS · ${nextActive.bitrateMbps} Mbps）"
+        }
+
+        // 普通录屏（MediaProjection）模式
+        val dimsOrFpsChanged = prev.resolution != nextActive.resolution || prev.fps != nextActive.fps
+        if (dimsOrFpsChanged) {
+            Thread({ rebuildProjectionVideoPipeline(nextActive) }, "WebCast-RebuildMP").start()
+            return true to "已平滑切换编码管线（${nextActive.resolution.label} · ${nextActive.fps} FPS · ${nextActive.bitrateMbps} Mbps）"
+        }
+        if (prev.bitrateMbps != nextActive.bitrateMbps) {
+            runCatching {
+                videoEncoder?.setParameters(Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, nextActive.bitrateMbps * 1_000_000)
+                })
+            }
+            QuestWebCast.updateState { it.copy(bitrateMbps = nextActive.bitrateMbps) }
+            return true to "码率已实时调整为 ${nextActive.bitrateMbps} Mbps"
+        }
+        return true to "设置已实时同步"
+    }
+
+    private fun handleRemoteConfigUpdate(body: String): Pair<Int, String> {
+        return try {
+            val json = org.json.JSONObject(body)
+            val resId = json.optString("res", "").takeIf { it.isNotEmpty() }
+            val fps = if (json.has("fps")) json.optInt("fps", -1).takeIf { it > 0 } else null
+            val bitrate = if (json.has("bitrate")) json.optInt("bitrate", -1).takeIf { it > 0 } else null
+            val refreshRate = if (json.has("refreshRate")) json.optInt("refreshRate", -1).takeIf { it >= 0 } else null
+            val cropId = json.optString("crop", "").takeIf { it.isNotEmpty() }
+            val fitId = json.optString("fit", "").takeIf { it.isNotEmpty() }
+            val rotation = if (json.has("rotation")) json.optInt("rotation", -1).takeIf { it >= 0 } else null
+            val mirrored = if (json.has("mirrored")) json.optBoolean("mirrored") else null
+            val bgId = json.optString("bg", "").takeIf { it.isNotEmpty() }
+
+            val prev = QuestWebCast.config.value
+            val (version, updated) = QuestWebCast.updateConfig(this) {
+                it.applyRemotePatch(
+                    resolutionId = resId,
+                    targetFps = fps,
+                    targetBitrateMbps = bitrate,
+                    targetRefreshRate = refreshRate,
+                    cropId = cropId,
+                    fitId = fitId,
+                    targetRotation = rotation,
+                    targetMirrored = mirrored,
+                    bgId = bgId
+                )
+            }
+            val (appliedLive, message) = applyLiveConfigAndBroadcast(prev, updated, version)
+            val capturesCompositor = QuestWebCast.state.value.capabilities?.capturesCompositor ?: true
+            200 to """{"ok":true,"version":$version,"appliedLive":$appliedLive,"message":${jsonStr(message)},"config":${updated.toSyncJson(capturesCompositor)}}"""
+        } catch (e: Exception) {
+            400 to """{"ok":false,"error":${jsonStr(e.message ?: "invalid_json")}}"""
+        }
+    }
 
     private fun buildStatusJson(): String {
         val st = QuestWebCast.state.value
-        return """{"running":${st.running},"width":${st.width},"height":${st.height},"fps":${st.fps},"targetFps":${st.targetFps},"videoKbps":${st.videoKbps},"droppedFragments":${server?.droppedFragments ?: 0},"recording":${st.recordingStartedMs > 0},"sourceWidth":${st.sourceWidth} ,"sourceHeight":${st.sourceHeight},"upscaled":${st.sourceWidth > 0 && st.sourceHeight > 0 && (st.width > st.sourceWidth || st.height > st.sourceHeight)},"source":${jsonStr(st.source.name)},"target":${jsonStr(st.target.name)},"codec":${jsonStr(st.codec.orEmpty())},"bitrateMbps":${st.bitrateMbps},"audio":${st.audioActive} ,"viewers":${st.viewers.size},"crop":${jsonStr(streamCrop(activeConfig, st.source == WebCastSource.ADB))}}"""
+        val cfg = activeConfig
+        val ver = QuestWebCast.configVersion
+        val upscaled = st.upscaled
+        val displayHz = st.displayRefreshHz.takeIf { it > 0 } ?: currentDisplayRefreshHz()
+        val capturesCompositor = st.capabilities?.capturesCompositor ?: true
+        return """{"running":${st.running},"configVersion":$ver,"width":${st.width},"height":${st.height},"res":${jsonStr(cfg.resolution.id)},"fps":${st.fps},"targetFps":${st.targetFps},"adbRefreshRate":${st.adbRefreshRate},"displayRefreshHz":$displayHz,"passthrough":${st.passthrough},"canRemoteConfig":true,"captureFps":${st.captureFps},"submittedFps":${st.submittedFps},"videoKbps":${st.videoKbps},"droppedFragments":${server?.droppedFragments ?: 0},"recording":${st.recordingStartedMs > 0},"sourceWidth":${st.sourceWidth} ,"sourceHeight":${st.sourceHeight},"upscaled":$upscaled,"meetsTargetFps":${st.meetsTargetFps},"source":${jsonStr(st.source.name)},"target":${jsonStr(st.target.name)},"codec":${jsonStr(st.codec.orEmpty())},"bitrateMbps":${st.bitrateMbps},"audio":${st.audioActive} ,"viewers":${st.viewers.size},"crop":${jsonStr(cfg.resolvedViewerCrop(capturesCompositor))},"defaultCrop":${jsonStr(cfg.defaultCrop.id)},"fit":${jsonStr(cfg.fitMode.id)},"rotation":${cfg.rotation},"mirrored":${cfg.mirrored},"bg":${jsonStr(cfg.bgMode.id)},"maxFps":${st.capabilities?.maxFps ?: 0},"capturesCompositor":$capturesCompositor,"sourceNote":${jsonStr(st.capabilities?.note.orEmpty())},"blackSuspected":${st.blackSuspected},"notice":${st.notice?.let { jsonStr(it) } ?: "null"}}"""
     }
 
     private fun jsonStr(s: String): String =
@@ -862,9 +1346,16 @@ class QuestWebCastService : Service() {
 
     private fun stopCast() {
         running = false
+        mainHandler.removeCallbacks(debouncedPanelConfigApply)
+        pendingRehandshakeCheck?.let(mainHandler::removeCallbacks)
+        pendingRehandshakeCheck = null
         val source = adbSource
         adbSource = null
         source?.close()
+        systemDecoder?.close()
+        systemDecoder = null
+        runCatching { systemCaptureThread?.join(800) }
+        systemCaptureThread = null
         unregisterNetworkCallback()
         releaseAudio()
 

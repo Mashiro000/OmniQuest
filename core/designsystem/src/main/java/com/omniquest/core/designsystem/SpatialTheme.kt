@@ -216,8 +216,9 @@ fun OmniQuestSpatialTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SpatialTypography,
-            shapes = SpatialShapes,
-            content = content
-        )
+            shapes = SpatialShapes
+        ) {
+            SpatialMenuHost(content)
+        }
     }
 }

@@ -123,7 +123,13 @@ internal fun ShizukuScreen(container: OmniContainer) {
     val status by controller.status.collectAsState()
     val hasRootLauncher = remember(controller) { controller.hasRootLauncher() }
     val restoreOnBoot by controller.restoreOnBoot.collectAsState()
-    val adbState by container.commandGateway.connectionState.collectAsState()
+    val startOnLocalAdb by controller.startOnLocalAdb.collectAsState()
+    val localAdbStartError by controller.localAdbStartError.collectAsState()
+    val localAdbAutoStarting by controller.localAdbAutoStarting.collectAsState()
+    val adbState by container.adbClient.connectionState.collectAsState()
+    val adbSettings by container.settingsRepository.settingsFlow.collectAsState(
+        initial = com.omniquest.core.model.AppSettingsState()
+    )
     val scope = rememberCoroutineScope()
     var starting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -190,25 +196,15 @@ internal fun ShizukuScreen(container: OmniContainer) {
         }
         ShizukuPromptBridge.onPairingSucceeded = { port ->
             pairingPort = port.toString()
-            message = "无线调试已配对，正在自动查找连接端口并启动 Shizuku 服务…"
-            scope.launch {
-                var found: Int? = null
-                repeat(3) { attempt ->
-                    found = runCatching { controller.discoverPort(pairing = false) }.getOrNull()
-                    if (found != null) return@repeat
-                    if (attempt < 2) kotlinx.coroutines.delay(900L)
-                }
-                val targetPort = found ?: connectPort.toIntOrNull()?.takeIf { it in 1..65535 }
-                if (targetPort != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    connectPort = targetPort.toString()
-                    runOperation {
-                        message = "配对成功，正在通过端口 $targetPort 自动启动 Shizuku 服务…"
-                        val res = controller.startWireless(targetPort)
-                        apps = controller.grantedApps()
-                        "配对成功并已自动启动 Shizuku：$res"
-                    }
-                } else {
-                    message = "无线调试已配对，但暂未扫到连接端口。请填入无线调试首页的连接端口后点击启动。"
+            connectPort = ""
+            runOperation {
+                message = "无线调试已配对，正在启动内置 Shizuku 服务…"
+                try {
+                    controller.startAfterPairing(port) { connectPort = it.toString() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IllegalStateException("无线调试已配对，启动未完成。 ${e.message.orEmpty()}", e)
                 }
             }
         }
@@ -266,7 +262,7 @@ internal fun ShizukuScreen(container: OmniContainer) {
                         item(key = "overview_hero") {
                             ShizukuStatusCard(
                                 status = status,
-                                starting = starting,
+                                starting = starting || localAdbAutoStarting,
                                 authorizedCount = authorizedCount,
                                 onStop = {
                                     message = controller.stopService().exceptionOrNull()?.message
@@ -277,6 +273,10 @@ internal fun ShizukuScreen(container: OmniContainer) {
                         item(key = "overview_launch") {
                             val localAdbReady = adbState == AdbConnectionState.CONNECTED &&
                                 container.adbClient.isLocalConnection
+                            val adbConnecting = adbState == AdbConnectionState.CONNECTING
+                            val savedHost = adbSettings.adbHost.trim().ifBlank { "127.0.0.1" }
+                            val canConnectLocalAdb = savedHost.equals("localhost", ignoreCase = true) ||
+                                savedHost in setOf("127.0.0.1", "::1", "[::1]")
                             ShizukuGroup("启动服务") {
                                 ShizukuRow(
                                     icon = Icons.Rounded.Usb,
@@ -284,17 +284,49 @@ internal fun ShizukuScreen(container: OmniContainer) {
                                     title = "通过头显本机 ADB 启动",
                                     subtitle = when {
                                         status.connected -> "内置服务已连接，无需重复启动"
-                                        !localAdbReady -> "需要已授权的本机 ADB 连接"
+                                        adbState == AdbConnectionState.UNAUTHORIZED -> "ADB 尚未授权，请在头显上确认调试授权"
+                                        adbConnecting -> "正在连接头显本机 ADB…"
+                                        !localAdbReady && canConnectLocalAdb -> "本机 ADB 未连接，可连接后直接启动服务"
+                                        !localAdbReady -> "请在 ADB 管理中配置头显本机地址"
                                         else -> "通过已授权的本机 ADB 启动 OmniQuest 内置服务"
                                     },
                                     showDivider = true,
                                     trailing = {
                                         ShizukuGlassButton(
-                                            label = if (starting) "启动中" else "启动服务",
+                                            label = when {
+                                                adbConnecting -> "连接中"
+                                                starting || localAdbAutoStarting -> "启动中"
+                                                !status.connected && !localAdbReady && canConnectLocalAdb -> "连接并启动"
+                                                else -> "启动服务"
+                                            },
                                             style = ShizukuButtonStyle.Primary,
-                                            enabled = !status.connected && !starting && localAdbReady,
-                                            onClick = { runOperation { controller.startManagerService() } }
+                                            enabled = !status.connected && !starting && !localAdbAutoStarting &&
+                                                !adbConnecting && (localAdbReady || canConnectLocalAdb),
+                                            onClick = {
+                                                runOperation {
+                                                    if (!container.adbClient.isLocalConnection) {
+                                                        message = "正在连接头显本机 ADB…"
+                                                        container.adbClient.connect(savedHost, adbSettings.adbPort, 5_000)
+                                                            .getOrThrow()
+                                                    }
+                                                    controller.startManagerService()
+                                                }
+                                            }
                                         )
+                                    }
+                                )
+                                ShizukuRow(
+                                    icon = Icons.Rounded.PowerSettingsNew,
+                                    iconTint = VisionGreen,
+                                    title = "本机 ADB 连接后自动启动",
+                                    subtitle = when {
+                                        status.connected -> "内置 Shizuku 服务已连接"
+                                        localAdbAutoStarting -> "正在通过本机 ADB 启动 Shizuku…"
+                                        else -> localAdbStartError ?: "复用已授权的头显本机 ADB 连接"
+                                    },
+                                    showDivider = true,
+                                    trailing = {
+                                        QuestToggle(startOnLocalAdb, controller::setStartOnLocalAdb)
                                     }
                                 )
                                 ShizukuRow(

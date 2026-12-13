@@ -59,12 +59,13 @@ class ScrcpySession(
     private val configProvider: () -> PhoneCastConfig,
     private val ownsPhoneAudio: (String) -> Boolean,
     private val onRemoteClipboard: (String) -> Unit,
-    private val onSessionError: (String) -> Unit
+    private val onSessionError: (String) -> Unit,
+    private val beforeSingleAppStart: (suspend () -> Unit)? = null
 ) : Closeable {
     companion object {
         private const val TAG = "OmniLinkSession"
         private val newDisplayLog = Regex("""New display: \d+x\d+/\d+ \(id=(\d+)\)$""")
-        private val densityLine = Regex("""(?m)^(Physical|Override) density:\s*(\d+)\s*$""")
+        private val PACKAGE_NAME_REGEX = Regex("""[A-Za-z_][A-Za-z0-9_.]*""")
     }
 
     data class SessionUiState(
@@ -128,6 +129,8 @@ class ScrcpySession(
     @Volatile private var restarting: Boolean = false
     @Volatile private var lastCustomDpi: Int = 0
     @Volatile private var lastQualityOverride: PhoneQualityPreset? = null
+    @Volatile private var lastRequestedWidth: Int = 0
+    @Volatile private var lastRequestedHeight: Int = 0
     private val surfaceLock = Any()
 
     // Local MP4 screen recording via MediaMuxer directly from the live scrcpy video stream
@@ -255,7 +258,13 @@ class ScrcpySession(
         when (mode) {
             PhoneSessionMode.SINGLE_APP -> {
                 virtualDisplayMaxSize = effectiveMaxSize
-                val (w, h) = virtualDisplaySize(aspect.defaultWidth, aspect.defaultHeight)
+                val reqW = lastRequestedWidth
+                val reqH = lastRequestedHeight
+                val (w, h) = if (reqW > 0 && reqH > 0) {
+                    virtualDisplaySize(reqW, reqH)
+                } else {
+                    virtualDisplaySize(aspect.defaultWidth, aspect.defaultHeight)
+                }
                 args += "new_display=${w}x${h}/$dpi"
                 args += "flex_display=true"
                 args += "vd_system_decorations=false"
@@ -275,6 +284,9 @@ class ScrcpySession(
             "app_process / com.genymobile.scrcpy.Server ${args.joinToString(" ")}"
 
         try {
+            if (mode == PhoneSessionMode.SINGLE_APP) {
+                beforeSingleAppStart?.invoke()
+            }
             _state.update { it.copy(statusMessage = "正在启动 scrcpy 服务端...") }
             val srv = adbClient.openStream("shell:$serverCmd", 10_000L)
             serverStream = srv
@@ -293,6 +305,17 @@ class ScrcpySession(
                             if (displayId != null && displayId > 0 && serverStream === srv) {
                                 virtualDisplay = srv to displayId
                                 Log.i(TAG, "Session virtual display ready: id=$displayId")
+                                scope.launch {
+                                    adbClient.execShell("wm set-ignore-orientation-request -d $displayId true", timeoutMs = 4_000L)
+                                        .onSuccess { out ->
+                                            if (out.contains("Unknown", ignoreCase = true) || out.contains("Error", ignoreCase = true)) {
+                                                Log.w(TAG, "wm set-ignore-orientation-request unsupported on display $displayId: ${out.trim()}")
+                                            }
+                                        }
+                                        .onFailure { e ->
+                                            Log.w(TAG, "wm set-ignore-orientation-request failed on display $displayId: ${e.message}")
+                                        }
+                                }
                             }
                         }
                     }
@@ -442,7 +465,9 @@ class ScrcpySession(
                     // If scrcpy v5.0.1 flex_display initialized at 512x512 placeholder, immediately push our target size!
                     if (mode == PhoneSessionMode.SINGLE_APP && curW == 512 && curH == 512) {
                         val target = _state.value.aspectMode
-                        resizeVirtualDisplay(target.defaultWidth, target.defaultHeight, target)
+                        val reqW = lastRequestedWidth.takeIf { it > 0 } ?: target.defaultWidth
+                        val reqH = lastRequestedHeight.takeIf { it > 0 } ?: target.defaultHeight
+                        resizeVirtualDisplay(reqW, reqH, target)
                     }
                 }
                 is ScrcpyProtocol.StreamPacket.MediaFrame -> {
@@ -987,35 +1012,29 @@ class ScrcpySession(
             _state.update { it.copy(aspectMode = aspectMode) }
         }
         if (mode == PhoneSessionMode.SINGLE_APP) {
+            if (width > 0 && height > 0) {
+                lastRequestedWidth = width
+                lastRequestedHeight = height
+            }
             val (targetWidth, targetHeight) = virtualDisplaySize(width, height)
             postControl { ScrcpyProtocol.writeResizeDisplay(it, targetWidth, targetHeight) }
         }
     }
 
     suspend fun updateVirtualDisplayDpi(newDpi: Int): Result<Int> = densityLock.withLock {
-        val display = virtualDisplay
-        if (mode != PhoneSessionMode.SINGLE_APP || display == null ||
-            serverStream !== display.first || !_state.value.connected
-        ) {
-            return@withLock Result.failure(IOException("虚拟显示尚未就绪，请稍后重试"))
+        if (closed.get() || mode != PhoneSessionMode.SINGLE_APP) {
+            return@withLock Result.failure(IllegalStateException("当前会话不支持切换 DPI"))
         }
-
         val dpi = newDpi.coerceIn(100, 480)
-        val (server, displayId) = display
-        val density = adbClient.execShell("wm density $dpi -d $displayId && wm density -d $displayId")
-        val reported = densityLine.findAll(density.getOrDefault(""))
-            .associate { it.groupValues[1] to it.groupValues[2].toInt() }
-        val actualDpi = reported["Override"] ?: reported["Physical"]
-        if (serverStream !== server || virtualDisplay != display || !_state.value.connected) {
-            return@withLock Result.failure(IOException("投屏会话已变更，请重试"))
+        lastCustomDpi = dpi
+        _state.update { it.copy(currentDpi = dpi) }
+        if (packageName.matches(PACKAGE_NAME_REGEX)) {
+            adbClient.execShell("am force-stop --user current $packageName", timeoutMs = 4_000L)
+                .onFailure { Log.w(TAG, "Force-stop $packageName before DPI rebuild failed: ${it.message}") }
         }
-        if (actualDpi != dpi) {
-            return@withLock Result.failure(IOException("手机未确认切换到 $dpi DPI"))
-        }
-        lastCustomDpi = actualDpi
-        _state.update { it.copy(currentDpi = actualDpi) }
-        Log.i(TAG, "Virtual display DPI confirmed: id=$displayId dpi=$actualDpi")
-        Result.success(actualDpi)
+        Log.i(TAG, "Rebuilding virtual display for $packageName with DPI=$dpi")
+        restartStream(lastQualityOverride)
+        Result.success(dpi)
     }
 
     /**

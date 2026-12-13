@@ -64,7 +64,7 @@ class OmniDaemonService : Service() {
         loopJob = scope.launch {
             // Initial auto-connect ADB if enabled
             val initSettings = container.settingsRepository.settingsFlow.first()
-            if (initSettings.autoConnectAdb && !container.commandGateway.isConnected) {
+            if (initSettings.autoConnectAdb && !container.adbClient.isConnected) {
                 container.commandGateway.connect(initSettings.adbHost, initSettings.adbPort)
             }
 
@@ -97,11 +97,12 @@ class OmniDaemonService : Service() {
                             .pruneBefore(System.currentTimeMillis() - 7L * 24 * 3600 * 1000)
                     }
 
-                    // Foreground app change -> Auto game optimization & automation
+                    // Foreground app change -> Unified foreground bus, auto game optimization & automation
                     val fg = telemetry.foregroundPackage
                     if (fg.isNotBlank() && fg != lastForegroundPkg) {
                         val prev = lastForegroundPkg
                         lastForegroundPkg = fg
+                        container.publishForegroundPackage(fg)
                         if (prev.isNotBlank()) {
                             container.automationEngine.evaluateTrigger(AutomationTriggerType.APP_EXIT, prev)
                         }

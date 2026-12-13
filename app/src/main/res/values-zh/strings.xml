@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="omnikey_name">按键映射</string>
+    <string name="omnikey_open_home">打开 OmniQuest 主屏幕</string>
+    <string name="omnikey_open_link">打开 OmniLink</string>
+    <string name="omnikey_open_boost">打开 OmniBoost</string>
+    <string name="omnikey_open_tool">打开指定工具</string>
+    <string name="omnikey_open_settings">打开设置中心</string>
+    <string name="omnikey_stop_cast">停止当前投屏</string>
+    <string name="omnikey_start_monitor">开启性能监控 HUD</string>
+    <string name="omnikey_stop_monitor">关闭性能监控 HUD</string>
+    <string name="omnikey_switch_scene">切换配置</string>
+    <string name="omnikey_activity_intent">打开公开 Intent</string>
+    <string name="omnikey_pages">OmniQuest 页面</string>
+    <string name="omnikey_features">OmniQuest 功能</string>
+    <string name="omnikey_apps">应用</string>
+    <string name="omnikey_shortcuts">应用快捷方式</string>
+    <string name="omnikey_advanced">高级动作</string>
+    <string name="omnikey_reserved_keys">系统键和 Touch 输入仅在 Android 投递按键事件时可用。未观察到事件时，无法确定系统是否拦截。</string>
+    <string name="key_mapper_service_description">用于监听硬件按键并执行自定义按键映射与快捷动作</string>
+    <string name="omnikey_app_shortcut">启动应用快捷方式</string>
+    <string name="omnikey_settings_title">按键映射设置</string>
+    <string name="omnikey_recovery">按键映射恢复</string>
+    <string name="omnikey_recovery_description">此窗口打开期间暂停接管按键。选择暂停全部映射，可在关闭窗口后继续暂停。规则和场景会保留。</string>
+    <string name="omnikey_pause_all">暂停全部映射</string>
+    <string name="omnikey_resume_all">恢复全部映射</string>
+    <string name="omni_external_tool_unavailable">无法打开此工具</string>
+</resources>

@@ -716,7 +716,7 @@ internal fun InstallerXScreen(vm: OmniQuestViewModel) {
                                     )
                                     IxChoiceRow(
                                         title = "安装弹窗样式",
-                                        subtitle = "支持 Quest 玻璃、visionOS 精简窗、以及 InstallerX 原版 Material 3 与原版 Miuix 风格",
+                                        subtitle = "Quest 系统风格使用系统组件独立弹窗，visionOS 风格使用 visionOS 玻璃组件库，另支持原版 Material 3 与 Miuix",
                                         options = InstallerXWindowStyle.entries,
                                         selected = prefs.windowStyle,
                                         labelOf = { it.label },

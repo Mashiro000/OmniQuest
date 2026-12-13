@@ -1,5 +1,6 @@
 package com.omniquest.app.keymapper
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,13 +12,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +43,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import com.omniquest.app.ui.VisionButtonStyle
+import com.omniquest.app.ui.VisionGlassActionButton
+import com.omniquest.app.ui.VisionGroup
+import com.omniquest.app.ui.VisionToggleRow
+import com.omniquest.app.ui.VisionTokens
 import com.omniquest.app.ui.category.CategoryList
 import com.omniquest.app.ui.category.InfoRow
 import com.omniquest.app.ui.category.SectionCard
@@ -50,6 +67,9 @@ import com.omniquest.core.designsystem.SpatialTextField
 import com.omniquest.core.designsystem.SpatialToggleRow
 import com.omniquest.core.designsystem.StatusChip
 import com.omniquest.core.model.InstalledAppInfo
+import dev.questui.QuestSegmentedControl
+import dev.questui.QuestTextField
+import dev.questui.QuestTextFieldShape
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -66,6 +86,7 @@ internal fun KeyMapperScenesTab(
     onNotice: (String) -> Unit
 ) {
     val tokens = LocalSpatialTokens.current
+    val runtime by controller.runtimeState.collectAsState()
     var subTab by remember { mutableIntStateOf(0) } // 0=场景列表, 1=自动切换
     var editingScene by remember { mutableStateOf<KeyScene?>(null) }
 
@@ -86,13 +107,23 @@ internal fun KeyMapperScenesTab(
     }
 
     CategoryList {
+        item(key = "global_app_filter") {
+            GlobalAppFilterSection(
+                config = config,
+                runtime = runtime,
+                installedApps = installedApps,
+                controller = controller,
+                onNotice = onNotice
+            )
+        }
+
         item {
             SectionCard(
                 title = "场景管理",
                 subtitle = "按游戏、阅读、外接键盘等使用场景快速切换规则集，支持自动条件触发与全局合并策略",
                 trailing = {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (config.manualSceneOverride) {
+                        if (config.manualSceneOverride || config.activeSceneId != KeyMappingRule.SCENE_GLOBAL_ID) {
                             SpatialActionButton(
                                 text = "恢复自动切换",
                                 accent = tokens.accentAmber,
@@ -114,6 +145,10 @@ internal fun KeyMapperScenesTab(
             ) {
                 InfoRow(label = "当前生效场景", value = config.scenes.firstOrNull { it.id == config.activeSceneId }?.name ?: "全局", valueColor = tokens.accentGreen)
                 InfoRow(label = "上次切换原因", value = config.lastSceneSwitchReason)
+                runtime.layerSceneId?.let { id ->
+                    InfoRow(label = "功能层正在生效", value = config.scenes.firstOrNull { it.id == id }?.name.orEmpty())
+                    SpatialActionButton(text = "退出功能层", onClick = controller::exitLayer)
+                }
                 Spacer(Modifier.height(8.dp))
                 SpatialSegmentedPill(
                     options = listOf("场景列表 (${config.scenes.size})", "自动切换与优先级"),
@@ -140,7 +175,7 @@ internal fun KeyMapperScenesTab(
                     }
                 ) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!isActive) {
+                        if (scene.enabled) {
                             SpatialActionButton(
                                 text = "手动切换",
                                 accent = tokens.accentGreen,
@@ -151,7 +186,7 @@ internal fun KeyMapperScenesTab(
                                 }
                             )
                             SpatialActionButton(
-                                text = "临时启用",
+                                text = "临时锁定",
                                 compact = true,
                                 onClick = {
                                     controller.switchSceneManually(scene.id, temporary = true)
@@ -170,10 +205,38 @@ internal fun KeyMapperScenesTab(
                             icon = Icons.Rounded.ContentCopy,
                             compact = true,
                             onClick = {
-                                controller.upsertScene(scene.copy(id = UUID.randomUUID().toString(), name = "${scene.name} (副本)", isBuiltIn = false))
+                                controller.duplicateScene(scene)
                                 onNotice("已复制场景「${scene.name}」")
                             }
                         )
+                        if (scene.id != KeyMappingRule.SCENE_GLOBAL_ID) {
+                            SpatialActionButton(
+                                text = if (scene.enabled) "停用" else "启用",
+                                compact = true,
+                                onClick = { controller.upsertScene(scene.copy(enabled = !scene.enabled)) }
+                            )
+                            val layerKey = scene.holdLayerKeyCode
+                            SpatialActionButton(
+                                text = layerKey?.let {
+                                    val policy = KeyProtection.layerBinding(it)
+                                    if (policy.unsupported) "功能层不可用 · ${policy.level.label}"
+                                    else "功能层 · ${KeyCodeCatalog.displayName(it)}"
+                                } ?: "录制功能层按键",
+                                compact = true,
+                                onClick = {
+                                    if (layerKey != null) controller.upsertScene(scene.copy(holdLayerKeyCode = null))
+                                    else controller.startRecordingKey { code, _, _ ->
+                                        controller.stopRecordingKey()
+                                        val policy = KeyProtection.layerBinding(code)
+                                        if (policy.unsupported) onNotice("${policy.level.label} · ${policy.reason}")
+                                        else {
+                                            controller.upsertScene(scene.copy(holdLayerKeyCode = code))
+                                            onNotice("已绑定功能层 · ${KeyCodeCatalog.displayName(code)}")
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         if (!scene.isBuiltIn) {
                             SpatialActionButton(
                                 text = "删除",
@@ -214,6 +277,207 @@ internal fun KeyMapperScenesTab(
                                     Text(conds.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                                 }
                                 SpatialActionButton(text = "配置条件", compact = true, onClick = { editingScene = sc })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GlobalAppFilterSection(
+    config: KeyMapperConfig,
+    runtime: KeyMapperRuntimeState,
+    installedApps: List<InstalledAppInfo>,
+    controller: KeyMapperController,
+    onNotice: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var search by remember { mutableStateOf("") }
+    var showSystemApps by remember { mutableStateOf(false) }
+
+    val activePackages = when (config.appFilterMode) {
+        GlobalAppFilterMode.BLACKLIST -> config.globalExcludedPackages
+        GlobalAppFilterMode.WHITELIST -> config.globalIncludedPackages
+        GlobalAppFilterMode.ALL -> emptyList()
+    }
+    val activeSet = remember(activePackages) { activePackages.toSet() }
+
+    VisionGroup("生效范围与黑白名单") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            QuestSegmentedControl(
+                labels = GlobalAppFilterMode.entries.map { it.label },
+                selected = GlobalAppFilterMode.entries.indexOf(config.appFilterMode),
+                onSelect = { idx ->
+                    val mode = GlobalAppFilterMode.entries[idx]
+                    controller.setGlobalAppFilterMode(mode)
+                    onNotice("已切换为「${mode.label}」模式")
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = when (config.appFilterMode) {
+                    GlobalAppFilterMode.ALL -> "当前所有游戏与应用均允许触发按键映射。"
+                    GlobalAppFilterMode.BLACKLIST -> "黑名单模式：排除下方勾选的游戏/应用，其余应用正常生效。"
+                    GlobalAppFilterMode.WHITELIST -> "白名单模式：仅在下方勾选的游戏/应用中生效，其余应用直接透传原键。"
+                },
+                color = VisionTokens.TextSecondary,
+                fontSize = 13.sp
+            )
+        }
+
+        HorizontalDivider(color = VisionTokens.Divider)
+
+        VisionToggleRow(
+            title = "在系统主界面允许触发",
+            subtitle = "控制回到 Quest 系统桌面/主界面时是否触发按键映射；开启后即使使用白名单模式也能在主界面生效，关闭后主界面一律不触发",
+            checked = config.allowTriggerOnSystemHome,
+            onCheckedChange = { allow ->
+                controller.setAllowTriggerOnSystemHome(allow)
+                onNotice(if (allow) "已开启系统主界面触发" else "已关闭系统主界面触发")
+            },
+            showDivider = config.appFilterMode != GlobalAppFilterMode.ALL
+        )
+
+        if (config.appFilterMode != GlobalAppFilterMode.ALL) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (config.appFilterMode == GlobalAppFilterMode.BLACKLIST) {
+                            "已排除 ${activeSet.size} 个应用"
+                        } else {
+                            "已允许 ${activeSet.size} 个应用"
+                        },
+                        color = VisionTokens.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        KmSelectablePill(
+                            label = if (showSystemApps) "已显示系统应用" else "显示系统应用",
+                            selected = showSystemApps,
+                            accent = VisionTokens.Blue,
+                            onClick = { showSystemApps = !showSystemApps }
+                        )
+                        if (activeSet.isNotEmpty()) {
+                            VisionGlassActionButton(
+                                label = "清空",
+                                style = VisionButtonStyle.Secondary,
+                                onClick = {
+                                    controller.clearGlobalFilterPackages()
+                                    onNotice("已清空当前名单")
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 最近前台应用快捷勾选
+                val recentFg = runtime.foregroundPackage.trim()
+                if (recentFg.isNotBlank() && !KeyMapperEngine.isSystemHomePackage(recentFg) && recentFg != context.packageName) {
+                    val fgLabel = installedApps.firstOrNull { it.packageName == recentFg }?.label ?: recentFg
+                    val fgSelected = recentFg in activeSet
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("最近前台：", color = VisionTokens.TextSecondary, fontSize = 12.sp)
+                        KmSelectablePill(
+                            label = if (fgSelected) "✓ $fgLabel" else "+ $fgLabel",
+                            selected = fgSelected,
+                            accent = if (config.appFilterMode == GlobalAppFilterMode.BLACKLIST) VisionTokens.Amber else VisionTokens.Green,
+                            onClick = { controller.toggleGlobalFilterPackage(recentFg) }
+                        )
+                    }
+                }
+
+                QuestTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = "搜索应用",
+                    placeholder = "按应用名称或包名搜索",
+                    shape = QuestTextFieldShape.Pill,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val filteredApps = remember(installedApps, search, showSystemApps, activeSet) {
+                    val q = search.trim()
+                    installedApps
+                        .filter { app ->
+                            (showSystemApps || !app.isSystemApp || app.packageName in activeSet) &&
+                                (q.isBlank() || app.label.contains(q, true) || app.packageName.contains(q, true))
+                        }
+                        .sortedWith(
+                            compareByDescending<InstalledAppInfo> { it.packageName in activeSet }
+                                .thenBy { it.isSystemApp }
+                                .thenBy { it.label.lowercase() }
+                        )
+                        .take(18)
+                }
+
+                if (filteredApps.isEmpty()) {
+                    Text("没有匹配的应用", color = VisionTokens.TextSecondary, fontSize = 13.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        filteredApps.forEach { app ->
+                            val selected = app.packageName in activeSet
+                            val accent = if (config.appFilterMode == GlobalAppFilterMode.BLACKLIST) VisionTokens.Amber else VisionTokens.Green
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+                                    .clickable { controller.toggleGlobalFilterPackage(app.packageName) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                val icon = remember(app.packageName) {
+                                    runCatching {
+                                        context.packageManager.getApplicationIcon(app.packageName)
+                                            .toBitmap(64, 64).asImageBitmap()
+                                    }.getOrNull()
+                                }
+                                if (icon != null) {
+                                    Image(icon, contentDescription = null, modifier = Modifier.size(28.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        color = VisionTokens.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        color = VisionTokens.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                androidx.compose.material3.Icon(
+                                    imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                    contentDescription = null,
+                                    tint = if (selected) accent else VisionTokens.TextTertiary,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                         }
                     }
@@ -676,8 +940,36 @@ internal fun KeyMapperLibraryTab(
                                 onCheckedChange = { editingMenu = menuEd.copy(dismissOnSelect = it) }
                             )
                             Spacer(Modifier.height(6.dp))
+                            menuEd.items.forEachIndexed { index, entry ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    SpatialTextField(
+                                        value = entry.label,
+                                        onValueChange = { label ->
+                                            editingMenu = menuEd.copy(items = menuEd.items.map { if (it.id == entry.id) it.copy(label = label) else it })
+                                        },
+                                        placeholder = entry.action.summary(),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (index > 0) SpatialActionButton(text = "上移", compact = true, onClick = {
+                                        val reordered = menuEd.items.toMutableList()
+                                        reordered.add(index - 1, reordered.removeAt(index))
+                                        editingMenu = menuEd.copy(items = reordered)
+                                    })
+                                    SpatialActionButton(text = "删除", compact = true, onClick = {
+                                        editingMenu = menuEd.copy(items = menuEd.items.filterNot { it.id == entry.id })
+                                    })
+                                }
+                            }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                config.savedActions.filter { it.action.actionType != KeyActionType.OPEN_ACTION_MENU }.forEach { saved ->
+                                    SpatialActionButton(text = "+ ${saved.name}", compact = true, onClick = {
+                                        editingMenu = menuEd.copy(items = menuEd.items + ActionMenuItem(label = saved.name, action = saved.action))
+                                    })
+                                }
                                 listOf(
+                                    KeyActionType.OPEN_HOME,
+                                    KeyActionType.OPEN_LINK,
+                                    KeyActionType.STOP_CAST,
                                     KeyActionType.TAKE_SCREENSHOT,
                                     KeyActionType.VOLUME_MUTE_TOGGLE,
                                     KeyActionType.MEDIA_PLAY_PAUSE,

@@ -1,5 +1,8 @@
 package com.omniquest.app.installerx
 
+import com.omniquest.core.designsystem.SpatialDropdownMenu
+import com.omniquest.core.designsystem.OmniVisionMenuRow
+import com.omniquest.core.designsystem.SpatialMenuHost
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -32,8 +35,6 @@ import dev.questui.QuestActivityIndicator
 import dev.questui.QuestPromptAction
 import dev.questui.QuestPromptRole
 import dev.questui.QuestProgressBar
-import dev.questui.QuestInsetTable
-import dev.questui.QuestTableRow
 import dev.questui.QuestToggle
 import dev.questui.VisionGlassButton
 import dev.questui.configureQuestGlass
@@ -55,25 +56,35 @@ open class InstallerXActivity : ComponentActivity() {
             finish()
             return
         }
-        configureQuestGlass()
         val selectedStyle = if (this is VisionOsInstallerXActivity) {
             InstallerXWindowStyle.VISION_OS
         } else {
             controller.store.preferences.value.windowStyle
         }
+        val isVisionOs = selectedStyle == InstallerXWindowStyle.VISION_OS
         val isOriginalStyle = selectedStyle == InstallerXWindowStyle.ORIGINAL_M3 ||
             selectedStyle == InstallerXWindowStyle.ORIGINAL_MIUIX
+        configureQuestGlass(blurRadiusPx = if (isVisionOs || this is PlatformInstallerXActivity) 80 else 0)
         setContent {
-            if (isOriginalStyle && this@InstallerXActivity !is PlatformInstallerXActivity) {
-                OriginalStyleDialogHost(selectedStyle) {
-                    InstallRequest(windowStyle = selectedStyle)
-                }
-            } else {
-                ShizukuStandalonePromptRoot {
-                    if (this@InstallerXActivity is PlatformInstallerXActivity) {
-                        PlatformSession()
-                    } else {
-                        InstallRequest(windowStyle = selectedStyle)
+            SpatialMenuHost {
+                when {
+                    this@InstallerXActivity is PlatformInstallerXActivity -> {
+                        ShizukuStandalonePromptRoot { PlatformSession() }
+                    }
+                    isOriginalStyle -> {
+                        OriginalStyleDialogHost(selectedStyle) {
+                            InstallRequest(windowStyle = selectedStyle)
+                        }
+                    }
+                    isVisionOs -> {
+                        VisionOsStyleDialogHost {
+                            InstallRequest(windowStyle = selectedStyle)
+                        }
+                    }
+                    else -> {
+                        QuestSystemStyleDialogHost {
+                            InstallRequest(windowStyle = selectedStyle)
+                        }
                     }
                 }
             }
@@ -84,6 +95,7 @@ open class InstallerXActivity : ComponentActivity() {
         val uris = readUris(internal = false)
         if (uris.isEmpty()) return false
         startActivity(Intent(this, VisionOsInstallerXActivity::class.java).apply {
+            action = Intent.ACTION_SEND_MULTIPLE
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
             putExtra("forwarded", true)
             putExtra("forwarded-caller", resolveCaller())
@@ -190,20 +202,17 @@ open class InstallerXActivity : ComponentActivity() {
         val active = session
         when {
             error != null -> {
-                if (isOriginal) {
-                    OriginalStyleError(windowStyle, error.orEmpty(), onClose = { finish() })
-                } else {
-                    IxText("无法分析安装包")
-                    IxError(error.orEmpty())
-                    IxButton("关闭", { finish() })
+                when {
+                    isOriginal -> OriginalStyleError(windowStyle, error.orEmpty(), onClose = { finish() })
+                    visionOs -> VisionOsStyleError(error.orEmpty(), onClose = { finish() })
+                    else -> QuestSystemStyleError(error.orEmpty(), onClose = { finish() })
                 }
             }
             active == null || background -> {
-                if (isOriginal) {
-                    OriginalStyleLoading(windowStyle, "正在分析安装包…")
-                } else {
-                    IxText("正在分析安装包")
-                    QuestActivityIndicator(size = 26.dp, animated = true)
+                when {
+                    isOriginal -> OriginalStyleLoading(windowStyle, "正在分析安装包…")
+                    visionOs -> VisionOsStyleLoading("正在分析安装包…")
+                    else -> QuestSystemStyleLoading("正在分析安装包…")
                 }
             }
             isOriginal -> OriginalStyleInstallSession(
@@ -217,8 +226,26 @@ open class InstallerXActivity : ComponentActivity() {
                 },
                 onStartActivity = { confirm -> runCatching { startActivity(confirm) } }
             )
-            visionOs -> CompactInstallSession(active)
-            else -> InstallSession(active, active.config)
+            visionOs -> VisionOsStyleInstallSession(
+                controller = controller,
+                session = active,
+                initialConfig = active.config,
+                onClose = {
+                    controller.discard(active)
+                    finish()
+                },
+                onStartActivity = { confirm -> runCatching { startActivity(confirm) } }
+            )
+            else -> QuestSystemStyleInstallSession(
+                controller = controller,
+                session = active,
+                initialConfig = active.config,
+                onClose = {
+                    controller.discard(active)
+                    finish()
+                },
+                onStartActivity = { confirm -> runCatching { startActivity(confirm) } }
+            )
         }
     }
 
@@ -552,19 +579,17 @@ private fun IxBadge(label: String, color: Color = ShizukuPromptLabel) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IxButton("$label · ${name(value)}", { expanded = true })
-        DropdownMenu(
-            expanded,
-            { expanded = false },
-            modifier = Modifier.widthIn(min = 180.dp, max = 300.dp),
-            containerColor = Color(0xFF34302C)
-        ) {
-            QuestInsetTable {
-                values.forEach { item ->
-                    QuestTableRow(name(item), onClick = {
+        SpatialDropdownMenu(expanded, { expanded = false }) {
+            values.forEach { item ->
+                OmniVisionMenuRow(
+                    label = name(item),
+                    checkmarkSlot = true,
+                    checked = item == value,
+                    onClick = {
                         expanded = false
                         change(item)
-                    })
-                }
+                    }
+                )
             }
         }
     }

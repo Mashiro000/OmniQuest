@@ -1,5 +1,11 @@
 package com.omniquest.app.keymapper
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -75,6 +81,7 @@ internal fun KeyMapperDevicesTab(
 ) {
     val tokens = LocalSpatialTokens.current
     val detectedKeys by controller.detectedKeys.collectAsState()
+    val runtime by controller.runtimeState.collectAsState()
     var subTab by remember { mutableIntStateOf(0) } // 0=设备列表, 1=按键检测
     var selectedDeviceId by remember { mutableStateOf<String?>(null) }
     var aliasInput by remember { mutableStateOf("") }
@@ -202,12 +209,30 @@ internal fun KeyMapperDevicesTab(
                     title = "实时按键检测",
                     subtitle = "按下 Quest 音量键、蓝牙手柄按钮或外接键盘按键，实时查看键码、来源设备与重复状态",
                     trailing = {
-                        SpatialActionButton(text = "清空记录", compact = true, onClick = { controller.clearDetectedKeys() })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (runtime.shizukuConnected) {
+                                SpatialActionButton(
+                                    text = if (runtime.privilegedGamepadMonitorActive) "停止底层监听" else "启动底层手柄监听",
+                                    accent = if (runtime.privilegedGamepadMonitorActive) tokens.accentAmber else tokens.accentGreen,
+                                    compact = true,
+                                    onClick = {
+                                        if (runtime.privilegedGamepadMonitorActive) {
+                                            controller.stopPrivilegedGamepadMonitor()
+                                            onNotice("已停止 Shizuku 底层手柄监听")
+                                        } else {
+                                            controller.startPrivilegedGamepadMonitor()
+                                            onNotice("已启动 Shizuku 底层手柄监听（InputEvent）")
+                                        }
+                                    }
+                                )
+                            }
+                            SpatialActionButton(text = "清空记录", compact = true, onClick = { controller.clearDetectedKeys() })
+                        }
                     }
                 ) {
                     if (detectedKeys.isEmpty()) {
                         Text(
-                            "请直接按下任意实体按键（如头显音量+ / 音量- 或手柄按键）。检测成功后可一键带入新建映射规则。",
+                            "请直接按下任意实体按键（如头显音量+ / 音量-、手柄按键、十字键或扳机 LT/RT）。检测成功后可一键带入新建映射规则。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.textSecondary
                         )
@@ -226,12 +251,12 @@ internal fun KeyMapperDevicesTab(
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            "${ev.keyName} (#${ev.keyCode}) · ${ev.actionLabel}${if (ev.isRepeat) " [重复]" else ""}",
+                                            "${ev.keyName} (#${ev.keyCode}) · ${ev.actionLabel}${if (ev.isRepeat) " [重复]" else ""} · [${ev.eventSource}]",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = tokens.textPrimary
                                         )
                                         Text(
-                                            "${fmt.format(Date(ev.timestampMs))} · 来源：${ev.deviceName}",
+                                            "${fmt.format(Date(ev.timestampMs))} · ${ev.deviceName} · scan ${ev.scanCode} · source 0x${ev.source.toString(16)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = tokens.textSecondary
                                         )
@@ -270,6 +295,9 @@ internal fun KeyMapperDiagnosticsTab(
     val context = LocalContext.current
     val tokens = LocalSpatialTokens.current
     val traces by controller.dryRunTraces.collectAsState()
+    val inputs by controller.detectedKeys.collectAsState()
+    val ruleProgress by controller.ruleRunProgress.collectAsState()
+    val runningRules by controller.runningRuleIds.collectAsState()
     val logs by controller.eventLogs.collectAsState()
     val conflicts by controller.conflicts.collectAsState()
 
@@ -309,17 +337,15 @@ internal fun KeyMapperDiagnosticsTab(
                         }
                     ) {
                         SpatialToggleRow(
-                            title = "开启实时测试模式",
+                            title = "仅观察",
                             subtitle = if (runtime.dryRunEnabled) "已激活：正在捕获按键处理链路" else "开启后按下实体键即可观察匹配过程",
                             checked = runtime.dryRunEnabled,
-                            onCheckedChange = { controller.setDryRunConfig(it, runtime.dryRunExecuteActions, runtime.dryRunTargetRuleId) }
+                            onCheckedChange = { controller.setDryRunConfig(it, false, runtime.dryRunTargetRuleId) }
                         )
-                        SpatialToggleRow(
-                            title = "试运行模式（实际执行动作）",
-                            subtitle = "关闭为干跑模式（仅展示匹配结果，不触发真实动作）",
-                            checked = runtime.dryRunExecuteActions,
-                            onCheckedChange = { controller.setDryRunConfig(runtime.dryRunEnabled, it, runtime.dryRunTargetRuleId) }
-                        )
+                        if (inputs.isEmpty()) Text("尚未观察到 Android 按键事件。", color = tokens.textSecondary)
+                        inputs.take(4).forEach { event ->
+                            Text("[${event.eventSource}] ${event.deviceName} · ${event.keyName} (#${event.keyCode}, scan ${event.scanCode}) · ${event.actionLabel}", color = tokens.textSecondary)
+                        }
                         Spacer(Modifier.height(6.dp))
                         Text("测试范围", style = MaterialTheme.typography.labelLarge, color = tokens.textSecondary)
                         Spacer(Modifier.height(6.dp))
@@ -362,11 +388,16 @@ internal fun KeyMapperDiagnosticsTab(
                 // 5.2 执行日志
                 item {
                     SectionCard(
-                        title = "执行日志筛选",
+                        title = "组合执行与日志",
                         trailing = {
                             SpatialActionButton(text = "清空日志", compact = true, onClick = { controller.clearLogs() })
                         }
                     ) {
+                        ruleProgress.take(6).forEach { Text(it, color = tokens.textSecondary) }
+                        config.rules.filter { it.id in runningRules }.forEach { rule ->
+                            SpatialActionButton(text = "取消 · ${rule.displayTitle()}", compact = true,
+                                onClick = { controller.cancelRuleRun(rule.id) })
+                        }
                         SpatialSegmentedPill(
                             options = listOf("全部 (${logs.size})", "仅成功", "仅失败"),
                             selectedIndex = logFilterResult,
@@ -499,11 +530,42 @@ internal fun KeyMapperSettingsTab(
     val tokens = LocalSpatialTokens.current
     var subTab by remember { mutableIntStateOf(0) } // 0=服务与权限, 1=行为与外观, 2=备份与隐私
     var backupJsonInput by remember { mutableStateOf("") }
+    var importSceneIds by remember { mutableStateOf<Set<String>?>(null) }
     var importPreview by remember { mutableStateOf<BackupImportPreview?>(null) }
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    val backupScope = rememberCoroutineScope()
+    val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val json = pendingExport
+        pendingExport = null
+        if (uri != null && json != null) backupScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    requireNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use { it.write(json) }
+                }
+            }
+            vm.showNotice(result.fold({ "已导出 OmniKey 备份" }, { it.message ?: "导出失败" }))
+        }
+    }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) backupScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    requireNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
+                }
+            }
+            result.onSuccess { raw ->
+                backupJsonInput = raw
+                importSceneIds = null
+                controller.previewBackupImport(raw)
+                    .onSuccess { importPreview = it }
+                    .onFailure { importPreview = null; vm.showNotice(it.message ?: "备份格式无效") }
+            }.onFailure { vm.showNotice(it.message ?: "读取失败") }
+        }
+    }
 
     CategoryList {
         item {
-            SectionCard(title = "按键映射设置", subtitle = "管理无障碍与 Shizuku 授权、全局手势阈值、备份迁移与隐私排除") {
+            SectionCard(title = androidx.compose.ui.res.stringResource(com.omniquest.app.R.string.omnikey_settings_title), subtitle = "管理无障碍与 Shizuku 授权、全局手势阈值、备份迁移与隐私排除") {
                 SpatialSegmentedPill(
                     options = listOf("服务与权限", "行为与反馈", "备份与隐私"),
                     selectedIndex = subTab,
@@ -621,6 +683,17 @@ internal fun KeyMapperSettingsTab(
                                 }
                             )
                             SpatialActionButton(
+                                text = "导出当前配置到剪贴板",
+                                compact = true,
+                                onClick = {
+                                    val dump = controller.exportBackupJson(onlySceneId = config.activeSceneId)
+                                    backupJsonInput = dump
+                                    importPreview = null
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("OmniKey", dump))
+                                }
+                            )
+                            SpatialActionButton(
                                 text = "恢复导入前快照",
                                 icon = Icons.Rounded.Restore,
                                 compact = true,
@@ -629,6 +702,19 @@ internal fun KeyMapperSettingsTab(
                                     vm.showNotice(res.getOrElse { it.message ?: "无可恢复快照" })
                                 }
                             )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SpatialActionButton(text = "保存全部配置文件", compact = true, onClick = {
+                                pendingExport = controller.exportBackupJson()
+                                createBackup.launch("OmniKey.json")
+                            })
+                            SpatialActionButton(text = "保存当前配置文件", compact = true, onClick = {
+                                pendingExport = controller.exportBackupJson(onlySceneId = config.activeSceneId)
+                                createBackup.launch("OmniKey-profile.json")
+                            })
+                            SpatialActionButton(text = "选择备份文件", compact = true, onClick = {
+                                openBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                            })
                         }
                         Spacer(Modifier.height(10.dp))
                         SpatialTextField(
@@ -645,7 +731,7 @@ internal fun KeyMapperSettingsTab(
                                 enabled = backupJsonInput.isNotBlank(),
                                 onClick = {
                                     val res = controller.previewBackupImport(backupJsonInput)
-                                    res.onSuccess { importPreview = it }
+                                    res.onSuccess { importSceneIds = null; importPreview = it }
                                         .onFailure { vm.showNotice("JSON 解析失败：${it.message}") }
                                 }
                             )
@@ -655,13 +741,24 @@ internal fun KeyMapperSettingsTab(
                                     accent = tokens.accentGreen,
                                     compact = true,
                                     onClick = {
-                                        val res = controller.importBackupJson(importPreview!!.rawJson, replaceExisting = false)
+                                        val res = controller.importBackupJson(importPreview!!.rawJson, replaceExisting = false, selectedSceneIds = importSceneIds)
+                                        vm.showNotice(res.getOrElse { it.message ?: "导入失败" })
+                                        importPreview = null
+                                    }
+                                )
+                                SpatialActionButton(
+                                    text = "另存为新配置",
+                                    compact = true,
+                                    enabled = importPreview?.profiles?.isNotEmpty() == true && importSceneIds?.isEmpty() != true,
+                                    onClick = {
+                                        val res = controller.importBackupJson(importPreview!!.rawJson, false, importSceneIds, asNewProfiles = true)
                                         vm.showNotice(res.getOrElse { it.message ?: "导入失败" })
                                         importPreview = null
                                     }
                                 )
                                 SpatialActionButton(
                                     text = "覆盖导入",
+                                    enabled = importSceneIds == null,
                                     accent = tokens.accentAmber,
                                     compact = true,
                                     onClick = {
@@ -673,6 +770,21 @@ internal fun KeyMapperSettingsTab(
                             }
                         }
                         importPreview?.let { p ->
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val all = p.profiles.map { it.id }.toSet()
+                                p.profiles.forEach { scene ->
+                                    val selection = importSceneIds ?: all
+                                    KmSelectablePill(scene.name, scene.id in selection, tokens.accentBlue, onClick = {
+                                        val next = if (scene.id in selection) selection - scene.id else selection + scene.id
+                                        importSceneIds = next.takeUnless { it == all }
+                                    })
+                                }
+                            }
+                            Text("新增规则 ${p.newRuleCount} · 重复 ${p.duplicateRuleNames.size} · 冲突 ${p.conflicts.size}")
+                            p.conflicts.forEach { Text(it, color = tokens.accentAmber) }
+                            p.protectedBindings.forEach { Text("系统硬限制（导入后无法触发） · $it", color = tokens.accentAmber) }
+                            p.unknownActions.forEach { Text("未知动作 · $it", color = tokens.accentAmber) }
+                            p.missingPackages.forEach { Text("缺少应用 · $it · 待重新配置", color = tokens.accentAmber) }
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 "预览：包含 ${p.rulesCount} 条规则、${p.scenesCount} 个场景、${p.macrosCount} 个宏、${p.menusCount} 个菜单" +

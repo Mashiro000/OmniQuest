@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -24,14 +25,18 @@ import moe.shizuku.manager.adb.PreferenceAdbKeyStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import android.content.pm.PackageManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuProvider
 import com.omniquest.core.adb.LocalAdbClient
+import com.omniquest.core.model.AdbConnectionState
 
 class OmniShizukuProvider : ShizukuProvider() {
     override fun onCreate(): Boolean {
@@ -86,6 +91,38 @@ internal class ShizukuController(
     val restoreOnBoot = recovery.asStateFlow()
     val restoreWithRoot: Boolean get() = preferences.getBoolean("restore_with_root", false)
 
+    private val autoStart = MutableStateFlow(preferences.getBoolean("start_on_local_adb", false))
+    val startOnLocalAdb = autoStart.asStateFlow()
+    private val autoStartError = MutableStateFlow<String?>(null)
+    val localAdbStartError = autoStartError.asStateFlow()
+    private val autoStarting = MutableStateFlow(false)
+    val localAdbAutoStarting = autoStarting.asStateFlow()
+
+    fun setStartOnLocalAdb(enabled: Boolean) {
+        preferences.edit().putBoolean("start_on_local_adb", enabled).apply()
+        autoStart.value = enabled
+    }
+
+    suspend fun observeLocalAdbAutoStart() {
+        combine(autoStart, adb.connectionState) { enabled, connection ->
+            enabled && connection == AdbConnectionState.CONNECTED && adb.isLocalConnection
+        }.distinctUntilChanged().collect { ready ->
+            autoStartError.value = null
+            if (!ready || Shizuku.pingBinder()) return@collect
+            autoStarting.value = true
+            try {
+                startManagerService()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Automatic start over local ADB failed", e)
+                autoStartError.value = e.message ?: "本机 ADB 自动启动失败"
+            } finally {
+                autoStarting.value = false
+            }
+        }
+    }
+
     fun hasRootLauncher(): Boolean = ROOT_LOCATIONS.any { java.io.File(it).canExecute() }
 
     suspend fun startRoot(): String = withContext(Dispatchers.IO) {
@@ -93,7 +130,7 @@ internal class ShizukuController(
             check(!Shizuku.pingBinder()) { "请先停止当前 Shizuku 服务" }
             val su = ROOT_LOCATIONS.firstOrNull { java.io.File(it).canExecute() }
                 ?: error("当前设备没有可用的 su 启动器")
-            val process = ProcessBuilder(su, "-c", "test \"\$(id -u)\" = 0 && " + managerStarterCommand())
+            val process = ProcessBuilder(su, "-c", "test \"\$(id -u)\" = 0 || exit 1; " + managerStarterCommand())
                 .redirectErrorStream(true).redirectOutput(java.io.File("/dev/null")).start()
             try {
                 check(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
@@ -102,10 +139,10 @@ internal class ShizukuController(
             } finally {
                 process.destroy()
             }
+            awaitBinder().also {
+                if (status.value.uid == 0) preferences.edit().putBoolean("restore_with_root", true).apply()
+            }
         }
-        val result = awaitBinder()
-        if (status.value.uid == 0) preferences.edit().putBoolean("restore_with_root", true).apply()
-        result
     }
 
     fun setRestoreOnBoot(enabled: Boolean) {
@@ -166,6 +203,27 @@ internal class ShizukuController(
         }
     }
 
+    /** 持续按行读取 Shizuku 特权 Shell 输出，用于 `getevent -l` 等长驻监听。 */
+    suspend fun streamShellLines(command: String, onLine: (String) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val binder = Shizuku.getBinder()?.takeIf { it.pingBinder() } ?: error("Shizuku 服务未连接")
+            val service = IShizukuService.Stub.asInterface(binder)
+            val proc = service.newProcess(arrayOf("sh", "-c", command), null, null)
+            try {
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.inputStream)
+                    .bufferedReader().use { reader ->
+                        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+                            val line = reader.readLine() ?: break
+                            onLine(line)
+                        }
+                    }
+            } finally {
+                runCatching { proc.outputStream?.close() }
+                runCatching { proc.destroy() }
+            }
+        }
+    }
+
     suspend fun grantedApps(): List<ShizukuApp> = withContext(Dispatchers.IO) {
         val binder = Shizuku.getBinder()?.takeIf { it.pingBinder() } ?: return@withContext emptyList()
         val service = IShizukuService.Stub.asInterface(binder)
@@ -191,6 +249,19 @@ internal class ShizukuController(
 
     suspend fun discoverPort(pairing: Boolean): Int = findLocalAdbPort(context, pairing)
         ?: error("未发现头显端口，请检查无线调试或手动填入系统显示的端口")
+
+    suspend fun startAfterPairing(pairingPort: Int, onConnectPort: (Int) -> Unit = {}): String {
+        if (adb.isLocalConnection) return startManagerService()
+        repeat(3) { attempt ->
+            val endpoint = findLocalAdbEndpoint(context, pairing = false, excludedPort = pairingPort)
+            if (endpoint != null) {
+                onConnectPort(endpoint.port)
+                return startWireless(endpoint.port, endpoint.host)
+            }
+            if (attempt < 2) delay(900)
+        }
+        error("未找到连接端口。请填写「无线调试」首页显示的连接端口，再点击启动。")
+    }
 
     suspend fun exportRish(destination: android.net.Uri) = withContext(Dispatchers.IO) {
         val apk = context.applicationInfo.sourceDir
@@ -282,28 +353,35 @@ internal class ShizukuController(
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    suspend fun startWireless(port: Int): String = withContext(Dispatchers.IO) {
+    suspend fun startWireless(port: Int): String = startWireless(port, LOCAL_HOST)
+
+    private suspend fun startWireless(port: Int, host: String): String = withContext(Dispatchers.IO) {
         require(port in 1..65535) { "请输入无线调试首页的连接端口" }
         wirelessLock.withLock {
+            if (Shizuku.pingBinder()) return@withLock "Shizuku 服务已连接"
             val command = managerStarterCommand()
             try {
-                Log.i(TAG, "startWireless: connecting to $LOCAL_HOST:$port")
-                AdbClient(LOCAL_HOST, port, wirelessKey()).use { client ->
+                Log.i(TAG, "startWireless: connecting to $host:$port")
+                AdbClient(host, port, wirelessKey()).use { client ->
                     client.connect()
-                    client.shellCommand(command, null)
+                    val output = ByteArrayOutputStream()
+                    client.shellCommand(command) { output.write(it) }
+                    checkStarterOutput(output.toString(Charsets.UTF_8.name()))
                 }
             } catch (e: ConnectException) {
-                Log.e(TAG, "startWireless: connect failed on $LOCAL_HOST:$port", e)
+                Log.e(TAG, "startWireless: connect failed on $host:$port", e)
                 throw IllegalStateException("无法连接无线调试端口 $port，请确认「无线调试」已开启并核对首页端口", e)
             } catch (e: SSLException) {
-                Log.e(TAG, "startWireless: TLS failed on $LOCAL_HOST:$port", e)
+                Log.e(TAG, "startWireless: TLS failed on $host:$port", e)
                 throw IllegalStateException("无线调试未授权或密钥不匹配，请先完成无线配对（${e.message ?: e.javaClass.simpleName}）", e)
             } catch (e: Throwable) {
-                Log.e(TAG, "startWireless: failed on $LOCAL_HOST:$port", e)
+                Log.e(TAG, "startWireless: failed on $host:$port", e)
                 throw IllegalStateException("无线启动失败（${e.javaClass.simpleName}）：${e.message ?: "请检查无线调试状态"}", e)
             }
+            awaitBinder().also {
+                if (status.value.uid == 2000) preferences.edit().putBoolean("restore_with_root", false).apply()
+            }
         }
-        awaitBinder().also { if (status.value.uid == 2000) preferences.edit().putBoolean("restore_with_root", false).apply() }
     }
 
     private fun wirelessKey() = AdbKey(
@@ -312,11 +390,15 @@ internal class ShizukuController(
     )
 
     suspend fun startManagerService(): String = withContext(Dispatchers.IO) {
-        check(adb.isLocalConnection) { "请先连接并授权头显本机 ADB" }
         wirelessLock.withLock {
-            adb.executeLocalShell(managerStarterCommand(), timeoutMs = 15_000).getOrThrow()
+            if (Shizuku.pingBinder()) return@withLock "Shizuku 服务已连接"
+            check(adb.isLocalConnection) { "请先连接并授权头显本机 ADB" }
+            val output = adb.executeLocalShell(managerStarterCommand(), timeoutMs = 15_000).getOrThrow()
+            checkStarterOutput(output)
+            awaitBinder().also {
+                if (status.value.uid == 2000) preferences.edit().putBoolean("restore_with_root", false).apply()
+            }
         }
-        awaitBinder()
     }
 
     private fun managerStarterCommand(): String {
@@ -327,10 +409,19 @@ internal class ShizukuController(
         check(source.startsWith("/data/app/") && source.matches(safePath) && library.matches(safePath)) {
             "无法定位已安装的 OmniQuest 服务组件"
         }
-        return "CLASSPATH='$source' nohup /system/bin/app_process " +
+        // Legacy ADB shell channels can close their PTY before nohup reaches main().
+        // Ignore SIGHUP in the parent so the child inherits it from the moment it is forked.
+        return "trap '' HUP; CLASSPATH='$source' /system/bin/nohup /system/bin/app_process " +
             "-Domniquest.manager.package=$packageName -Dshizuku.library.path='$library' " +
             "/system/bin --nice-name=omniquest_shizuku rikka.shizuku.server.ShizukuService " +
-            ">/dev/null 2>&1 </dev/null &"
+            ">/dev/null 2>&1 </dev/null & " +
+            "pid=\$!; sleep 0.3; kill -0 \"\$pid\" && echo '$STARTER_ACK'"
+    }
+
+    private fun checkStarterOutput(output: String) {
+        check(output.lineSequence().any { it.trim() == STARTER_ACK }) {
+            "Shizuku 启动进程未能保持运行。请确认头显本机 ADB 已授权后重试。"
+        }
     }
 
     private suspend fun awaitBinder(): String {
@@ -342,11 +433,13 @@ internal class ShizukuController(
             delay(250)
         }
         refresh()
-        return "启动命令已返回，暂未收到内置服务连接。"
+        Log.w(TAG, "Starter command completed but embedded Shizuku did not publish its binder")
+        error("启动命令已发送，但内置 Shizuku 服务在 5 秒内未就绪。")
     }
 
     companion object {
         private const val TAG = "ShizukuController"
+        private const val STARTER_ACK = "OMNIQUEST_SHIZUKU_PROCESS_STARTED"
         private val ROOT_LOCATIONS = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su")
         private const val LOCAL_HOST = "127.0.0.1"
         private const val CLIENT_PERMISSION = "moe.shizuku.manager.permission.API_V23"

@@ -72,9 +72,23 @@ class PhoneTerminalActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureQuestGlass()
-        val controller = OmniContainer.get(this).phoneCast
+        val container = OmniContainer.get(this)
+        val controller = container.phoneCast
         setContent {
-            OmniQuestSpatialTheme {
+            val settings by container.settingsRepository.settingsFlow.collectAsState(
+                initial = com.omniquest.core.model.AppSettingsState()
+            )
+            val ambientColor = com.omniquest.app.rememberSyncedAmbientColor(settings)
+            OmniQuestSpatialTheme(
+                themeMode = settings.themeMode,
+                glassOpacity = settings.glassOpacity,
+                blurStrength = settings.blurStrength,
+                lowOverheadMode = settings.lowOverheadMode,
+                animationsEnabled = settings.animationsEnabled,
+                glassSpecularHighlight = settings.glassSpecularHighlight,
+                sidebarOpacity = settings.sidebarOpacity,
+                ambientColor = ambientColor
+            ) {
                 PhoneTerminalScreen(
                     controller = controller,
                     onClose = { finish() }

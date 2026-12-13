@@ -1,5 +1,6 @@
 package dev.izumi.appopsnext.ui.theme
 
+import com.omniquest.core.designsystem.SpatialMenuHost
 import android.app.Activity
 import android.os.Build
 import android.view.WindowInsetsController
@@ -69,6 +70,6 @@ fun AppOpsNextTheme(
             Locale.CHINESE.language -> BalancedChineseTypography
             else -> AppDefaultTypography
         },
-        content = { ThemeTransitionHost(content) },
+        content = { ThemeTransitionHost { SpatialMenuHost(content) } },
     )
 }

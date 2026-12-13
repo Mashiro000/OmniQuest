@@ -43,7 +43,8 @@ object QgoPresetCatalog {
                 cpuLevel = 3.coerceAtMost(maxCpu),
                 gpuLevel = 4.coerceAtMost(maxGpu),
                 ffrLevel = FfrLevel.MEDIUM,
-                dynamicFfr = true
+                dynamicFfr = true,
+                sharpeningMode = QgoSharpeningMode.CAS
             )
             QgoTier.HD -> QgoGameProfile(
                 packageName = packageName,
@@ -54,7 +55,9 @@ object QgoPresetCatalog {
                 gpuLevel = maxGpu,
                 adrenoBoost = true,
                 ffrLevel = FfrLevel.MEDIUM,
-                dynamicFfr = true
+                dynamicFfr = true,
+                sharpeningMode = QgoSharpeningMode.SUPER_RES,
+                disableDrs = true
             )
             QgoTier.HD_PLUS -> QgoGameProfile(
                 packageName = packageName,
@@ -65,18 +68,23 @@ object QgoPresetCatalog {
                 gpuLevel = maxGpu,
                 adrenoBoost = true,
                 ffrLevel = FfrLevel.HIGH,
-                dynamicFfr = true
+                dynamicFfr = true,
+                sharpeningMode = QgoSharpeningMode.SUPER_RES,
+                disableDrs = true
             )
             QgoTier.PERFORMANCE -> QgoGameProfile(
                 packageName = packageName,
                 tier = QgoTier.PERFORMANCE,
-                resolutionPercent = 100,
+                resolutionPercent = 90,
                 refreshRateHz = maxHz,
                 cpuLevel = maxCpu,
                 gpuLevel = maxGpu,
                 adrenoBoost = true,
                 ffrLevel = FfrLevel.LOW,
-                dynamicFfr = true
+                dynamicFfr = true,
+                sharpeningMode = QgoSharpeningMode.SUPER_RES,
+                disableDrs = true,
+                disableAppSw = true
             )
             QgoTier.CUSTOM -> QgoGameProfile(
                 packageName = packageName,

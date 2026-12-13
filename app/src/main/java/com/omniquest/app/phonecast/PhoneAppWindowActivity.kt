@@ -1,5 +1,8 @@
 package com.omniquest.app.phonecast
 
+import com.omniquest.core.designsystem.OmniVisionMenuDivider
+import com.omniquest.core.designsystem.OmniVisionMenuRow
+import com.omniquest.core.designsystem.OmniVisionMenuSurface
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
@@ -18,14 +21,9 @@ import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -198,6 +196,8 @@ private fun PhoneAppWindowContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var initialSizeObserved by remember { mutableStateOf(false) }
+    var manualLockedContainerSize by remember { mutableStateOf<IntSize?>(null) }
     var showAspectPrompt by remember { mutableStateOf(false) }
     var showDpiPrompt by remember { mutableStateOf(false) }
     var showTextInputPrompt by remember { mutableStateOf(false) }
@@ -313,10 +313,17 @@ private fun PhoneAppWindowContent(
         }
     }
 
-    // Always auto-adapt virtual display resolution to the exact Quest window size in SINGLE_APP mode (350ms debounce)
-    LaunchedEffect(containerSize, sessionState.connected) {
+    // Auto-adapt virtual display resolution to the Quest window size (350ms debounce)
+    LaunchedEffect(containerSize, sessionState.connected, manualLockedContainerSize) {
         if (!sessionState.connected || session.mode != PhoneSessionMode.SINGLE_APP) return@LaunchedEffect
         if (containerSize.width < 200 || containerSize.height < 200) return@LaunchedEffect
+        val locked = manualLockedContainerSize
+        if (locked != null) {
+            val resized = kotlin.math.abs(containerSize.width - locked.width) >= 16 ||
+                kotlin.math.abs(containerSize.height - locked.height) >= 16
+            if (!resized) return@LaunchedEffect
+            manualLockedContainerSize = null
+        }
         delay(350L)
         val maxEdge = if (config.maxSize > 0) config.maxSize else 1920
         val w = containerSize.width.toFloat()
@@ -339,7 +346,17 @@ private fun PhoneAppWindowContent(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Transparent)
-            .onSizeChanged { containerSize = it }
+            .onSizeChanged { size ->
+                if (!initialSizeObserved && size.width >= 200 && size.height >= 200) {
+                    initialSizeObserved = true
+                    if (session.mode == PhoneSessionMode.SINGLE_APP &&
+                        sessionState.aspectMode != PhoneAspectMode.FLEX_WINDOW
+                    ) {
+                        manualLockedContainerSize = size
+                    }
+                }
+                containerSize = size
+            }
     ) {
         val ratio = when {
             session.mode == PhoneSessionMode.FULL_MIRROR && sessionState.connected && sessionState.videoWidth > 0 && sessionState.videoHeight > 0 ->
@@ -351,19 +368,29 @@ private fun PhoneAppWindowContent(
             else -> 4f / 3f
         }
 
+        val safeRatio = ratio.coerceIn(0.35f, 3.0f)
         val cornerRadius = if (session.mode == PhoneSessionMode.FULL_MIRROR) 32.dp else 24.dp
         val density = androidx.compose.ui.platform.LocalDensity.current
         val cornerPx = with(density) { cornerRadius.toPx() }
-        val surfaceModifier = if (session.mode == PhoneSessionMode.SINGLE_APP) {
-            Modifier.fillMaxSize()
+        val containerRatio = if (containerSize.width > 0 && containerSize.height > 0) {
+            containerSize.width.toFloat() / containerSize.height.toFloat()
+        } else {
+            safeRatio
+        }
+        val surfaceModifier = if (containerRatio < safeRatio) {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(safeRatio, matchHeightConstraintsFirst = false)
         } else {
             Modifier
                 .fillMaxHeight()
-                .aspectRatio(ratio.coerceIn(0.35f, 3.0f), matchHeightConstraintsFirst = true)
+                .aspectRatio(safeRatio, matchHeightConstraintsFirst = true)
         }
 
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
@@ -746,21 +773,10 @@ private fun PhoneAppWindowContent(
                             )
                         }
                     )
-                    Column(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .hazeEffect(
-                                state = panelHaze,
-                                style = HazeStyle(
-                                    backgroundColor = panelBaseColor,
-                                    blurRadius = 26.dp,
-                                    tints = listOf(HazeTint(panelBaseColor.copy(alpha = 0.45f))),
-                                    noiseFactor = 0f
-                                )
-                            )
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    OmniVisionMenuSurface(
+                        hazeState = panelHaze,
+                        modifier = Modifier.matchParentSize(),
+                        drawOwnBackdrop = false
                     ) {
                         // Live telemetry strip so user immediately sees real resolution & FPS changes
                         Row(
@@ -909,90 +925,36 @@ private fun PhoneAppWindowContent(
                             )
                         }
 
-                        // 2-Column Action Grid
-                        gridTiles.chunked(2).forEach { rowTiles ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                rowTiles.forEach { tile ->
-                                    val tileBg = when {
-                                        tile.danger -> Color(0x45EF4444)
-                                        tile.active -> Color(0x383B82F6)
-                                        else -> Color(0x18FFFFFF)
-                                    }
-                                    val tint = if (tile.danger) Color(0xFFFF9B9B) else Color.White
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(40.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(tileBg)
-                                            .clickable(onClick = tile.onClick)
-                                            .padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = tile.icon,
-                                            contentDescription = tile.label,
-                                            tint = tint,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Text(
-                                            text = tile.label,
-                                            color = tint,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                if (rowTiles.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
+                        OmniVisionMenuDivider()
+                        gridTiles.forEach { tile ->
+                            OmniVisionMenuRow(
+                                label = tile.label,
+                                leadingIcon = tile.icon,
+                                checkmarkSlot = true,
+                                checked = tile.active,
+                                destructive = tile.danger,
+                                onClick = tile.onClick
+                            )
                         }
-
+                        OmniVisionMenuDivider()
                         if (session.mode == PhoneSessionMode.SINGLE_APP) {
-                            TextButton(
+                            OmniVisionMenuRow(
+                                label = if (stoppingApp) "正在关闭软件…" else "关闭软件",
+                                leadingIcon = Icons.Rounded.Close,
+                                destructive = true,
                                 enabled = !stoppingApp,
-                                modifier = Modifier.fillMaxWidth(),
                                 onClick = ::stopAppAndCloseWindow
-                            ) {
-                                Text(if (stoppingApp) "正在关闭软件…" else "关闭软件", color = Color(0xFFFF8A8A))
+                            )
+                        }
+                        OmniVisionMenuRow(
+                            label = "关闭窗口",
+                            leadingIcon = Icons.Rounded.Close,
+                            destructive = true,
+                            onClick = {
+                                moreExpanded = false
+                                onCloseWindow()
                             }
-                        }
-
-                        // Bottom full-width Close Window pill (12dp radius)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x28FF5252))
-                                .clickable {
-                                    moreExpanded = false
-                                    onCloseWindow()
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭窗口",
-                                tint = Color(0xFFFF8A8A),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "关闭窗口",
-                                color = Color(0xFFFF8A8A),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                        )
                     }
                 }
             }
@@ -1047,7 +1009,23 @@ private fun PhoneAppWindowContent(
                     label = if (mode == sessionState.aspectMode) "✓ ${mode.label}" else mode.label,
                     primary = mode == sessionState.aspectMode,
                     onClick = {
-                        session.resizeVirtualDisplay(mode.defaultWidth, mode.defaultHeight, mode)
+                        if (mode == PhoneAspectMode.FLEX_WINDOW) {
+                            manualLockedContainerSize = null
+                            if (containerSize.width >= 200 && containerSize.height >= 200) {
+                                val maxEdge = if (config.maxSize > 0) config.maxSize else 1920
+                                val w = containerSize.width.toFloat()
+                                val h = containerSize.height.toFloat()
+                                val scale = minOf(maxEdge / maxOf(w, h), 1.0f)
+                                val targetW = ((w * scale).toInt().coerceIn(360, maxEdge) and 0xFFF8)
+                                val targetH = ((h * scale).toInt().coerceIn(360, maxEdge) and 0xFFF8)
+                                session.resizeVirtualDisplay(targetW, targetH, mode)
+                            } else {
+                                session.resizeVirtualDisplay(mode.defaultWidth, mode.defaultHeight, mode)
+                            }
+                        } else {
+                            manualLockedContainerSize = containerSize
+                            session.resizeVirtualDisplay(mode.defaultWidth, mode.defaultHeight, mode)
+                        }
                         if (session.packageName.isNotBlank()) {
                             controller.updateAppProfile(session.packageName) { it.copy(aspectMode = mode) }
                         }
@@ -1069,19 +1047,23 @@ private fun PhoneAppWindowContent(
             320 to "320 DPI（手机大字）"
         )
         OmniLinkPromptDialog(
-            title = "实时切换虚拟屏 DPI",
-            message = "调低 DPI 可直接触发 App 平板双栏布局，即时生效且按应用记住（当前 ${sessionState.currentDpi} DPI）",
+            title = "切换虚拟屏 DPI",
+            message = "当前 ${sessionState.currentDpi} DPI（${session.appLabel}）",
             onDismissRequest = { showDpiPrompt = false },
-            actions = dpiOptions.map { (dpi, label) ->
+            actions = dpiOptions.map { (dpi, baseLabel) ->
+                val prefix = if (dpi == sessionState.currentDpi) "✓ " else ""
                 OmniLinkAction(
-                    label = if (dpi == sessionState.currentDpi) "✓ $label" else label,
+                    label = "$prefix$baseLabel",
                     primary = dpi == sessionState.currentDpi,
                     onClick = {
                         showDpiPrompt = false
                         scope.launch {
                             session.updateVirtualDisplayDpi(dpi)
                                 .onSuccess { appliedDpi ->
-                                    controller.updateAppProfile(session.packageName) { it.copy(customDpi = appliedDpi) }
+                                    if (session.packageName.isNotBlank()) {
+                                        controller.updateAppProfile(session.packageName) { it.copy(customDpi = appliedDpi) }
+                                    }
+                                    windowToast = "已切换至 $appliedDpi DPI"
                                 }
                                 .onFailure { windowToast = it.message ?: "切换 DPI 失败" }
                         }

@@ -176,16 +176,15 @@ internal fun observeLocalAdbEndpoint(context: Context, pairing: Boolean): Flow<L
 }.distinctUntilChanged()
 
 /** Accept advertisements for addresses assigned to this headset only. */
-internal suspend fun findLocalAdbPort(context: Context, pairing: Boolean): Int? =
-    withTimeoutOrNull(6_000) {
-        var found: Int? = null
-        observeLocalAdbEndpoint(context, pairing).firstOrNull { endpoint ->
-            if (endpoint != null && endpoint.port in 1..65535) {
-                found = endpoint.port
-                true
-            } else {
-                false
-            }
-        }
-        found
+internal suspend fun findLocalAdbEndpoint(
+    context: Context,
+    pairing: Boolean,
+    excludedPort: Int? = null
+): LocalAdbEndpoint? = withTimeoutOrNull(6_000) {
+    observeLocalAdbEndpoint(context, pairing).firstOrNull { endpoint ->
+        endpoint != null && endpoint.port in 1..65535 && endpoint.port != excludedPort
     }
+}
+
+internal suspend fun findLocalAdbPort(context: Context, pairing: Boolean): Int? =
+    findLocalAdbEndpoint(context, pairing)?.port

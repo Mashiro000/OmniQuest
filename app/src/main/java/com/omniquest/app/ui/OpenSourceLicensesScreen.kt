@@ -111,39 +111,16 @@ private data class OpenSourceEntry(
     val inlineLicenseText: String? = null
 )
 
-class OpenSourceLicensesWindow : ComponentActivity() {
-    private val vm: OmniQuestViewModel by viewModels()
+class OpenSourceLicensesWindow : SpatialToolActivity() {
+    override val wrapWithQuestTheme = true
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        configureQuestGlass()
-        val initialCategoryId = intent.getStringExtra(EXTRA_INITIAL_CATEGORY)
-        setContent {
-            val settings by vm.settings.collectAsState()
-            OmniQuestSpatialTheme(
-                themeMode = settings.themeMode,
-                glassOpacity = settings.glassOpacity,
-                blurStrength = settings.blurStrength,
-                lowOverheadMode = settings.lowOverheadMode,
-                animationsEnabled = settings.animationsEnabled,
-                glassSpecularHighlight = settings.glassSpecularHighlight,
-                sidebarOpacity = settings.sidebarOpacity
-            ) {
-                QuestTheme {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(LocalSpatialTokens.current.windowSurface)
-                            .systemBarsPadding()
-                    ) {
-                        OpenSourceLicensesSidebarTableScreen(
-                            initialCategoryId = initialCategoryId,
-                            onClose = { finish() }
-                        )
-                    }
-                }
-            }
-        }
+    @Composable
+    override fun ToolContent() {
+        val initialCategoryId = remember { intent.getStringExtra(EXTRA_INITIAL_CATEGORY) }
+        OpenSourceLicensesSidebarTableScreen(
+            initialCategoryId = initialCategoryId,
+            onClose = { finish() }
+        )
     }
 
     companion object {

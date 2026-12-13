@@ -42,7 +42,7 @@ enum class PhoneAspectMode(
 ) {
     LANDSCAPE_16_9("横屏 16:9（默认）", "16:9", 1280, 720, 200),
     PORTRAIT_9_16("竖屏 9:16（手机）", "9:16", 720, 1280, 200),
-    TABLET_4_3("平板 4:3（双栏）", "4:3", 1024, 768, 200),
+    TABLET_4_3("平板 4:3（双栏）", "4:3", 1280, 960, 200),
     FLEX_WINDOW("自由跟随窗口", "自由", 1280, 720, 200)
 }
 
@@ -92,7 +92,7 @@ data class PhoneAppInfo(
 @Serializable
 data class PhoneAppWindowProfile(
     val packageName: String,
-    val aspectMode: PhoneAspectMode = PhoneAspectMode.PORTRAIT_9_16,
+    val aspectMode: PhoneAspectMode = PhoneAspectMode.FLEX_WINDOW,
     val customDpi: Int = 0, // 0 = auto
     val qualityPreset: PhoneQualityPreset? = null, // null = inherit global
     val muted: Boolean = false,
@@ -150,7 +150,7 @@ data class PhoneCastConfig(
     val maxFps: Int = 60,
     val bitrateMbps: Int = 6,
     val defaultDpi: Int = 200, // 与 Meta Quest 原生面板 200 DPI 一致
-    val defaultAspectMode: PhoneAspectMode = PhoneAspectMode.TABLET_4_3,
+    val defaultAspectMode: PhoneAspectMode = PhoneAspectMode.FLEX_WINDOW,
     val lowLatencyMode: Boolean = true,
     val showLiveStatsBadge: Boolean = false,
     val adaptiveBitrateOnWeakWifi: Boolean = true,

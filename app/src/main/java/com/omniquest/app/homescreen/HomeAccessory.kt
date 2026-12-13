@@ -112,6 +112,11 @@ internal fun homeToolbarPlacement(symbols: Boolean): WindowModifier =
         .anchor(WindowAnchor(parent = WindowEdge.Bottom, child = WindowEdge.Center))
         .offset(x = if (symbols) SymbolToolbarX else 0.dp, y = ToolbarCenterY, z = OffsetStep.Near)
 
+internal fun homeEditDonePlacement(): WindowModifier =
+    WindowModifier.size(164.dp + ShadowPadding * 2, 52.dp + ShadowPadding * 2)
+        .anchor(WindowAnchor(parent = WindowEdge.Top, child = WindowEdge.Bottom))
+        .offset(x = 0.dp, y = (-12).dp, z = OffsetStep.Near)
+
 @Composable
 internal fun AnimatedHomeRail(
     appearance: HomeAppearance,

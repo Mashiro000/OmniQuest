@@ -5,14 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -34,9 +30,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniquest.core.designsystem.LocalSpatialTokens
-import com.omniquest.core.designsystem.SmoothRoundedCornerShape
 import com.omniquest.core.designsystem.SpatialActionButton
-import com.omniquest.core.designsystem.SpatialGlassSurface
+import com.omniquest.core.designsystem.OmniVisionMenuDivider
+import com.omniquest.core.designsystem.OmniVisionMenuRow
+import com.omniquest.core.designsystem.OmniVisionMenuSurface
 import com.omniquest.core.designsystem.SpatialPillShape
 import com.omniquest.core.designsystem.StatusChip
 import dev.questui.QuestPrompt
@@ -96,7 +93,6 @@ internal fun ActionMenuOverlayModal(
     onSelectItem: (ActionMenuItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val tokens = LocalSpatialTokens.current
     val alignment = when (menu.position) {
         ActionMenuPosition.CENTER -> Alignment.Center
         ActionMenuPosition.BOTTOM -> Alignment.BottomCenter
@@ -110,19 +106,18 @@ internal fun ActionMenuOverlayModal(
             .padding(32.dp),
         contentAlignment = alignment
     ) {
-        SpatialGlassSurface(
+        OmniVisionMenuSurface(
             modifier = Modifier
                 .widthIn(min = 320.dp, max = 440.dp)
-                .clickable(enabled = false, onClick = {}),
-            elevated = true,
-            padding = PaddingValues(20.dp)
+                .clickable(interactionSource = null, indication = null, onClick = {}),
+            drawOwnBackdrop = false
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(menu.name, style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
+                Text(menu.name, style = MaterialTheme.typography.titleLarge, color = Color.White, modifier = Modifier.padding(start = 14.dp))
                 dev.questui.QuestSymbolButton(
                     onClick = onDismiss,
                     size = dev.questui.QuestSymbolButtonSize.Small,
@@ -131,26 +126,14 @@ internal fun ActionMenuOverlayModal(
                     Icon(Icons.Rounded.Close, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                menu.items.forEach { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(SmoothRoundedCornerShape(14.dp))
-                            .background(tokens.cardElevated)
-                            .clickable { onSelectItem(item) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.label, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
-                            Text(item.action.summary(), style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
-                        }
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = tokens.accentBlue)
-                    }
-                }
+            OmniVisionMenuDivider()
+            menu.items.forEach { item ->
+                OmniVisionMenuRow(
+                    label = item.label,
+                    subtitle = item.action.summary(),
+                    leadingIcon = Icons.Rounded.PlayArrow,
+                    onClick = { onSelectItem(item) }
+                )
             }
         }
     }
@@ -182,5 +165,51 @@ internal fun ImpactConfirmOverlay(
             ),
             com.omniquest.app.phonecast.OmniLinkAction(label = "取消", onClick = onCancel)
         )
+    )
+}
+
+/** 统一的「风险键 / 按键冲突」二次确认强制开启弹窗。 */
+@Composable
+internal fun ForceEnableConfirmOverlay(
+    title: String,
+    check: KeyProtection.ConfirmationCheck,
+    onForceEnableCoexist: () -> Unit,
+    onForceEnableDisableConflicts: (() -> Unit)? = null,
+    onCancel: () -> Unit
+) {
+    val hasConflicts = check.conflictingRules.isNotEmpty()
+    val actions = buildList {
+        if (hasConflicts && onForceEnableDisableConflicts != null) {
+            add(
+                com.omniquest.app.phonecast.OmniLinkAction(
+                    label = "强制开启并停用冲突规则",
+                    destructive = false,
+                    onClick = onForceEnableDisableConflicts
+                )
+            )
+            add(
+                com.omniquest.app.phonecast.OmniLinkAction(
+                    label = "强制开启并共存",
+                    destructive = false,
+                    onClick = onForceEnableCoexist
+                )
+            )
+        } else {
+            add(
+                com.omniquest.app.phonecast.OmniLinkAction(
+                    label = "确认并强制开启",
+                    destructive = false,
+                    onClick = onForceEnableCoexist
+                )
+            )
+        }
+        add(com.omniquest.app.phonecast.OmniLinkAction(label = "取消", onClick = onCancel))
+    }
+
+    com.omniquest.app.phonecast.OmniLinkPromptDialog(
+        title = title,
+        message = check.summaryMessage().ifBlank { "确认后将立即启用该映射规则，随时可在侧边栏点击「暂停全部映射」恢复。" },
+        onDismissRequest = onCancel,
+        actions = actions
     )
 }

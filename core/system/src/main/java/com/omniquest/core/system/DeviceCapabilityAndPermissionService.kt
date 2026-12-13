@@ -65,6 +65,14 @@ class DeviceCapabilityAndPermissionService(
 
     fun hasWriteSettingsPermission(): Boolean = Settings.System.canWrite(context)
 
+    fun hasWriteSecureSettingsPermission(): Boolean =
+        context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun hasDumpPermission(): Boolean =
+        context.checkSelfPermission(android.Manifest.permission.DUMP) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
     fun getPermissionChecklist(): List<PermissionStatusItem> = listOf(
         PermissionStatusItem(
             key = "adb_local",
@@ -107,6 +115,20 @@ class DeviceCapabilityAndPermissionService(
             description = "用于快速调节屏幕亮度、自动休眠时间与系统音量",
             granted = hasWriteSettingsPermission(),
             category = "Special"
+        ),
+        PermissionStatusItem(
+            key = "write_secure_settings",
+            title = "写入安全设置 (WRITE_SECURE_SETTINGS)",
+            description = "用于无障碍管理、按键映射自动保活与自动启停，可通过 Shizuku/ADB 一键授予",
+            granted = hasWriteSecureSettingsPermission(),
+            category = "ADB"
+        ),
+        PermissionStatusItem(
+            key = "dump",
+            title = "系统诊断转储 (DUMP)",
+            description = "用于无障碍服务状态实时检测、手柄遥测与高级性能诊断，可通过 Shizuku/ADB 一键授予",
+            granted = hasDumpPermission(),
+            category = "ADB"
         )
     )
 
@@ -168,6 +190,8 @@ class DeviceCapabilityAndPermissionService(
         "overlay" -> "跨应用悬浮窗权限"
         "install_packages" -> "安装未知应用权限"
         "write_settings" -> "修改系统设置权限"
+        "write_secure_settings" -> "写入安全设置"
+        "dump" -> "系统诊断转储"
         else -> key
     }
 
@@ -177,6 +201,8 @@ class DeviceCapabilityAndPermissionService(
         "overlay" -> hasOverlayPermission()
         "install_packages" -> hasInstallPackagesPermission()
         "write_settings" -> hasWriteSettingsPermission()
+        "write_secure_settings" -> hasWriteSecureSettingsPermission()
+        "dump" -> hasDumpPermission()
         else -> false
     }
 
@@ -186,6 +212,12 @@ class DeviceCapabilityAndPermissionService(
         "overlay" -> "SYSTEM_ALERT_WINDOW"
         "install_packages" -> "REQUEST_INSTALL_PACKAGES"
         "write_settings" -> "WRITE_SETTINGS"
+        else -> null
+    }
+
+    private fun runtimeGrantPermissionForKey(key: String): String? = when (key) {
+        "write_secure_settings" -> android.Manifest.permission.WRITE_SECURE_SETTINGS
+        "dump" -> android.Manifest.permission.DUMP
         else -> null
     }
 
@@ -208,10 +240,12 @@ class DeviceCapabilityAndPermissionService(
         shizukuRunner: (suspend (String) -> Result<String>)? = null
     ): Boolean {
         if (isPermissionGranted(key)) return true
-        val op = appOpForKey(key) ?: return false
         val pkg = context.packageName
         if (!pkg.matches(Regex("[a-zA-Z0-9._]+"))) return false
-        val res = runPrivilegedCommand("appops set $pkg $op allow", shizukuRunner)
+        val cmd = appOpForKey(key)?.let { "appops set $pkg $it allow" }
+            ?: runtimeGrantPermissionForKey(key)?.let { "pm grant $pkg $it" }
+            ?: return false
+        val res = runPrivilegedCommand(cmd, shizukuRunner)
         return res.isSuccess && isPermissionGranted(key)
     }
 
@@ -231,6 +265,7 @@ class DeviceCapabilityAndPermissionService(
             }
             add("pm grant $pkg android.permission.RECORD_AUDIO 2>/dev/null || true")
             add("pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true")
+            add("pm grant $pkg android.permission.DUMP 2>/dev/null || true")
         }
         if (cmds.isEmpty()) return true
         val res = runPrivilegedCommand(cmds.joinToString(" && "), shizukuRunner)

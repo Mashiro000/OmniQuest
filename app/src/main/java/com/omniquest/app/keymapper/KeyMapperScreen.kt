@@ -85,11 +85,17 @@ fun KeyMapperScreen(vm: OmniQuestViewModel) {
     val runtime by vm.keyMapperRuntime.collectAsState()
     val conflicts by vm.keyMapperConflicts.collectAsState()
     val activeMenu by vm.keyMapperActiveMenu.collectAsState()
+    val awaitingOverlay by controller.waitingOverlayRule.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val overlaySettings = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { controller.finishOverlayAuthorization(true) }
     val installedApps by vm.apps.collectAsState()
 
     var currentTab by remember { mutableStateOf(KeyMapperNavTab.MAPPINGS) }
     var editingRule by remember { mutableStateOf<KeyMappingRule?>(null) }
     var pendingImpact by remember { mutableStateOf<PendingImpactAction?>(null) }
+    var pendingForceEnable by remember { mutableStateOf<Pair<KeyMappingRule, KeyProtection.ConfirmationCheck>?>(null) }
     var batchMode by remember { mutableStateOf(false) }
     var banner by remember { mutableStateOf<String?>(null) }
 
@@ -119,7 +125,7 @@ fun KeyMapperScreen(vm: OmniQuestViewModel) {
 
     Box(Modifier.fillMaxSize()) {
         VisionToolSplitPane(
-            windowTitle = "按键映射",
+            windowTitle = androidx.compose.ui.res.stringResource(com.omniquest.app.R.string.omnikey_name),
             pageTitle = pageTitle,
             navEntries = navEntries,
             selectedId = currentTab.id,
@@ -160,6 +166,23 @@ fun KeyMapperScreen(vm: OmniQuestViewModel) {
             },
             sidebarFooter = {
                 VisionGlassActionButton(
+                    label = androidx.compose.ui.res.stringResource(com.omniquest.app.R.string.omnikey_recovery),
+                    style = VisionButtonStyle.Secondary,
+                    onClick = { context.startActivity(android.content.Intent(context, KeyMapperRecoveryWindow::class.java)) }
+                )
+                awaitingOverlay?.let { name ->
+                    Text("$name · 等待悬浮窗授权", color = VisionTokens.TextSecondary)
+                    VisionGlassActionButton(label = "打开系统授权", style = VisionButtonStyle.Primary, onClick = {
+                        runCatching {
+                            overlaySettings.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                                .setData(android.net.Uri.parse("package:${context.packageName}")))
+                        }.onFailure { banner = "此设备无法打开悬浮窗授权设置" }
+                    })
+                    VisionGlassActionButton(label = "跳过授权", style = VisionButtonStyle.Secondary, onClick = {
+                        controller.finishOverlayAuthorization(false)
+                    })
+                }
+                VisionGlassActionButton(
                     label = if (config.paused) "恢复全部映射" else "暂停全部映射",
                     style = if (config.paused) VisionButtonStyle.Primary else VisionButtonStyle.Secondary,
                     icon = if (config.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -187,9 +210,13 @@ fun KeyMapperScreen(vm: OmniQuestViewModel) {
                         controller.stopRecordingKey()
                         editingRule = null
                     },
-                    onSave = { saved ->
+                    onSave = { saved, disableConflicts ->
                         controller.stopRecordingKey()
-                        vm.saveKeyMappingRule(saved)
+                        if (saved.forceEnabled || disableConflicts.isNotEmpty()) {
+                            controller.upsertRuleForced(saved, disableConflicts)
+                        } else {
+                            vm.saveKeyMappingRule(saved)
+                        }
                         banner = "已保存规则「${saved.displayTitle()}」"
                         editingRule = null
                     }
@@ -205,6 +232,7 @@ fun KeyMapperScreen(vm: OmniQuestViewModel) {
                         onExitBatch = { batchMode = false },
                         onCreateRule = { editingRule = KeyMappingRule(sceneId = config.activeSceneId, keyBehavior = config.defaultKeyBehavior) },
                         onEditRule = { editingRule = it },
+                        onRequestForceEnable = { rule, check -> pendingForceEnable = rule to check },
                         onJumpTemplates = { currentTab = KeyMapperNavTab.LIBRARY },
                         onJumpDetector = { currentTab = KeyMapperNavTab.DEVICES },
                         onNotice = { banner = it }
@@ -316,6 +344,26 @@ fun KeyMapperScreen(vm: OmniQuestViewModel) {
                 onCancel = { pendingImpact = null }
             )
         }
+
+        pendingForceEnable?.let { (rule, check) ->
+            ForceEnableConfirmOverlay(
+                title = "确认强制开启「${rule.displayTitle()}」",
+                check = check,
+                onForceEnableCoexist = {
+                    controller.enableRuleForced(rule.id)
+                    banner = "已强制开启「${rule.displayTitle()}」"
+                    pendingForceEnable = null
+                },
+                onForceEnableDisableConflicts = if (check.conflictingRules.isNotEmpty()) {
+                    {
+                        controller.enableRuleForced(rule.id, check.conflictingRules.map { it.id }.toSet())
+                        banner = "已强制开启「${rule.displayTitle()}」并停用冲突规则"
+                        pendingForceEnable = null
+                    }
+                } else null,
+                onCancel = { pendingForceEnable = null }
+            )
+        }
     }
 }
 
@@ -332,6 +380,7 @@ private fun CleanMappingsTab(
     onExitBatch: () -> Unit,
     onCreateRule: () -> Unit,
     onEditRule: (KeyMappingRule) -> Unit,
+    onRequestForceEnable: (KeyMappingRule, KeyProtection.ConfirmationCheck) -> Unit,
     onJumpTemplates: () -> Unit,
     onJumpDetector: () -> Unit,
     onNotice: (String) -> Unit
@@ -378,7 +427,7 @@ private fun CleanMappingsTab(
                 },
                 badgeText = if (runtime.shizukuConnected) "Shizuku 已连接" else "Shizuku 离线",
                 badgeColor = if (runtime.shizukuConnected) VisionTokens.Green else VisionTokens.TextSecondary,
-                subtitle = "当前场景：$activeSceneName · 已启用 ${config.rules.count { it.enabled }} / ${config.rules.size} 条规则",
+                subtitle = "当前场景：$activeSceneName · 已启用 ${config.rules.count { it.enabled }} / ${config.rules.size} 条规则 · ${KeyMapperEngine.formatFilterModeSummary(config)}",
                 trailing = {
                     if (!runtime.fullyActive) {
                         VisionGlassActionButton(
@@ -473,7 +522,7 @@ private fun CleanMappingsTab(
                         shape = QuestTextFieldShape.Pill,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    val sceneLabels = listOf("全部") + config.scenes.take(4).map { it.name }
+                    val sceneLabels = listOf("全部") + config.scenes.map { it.name }
                     QuestSegmentedControl(
                         labels = sceneLabels,
                         selected = filterSceneIdx.coerceIn(0, sceneLabels.lastIndex),
@@ -498,7 +547,8 @@ private fun CleanMappingsTab(
                                 } else Icons.Rounded.Gamepad,
                                 iconTint = if (rule.enabled) VisionTokens.Blue else VisionTokens.TextTertiary,
                                 title = rule.displayTitle(),
-                                subtitle = "${rule.triggerType.label} ${KeyCodeCatalog.formatTriggerKeys(rule.triggerKeyCodes)} → ${rule.primaryActionSummary()} · $sceneName",
+                                subtitle = KeyProtection.unsupportedReason(rule)
+                                    ?: "${rule.triggerType.label} ${KeyCodeCatalog.formatTriggerKeys(rule.triggerKeyCodes)} → ${rule.primaryActionSummary()} · $sceneName",
                                 showDivider = idx < filteredRules.lastIndex,
                                 onClick = {
                                     if (batchMode) {
@@ -512,7 +562,23 @@ private fun CleanMappingsTab(
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             QuestToggle(
                                                 checked = rule.enabled,
-                                                onCheckedChange = { vm.toggleKeyMappingRule(rule.id, it) }
+                                                onCheckedChange = { enabled ->
+                                                    if (!enabled) {
+                                                        vm.toggleKeyMappingRule(rule.id, false)
+                                                    } else {
+                                                        val hardBlock = KeyProtection.unsupportedReason(rule)
+                                                        if (hardBlock != null) {
+                                                            onNotice(hardBlock)
+                                                        } else {
+                                                            val check = KeyProtection.checkConfirmation(rule.copy(enabled = true), config)
+                                                            if (check.needsConfirmation) {
+                                                                onRequestForceEnable(rule, check)
+                                                            } else {
+                                                                vm.toggleKeyMappingRule(rule.id, true)
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             )
                                             VisionChevronTrailing()
                                         }

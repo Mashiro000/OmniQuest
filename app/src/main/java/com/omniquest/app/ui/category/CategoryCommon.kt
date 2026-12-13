@@ -1,5 +1,6 @@
 package com.omniquest.app.ui.category
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -21,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import com.omniquest.core.designsystem.LocalSpatialTokens
 import com.omniquest.core.designsystem.SpatialGlassSurface
 import com.omniquest.core.designsystem.SpatialSectionHeader
@@ -133,4 +136,19 @@ fun IconValueRow(
 @Composable
 fun Gap(height: Int = 12) {
     Spacer(Modifier.height(height.dp))
+}
+
+/** 用 zxing 生成二维码位图（离线生成，不依赖网络）。 */
+internal fun qrBitmap(content: String, sizePx: Int): Bitmap {
+    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
+    val pixels = IntArray(sizePx * sizePx)
+    for (y in 0 until sizePx) {
+        val offset = y * sizePx
+        for (x in 0 until sizePx) {
+            pixels[offset + x] = if (matrix.get(x, y)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+        }
+    }
+    return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
+        setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+    }
 }

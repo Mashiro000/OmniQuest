@@ -25,6 +25,20 @@ enum class QgoCaptureEye(val label: String, val propValue: Int) {
     BOTH_3D_SBS("双眼 3D SBS", 2)
 }
 
+/** 合成器超采样与锐化滤波模式（Horizon OS `debug.oculus.layerFilter`）。 */
+@Serializable
+enum class QgoSharpeningMode(
+    val label: String,
+    val badge: String,
+    val propValue: String,
+    val description: String
+) {
+    DEFAULT("系统默认", "默认", "", "跟随系统与游戏默认合成器滤波设置"),
+    OFF("关闭", "关闭滤波", "0", "清除合成器超采样与锐化滤波（layerFilter=0），保持原始输出"),
+    CAS("AMD CAS", "CAS", "4", "AMD FidelityFX CAS 锐化（layerFilter=4），轻量化提升边缘清晰度"),
+    SUPER_RES("Super Sampling", "超采样", "2", "合成器高质量超采样滤波（layerFilter=2），显著提升画面锐度与抗锯齿")
+}
+
 /** 单款游戏（或 Horizon Home）的完整 QGO 优化配置 + OmniQuest 超融合联动。 */
 @Serializable
 data class QgoGameProfile(
@@ -39,6 +53,9 @@ data class QgoGameProfile(
     val adrenoBoost: Boolean = false,
     val ffrLevel: FfrLevel? = null, // null = 默认
     val dynamicFfr: Boolean? = null,
+    val sharpeningMode: QgoSharpeningMode = QgoSharpeningMode.DEFAULT,
+    val disableDrs: Boolean = false,
+    val disableAppSw: Boolean = false,
     val autoShowHud: Boolean = false,
     // OmniQuest 超融合联动（模块 8）
     val linkedVolumeSceneId: String? = null,
@@ -61,6 +78,9 @@ data class QgoGameProfile(
         cpuLevel?.let { parts += "CPU $it" }
         gpuLevel?.let { parts += "GPU $it" }
         ffrLevel?.let { parts += "FFR ${it.label}" }
+        if (sharpeningMode != QgoSharpeningMode.DEFAULT) parts += sharpeningMode.badge
+        if (disableDrs) parts += "禁DRS"
+        if (disableAppSw) parts += "禁AppSW"
         if (linkedVolumeSceneId != null || linkedAppVolumePercent != null) parts += "联动音量"
         if (linkedKeyMapperSceneId != null) parts += "联动按键"
         return if (parts.isEmpty()) "原始默认参数" else parts.joinToString(" · ")

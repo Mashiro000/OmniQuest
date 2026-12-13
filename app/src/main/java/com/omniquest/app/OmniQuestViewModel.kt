@@ -62,11 +62,17 @@ import java.util.UUID
 
 class OmniQuestViewModel(application: Application) : AndroidViewModel(application) {
     val container: OmniContainer = (application as OmniQuestApplication).container
+    internal val updateChecker = com.omniquest.app.update.GitHubUpdateChecker(
+        container.httpClient,
+        viewModelScope,
+        application.getSharedPreferences("github_updates", android.content.Context.MODE_PRIVATE)
+    )
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     val staticInfo: DeviceStaticInfo = container.staticInfo
     val telemetry: StateFlow<DeviceTelemetry> = container.latestTelemetry
     val adbState: StateFlow<AdbConnectionState> = container.commandGateway.connectionState
+    val directAdbState: StateFlow<AdbConnectionState> = container.adbClient.connectionState
     val adbError: StateFlow<String?> = container.commandGateway.lastError
     val adbLogs: StateFlow<List<AdbCommandLog>> = container.commandGateway.commandLogs
     val installQueue: StateFlow<List<InstallTaskItem>> = container.appService.installQueue
@@ -467,22 +473,21 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateOverlayConfig(cfg: PerformanceOverlayConfig) {
         viewModelScope.launch {
             container.settingsRepository.updateOverlayConfig(cfg)
-            val ctx = getApplication<Application>()
-            val intent = Intent(ctx, SpatialOverlayService::class.java).apply {
-                action = if (cfg.enabled) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD
-            }
-            if (cfg.enabled) {
-                if (!container.capabilityService.hasOverlayPermission()) {
-                    showNotice("请先授予“显示在其他应用上层”权限")
-                    openPermission("overlay")
-                    return@launch
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(intent)
-                else ctx.startService(intent)
-            } else {
-                ctx.startService(intent)
-            }
         }
+    }
+
+    fun setPerformanceHudVisible(visible: Boolean) {
+        val context = getApplication<Application>()
+        if (visible && !com.omniquest.app.nav.QuestNavState.isXrHeadset() &&
+            !container.capabilityService.hasOverlayPermission()
+        ) {
+            showNotice("请先授予“显示在其他应用上层”权限")
+            openPermission("overlay")
+            return
+        }
+        val action = if (visible) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD
+        runCatching { SpatialOverlayService.request(context, action) }
+            .onFailure { showNotice("无法切换性能监控 HUD") }
     }
 
     // --- Files, Downloads, Backup ---

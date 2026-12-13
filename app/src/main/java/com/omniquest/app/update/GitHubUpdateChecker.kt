@@ -1,0 +1,146 @@
+package com.omniquest.app.update
+
+import android.content.SharedPreferences
+import com.omniquest.app.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+internal const val GITHUB_REPOSITORY_URL = "https://github.com/Mashiro000/OmniQuest"
+
+internal sealed interface UpdateResult {
+    data object Checking : UpdateResult
+    data object UpToDate : UpdateResult
+    data object Unavailable : UpdateResult
+    data class Available(val tag: String, val apk: ReleaseApk?) : UpdateResult {
+        val releaseUrl = "$GITHUB_REPOSITORY_URL/releases/tag/$tag"
+    }
+}
+
+internal data class ReleaseApk(val name: String, val url: String)
+
+internal class GitHubUpdateChecker(
+    client: OkHttpClient,
+    private val scope: CoroutineScope,
+    private val preferences: SharedPreferences
+) {
+    private val client = client.newBuilder().callTimeout(10, TimeUnit.SECONDS).build()
+    private val _automaticChecksEnabled = MutableStateFlow(
+        preferences.getBoolean("automatic_checks_enabled", true)
+    )
+    val automaticChecksEnabled = _automaticChecksEnabled.asStateFlow()
+    private val _availableUpdate = MutableStateFlow<UpdateResult.Available?>(null)
+    val availableUpdate = _availableUpdate.asStateFlow()
+    private val _manualResult = MutableStateFlow<UpdateResult?>(null)
+    val manualResult = _manualResult.asStateFlow()
+    private var checking = false
+    private var automaticCheckRequested = false
+
+    fun setAutomaticChecksEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("automatic_checks_enabled", enabled).apply()
+        _automaticChecksEnabled.value = enabled
+        if (!enabled) {
+            automaticCheckRequested = false
+            dismiss()
+        }
+    }
+
+    // Called on the main thread by MainActivity and the settings UI.
+    fun check(manual: Boolean = false) {
+        if (manual) {
+            _manualResult.value = UpdateResult.Checking
+        } else {
+            if (!_automaticChecksEnabled.value || _availableUpdate.value != null) return
+            automaticCheckRequested = true
+        }
+        if (checking) return
+
+        checking = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { fetchLatest() }
+                if (_manualResult.value == UpdateResult.Checking) _manualResult.value = result
+                if (automaticCheckRequested && result is UpdateResult.Available) {
+                    _availableUpdate.value = result
+                }
+            } finally {
+                checking = false
+                automaticCheckRequested = false
+            }
+        }
+    }
+
+    fun dismiss() {
+        _availableUpdate.value = null
+    }
+
+    private fun findReleaseApk(release: JSONObject, tag: String): ReleaseApk? {
+        val assets = release.optJSONArray("assets") ?: return null
+        val apks = buildList {
+            for (index in 0 until assets.length()) {
+                val asset = assets.optJSONObject(index) ?: continue
+                val name = asset.optString("name")
+                if (asset.optString("state") != "uploaded" || !apkName.matches(name)) continue
+                val url = "$GITHUB_REPOSITORY_URL/releases/download/$tag/$name"
+                if (asset.optString("browser_download_url") == url) add(ReleaseApk(name, url))
+            }
+        }
+        return apks.singleOrNull { it.name.startsWith("omniquest", ignoreCase = true) }
+            ?: apks.singleOrNull()
+    }
+
+    private fun fetchLatest(): UpdateResult {
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/Mashiro000/OmniQuest/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "OmniQuest/${BuildConfig.VERSION_NAME}")
+            .build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return UpdateResult.Unavailable
+                val body = response.body?.string() ?: return UpdateResult.Unavailable
+                val release = JSONObject(body)
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")) {
+                    return UpdateResult.Unavailable
+                }
+                val tag = release.getString("tag_name")
+                val comparison = compareReleaseVersions(tag, BuildConfig.VERSION_NAME)
+                    ?: return UpdateResult.Unavailable
+                if (comparison > 0) {
+                    UpdateResult.Available(tag, findReleaseApk(release, tag))
+                } else {
+                    UpdateResult.UpToDate
+                }
+            }
+        } catch (_: IOException) {
+            UpdateResult.Unavailable
+        } catch (_: JSONException) {
+            UpdateResult.Unavailable
+        }
+    }
+}
+
+private val apkName = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]*\\.apk", RegexOption.IGNORE_CASE)
+private val releaseVersion = Regex("v?([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+
+internal fun compareReleaseVersions(remote: String, installed: String): Int? {
+    val remoteParts = releaseVersion.matchEntire(remote)?.groupValues ?: return null
+    val installedParts = releaseVersion.matchEntire(installed.removeSuffix("-debug"))?.groupValues
+        ?: return null
+    for (index in 1..3) {
+        val remotePart = remoteParts[index].toLongOrNull() ?: return null
+        val installedPart = installedParts[index].toLongOrNull() ?: return null
+        val comparison = remotePart.compareTo(installedPart)
+        if (comparison != 0) return comparison
+    }
+    return 0
+}

@@ -133,6 +133,7 @@ fun QuestNavPill(
     val overlapStartPx = with(density) {
         (SpatialDims.AttachedWindowGap + SpatialDims.NavPillCollapsedWidth).toPx()
     }
+    val collapsedWidthPx = with(density) { SpatialDims.NavPillCollapsedWidth.toPx() }
     val itemPadPx = with(density) { SpatialDims.NavPillItemSpacing.toPx() }
     val itemHeightPx = with(density) { SpatialDims.NavPillItemHeight.toPx() }
     val itemStepPx = itemHeightPx + itemPadPx
@@ -166,14 +167,20 @@ fun QuestNavPill(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull()
+                                val now = SystemClock.uptimeMillis()
                                 when (event.type) {
                                     PointerEventType.Enter, PointerEventType.Move -> {
-                                        lastPointerEventMs = SystemClock.uptimeMillis()
+                                        val x = change?.position?.x ?: Float.MAX_VALUE
+                                        // 未展开时仅响应主窗口外侧 68dp 胶囊区，防止收起动画残影被移向主窗口的光标重新激活。
+                                        if (!pointerHovered && x > collapsedWidthPx) continue
+                                        lastPointerEventMs = now
                                         pointerHovered = true
                                         hoveredCategory = change?.let { categoryAtY(it.position.y) }
                                     }
                                     PointerEventType.Press -> {
-                                        lastPointerEventMs = SystemClock.uptimeMillis()
+                                        val x = change?.position?.x ?: Float.MAX_VALUE
+                                        if (!pointerHovered && x > collapsedWidthPx) continue
+                                        lastPointerEventMs = now
                                         pointerHovered = true
                                         hoveredCategory = change?.let { categoryAtY(it.position.y) }
                                     }
@@ -214,7 +221,7 @@ fun QuestNavPill(
                                     .coerceIn(1, snapshot.width.coerceAtLeast(1))
                                 val srcH = (navH * scaleY)
                                     .roundToInt()
-                                    .coerceIn(1, (snapshot.height - srcY).coerceAtLeast(1))
+                                    .coerceIn(1, snapshot.height.coerceAtLeast(1))
                                 drawImage(
                                     image = snapshot,
                                     srcOffset = IntOffset(0, srcY),
@@ -270,7 +277,10 @@ fun QuestNavPill(
                                 }
                                 .pointerInput(cat) {
                                     detectTapGestures(
-                                        onPress = {
+                                        onPress = { offset ->
+                                            if (!pointerHovered && offset.x > collapsedWidthPx) {
+                                                return@detectTapGestures
+                                            }
                                             pressedCategory = cat
                                             try {
                                                 tryAwaitRelease()
@@ -278,7 +288,10 @@ fun QuestNavPill(
                                                 if (pressedCategory == cat) pressedCategory = null
                                             }
                                         },
-                                        onTap = {
+                                        onTap = { offset ->
+                                            if (!pointerHovered && offset.x > collapsedWidthPx) {
+                                                return@detectTapGestures
+                                            }
                                             onSelect(cat)
                                         }
                                     )

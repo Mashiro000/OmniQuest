@@ -30,8 +30,6 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import dev.questui.QuestDropdownButton
-import dev.questui.QuestDropdownSize
 import dev.questui.QuestTextField
 import dev.questui.QuestVerificationCodeField
 import androidx.compose.runtime.Composable
@@ -76,7 +74,7 @@ private enum class OmniLinkTab(
 }
 
 @Composable
-fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
+fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, onSwitchToProjection: () -> Unit) {
     val context = LocalContext.current
     val controller = remember(context) { OmniContainer.get(context).phoneCast }
     val config by controller.config.collectAsState()
@@ -95,14 +93,6 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
     var pairingBusy by remember { mutableStateOf(false) }
     var pairingError by remember { mutableStateOf<String?>(null) }
 
-    var showPresetPicker by remember { mutableStateOf(false) }
-    var showCodecPicker by remember { mutableStateOf(false) }
-    var showResolutionPicker by remember { mutableStateOf(false) }
-    var showFpsPicker by remember { mutableStateOf(false) }
-    var showAspectPicker by remember { mutableStateOf(false) }
-    var showDpiPicker by remember { mutableStateOf(false) }
-    var showAudioCodecPicker by remember { mutableStateOf(false) }
-    var showAudioBufferPicker by remember { mutableStateOf(false) }
     var showDownloadsPicker by remember { mutableStateOf(false) }
     var phoneDownloads by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -336,38 +326,51 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                 OmniLinkTab.QUALITY -> {
                     item {
                         VisionGroup(title = "视频画质与帧率") {
-                            VisionRow(
+                            CastMenuOption(
                                 title = "画质档位预设",
                                 subtitle = config.qualityPreset.summary,
                                 icon = Icons.Rounded.Speed,
                                 iconTint = Color(0xFF38BDF8),
                                 showDivider = true,
-                                onClick = { showPresetPicker = true },
-                                trailing = { VisionChevronTrailing(config.qualityPreset.label) }
-                            )
-                            VisionRow(
+                                selected = config.qualityPreset,
+                                options = PhoneQualityPreset.entries.filter { it != PhoneQualityPreset.CUSTOM },
+                                label = { it.label },
+                                optionSubtitle = { it.summary },
+                            ) {
+                                controller.applyQualityPreset(it)
+                            }
+                            CastMenuOption(
                                 title = "视频编码器",
                                 subtitle = "Quest 3 支持 H.265 / AV1 硬件解码",
                                 icon = Icons.Rounded.HighQuality,
                                 iconTint = Color(0xFFA78BFA),
                                 showDivider = true,
-                                onClick = { showCodecPicker = true },
-                                trailing = { VisionChevronTrailing(config.videoCodec.label) }
-                            )
-                            VisionRow(
+                                selected = config.videoCodec,
+                                options = PhoneVideoCodec.entries,
+                                label = { it.label },
+                            ) {
+                                controller.updateConfig { config -> config.copy(videoCodec = it) }
+                            }
+                            CastMenuOption(
                                 title = "分辨率上限",
                                 subtitle = "限制虚拟屏长边最大像素",
                                 showDivider = true,
-                                onClick = { showResolutionPicker = true },
-                                trailing = { VisionChevronTrailing(if (config.maxSize == 0) "原生分辨率" else "${config.maxSize}p") }
-                            )
-                            VisionRow(
+                                selected = config.maxSize,
+                                options = listOf(854, 960, 1280, 1600, 1920, 2560, 0),
+                                label = { if (it == 0) "原生分辨率" else "${((it * 9 + 8) / 16)}p ($it)" },
+                            ) {
+                                controller.updateConfig { config -> config.copy(maxSize = it, qualityPreset = PhoneQualityPreset.CUSTOM) }
+                            }
+                            CastMenuOption(
                                 title = "目标帧率上限",
                                 subtitle = "配合 Quest 90 / 120Hz 高刷屏获得丝滑体验",
                                 showDivider = true,
-                                onClick = { showFpsPicker = true },
-                                trailing = { VisionChevronTrailing(if (config.maxFps == 0) "跟随源画面" else "${config.maxFps} FPS") }
-                            )
+                                selected = config.maxFps,
+                                options = listOf(30, 60, 90, 120, 0),
+                                label = { if (it == 0) "跟随源画面（不限帧）" else "$it FPS" },
+                            ) {
+                                controller.updateConfig { config -> config.copy(maxFps = it, qualityPreset = PhoneQualityPreset.CUSTOM) }
+                            }
                             VisionSliderTableRow(
                                 title = "视频码率",
                                 valueLabel = "${config.bitrateMbps} Mbps",
@@ -381,22 +384,37 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                                     }
                                 }
                             )
-                            VisionRow(
+                            CastMenuOption(
                                 title = "默认单 App 窗口比例",
                                 subtitle = "可在每个独立窗口底部随时热切换比例",
                                 icon = Icons.Rounded.AspectRatio,
                                 iconTint = Color(0xFF34D399),
                                 showDivider = true,
-                                onClick = { showAspectPicker = true },
-                                trailing = { VisionChevronTrailing(config.defaultAspectMode.label) }
-                            )
-                            VisionRow(
+                                selected = config.defaultAspectMode,
+                                options = PhoneAspectMode.entries,
+                                label = { it.label },
+                            ) {
+                                controller.updateConfig { config -> config.copy(defaultAspectMode = it) }
+                            }
+                            CastMenuOption(
                                 title = "默认虚拟屏 DPI 密度",
                                 subtitle = "调低 DPI（如 240）可强制触发手机 App 平板双栏布局",
                                 showDivider = true,
-                                onClick = { showDpiPicker = true },
-                                trailing = { VisionChevronTrailing(if (config.defaultDpi == 0) "随比例自动" else "${config.defaultDpi} DPI") }
-                            )
+                                selected = config.defaultDpi,
+                                options = listOf(0, 160, 240, 320, 420),
+                                label = { if (it == 0) "随比例自动（推荐）" else "$it DPI" },
+                                optionSubtitle = {
+                                    when (it) {
+                                        160 -> "超大视野桌面"
+                                        240 -> "平板双栏"
+                                        320 -> "标准高清"
+                                        420 -> "手机大字"
+                                        else -> null
+                                    }
+                                },
+                            ) {
+                                controller.updateConfig { config -> config.copy(defaultDpi = it) }
+                            }
                             VisionToggleRow(
                                 title = "超低延迟硬解模式",
                                 subtitle = "启用 MediaCodec KEY_LOW_LATENCY 并关闭帧缓冲队列",
@@ -421,30 +439,32 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                                 onCheckedChange = { c -> controller.updateConfig { it.copy(audioEnabled = c) } },
                                 showDivider = true
                             )
-                            VisionRow(
+                            CastMenuOption(
                                 title = "音频编码格式",
                                 showDivider = true,
-                                onClick = { showAudioCodecPicker = true },
-                                trailing = {
-                                    QuestDropdownButton(
-                                        label = config.audioCodec.label,
-                                        size = QuestDropdownSize.Small,
-                                        onClick = { showAudioCodecPicker = true }
-                                    )
-                                }
-                            )
-                            VisionRow(
+                                selected = config.audioCodec,
+                                options = PhoneAudioCodec.entries,
+                                label = { it.label },
+                            ) {
+                                controller.updateConfig { config -> config.copy(audioCodec = it) }
+                            }
+                            CastMenuOption(
                                 title = "音频缓冲延迟",
                                 showDivider = true,
-                                onClick = { showAudioBufferPicker = true },
-                                trailing = {
-                                    QuestDropdownButton(
-                                        label = "${config.audioBufferMs} ms",
-                                        size = QuestDropdownSize.Small,
-                                        onClick = { showAudioBufferPicker = true }
-                                    )
-                                }
-                            )
+                                selected = config.audioBufferMs,
+                                options = listOf(20, 50, 100),
+                                label = { "$it ms" },
+                                optionSubtitle = {
+                                    when (it) {
+                                        20 -> "极低延迟"
+                                        50 -> "均衡推荐"
+                                        100 -> "弱网抗抖动"
+                                        else -> null
+                                    }
+                                },
+                            ) {
+                                controller.updateConfig { config -> config.copy(audioBufferMs = it) }
+                            }
                             VisionToggleRow(
                                 title = "双端同时发声（audio_dup）",
                                 subtitle = "关闭时仅 Quest 播放（手机自动静音），开启时两端同响",
@@ -621,7 +641,7 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                     }
                 }
 
-                OmniLinkTab.WEB_CAST -> item { WebCastPanel(onStartWebCast) }
+                OmniLinkTab.WEB_CAST -> item { WebCastPanel(onStartWebCast, onSwitchToProjection) }
 
                 OmniLinkTab.WINDOWS -> {
                     item {
@@ -713,7 +733,7 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                         value = manualHost,
                         onValueChange = { manualHost = it },
                         label = "IP 地址",
-                        placeholder = "IP 地址（例如 192.168.31.165）",
+                        placeholder = "IP 地址（例如 192.168.1.100）",
                         modifier = Modifier.fillMaxWidth()
                     )
                     QuestTextField(
@@ -782,7 +802,7 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                         value = pairHost,
                         onValueChange = { pairHost = it; pairingError = null },
                         label = "手机 IP 地址",
-                        placeholder = "手机 IP（例如 192.168.31.165）",
+                        placeholder = "手机 IP（例如 192.168.1.100）",
                         enabled = !pairingBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -833,150 +853,6 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit) {
                     onClick = { showPairingPrompt = false }
                 )
             )
-        )
-    }
-
-    if (showPresetPicker) {
-        OmniLinkPromptDialog(
-            title = "选择画质预设档位",
-            onDismissRequest = { showPresetPicker = false },
-            actions = PhoneQualityPreset.entries.filter { it != PhoneQualityPreset.CUSTOM }.map { p ->
-                OmniLinkAction(
-                    label = "${p.label}（${p.summary}）",
-                    primary = p == config.qualityPreset,
-                    onClick = {
-                        controller.applyQualityPreset(p)
-                        showPresetPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showPresetPicker = false })
-        )
-    }
-
-    if (showCodecPicker) {
-        OmniLinkPromptDialog(
-            title = "选择视频编码器",
-            onDismissRequest = { showCodecPicker = false },
-            actions = PhoneVideoCodec.entries.map { c ->
-                OmniLinkAction(
-                    label = c.label,
-                    primary = c == config.videoCodec,
-                    onClick = {
-                        controller.updateConfig { it.copy(videoCodec = c) }
-                        showCodecPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showCodecPicker = false })
-        )
-    }
-
-    if (showResolutionPicker) {
-        val options = listOf(854 to "480p (854)", 960 to "540p (960)", 1280 to "720p (1280)", 1600 to "900p (1600)", 1920 to "1080p (1920)", 2560 to "1440p (2560)", 0 to "原生分辨率")
-        OmniLinkPromptDialog(
-            title = "选择分辨率上限",
-            onDismissRequest = { showResolutionPicker = false },
-            actions = options.map { (v, label) ->
-                OmniLinkAction(
-                    label = label,
-                    primary = v == config.maxSize,
-                    onClick = {
-                        controller.updateConfig { it.copy(maxSize = v, qualityPreset = PhoneQualityPreset.CUSTOM) }
-                        showResolutionPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showResolutionPicker = false })
-        )
-    }
-
-    if (showFpsPicker) {
-        OmniLinkPromptDialog(
-            title = "选择帧率上限",
-            onDismissRequest = { showFpsPicker = false },
-            actions = listOf(30, 60, 90, 120, 0).map { fps ->
-                OmniLinkAction(
-                    label = if (fps == 0) "跟随源画面（不限帧）" else "$fps FPS",
-                    primary = fps == config.maxFps,
-                    onClick = {
-                        controller.updateConfig { it.copy(maxFps = fps, qualityPreset = PhoneQualityPreset.CUSTOM) }
-                        showFpsPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showFpsPicker = false })
-        )
-    }
-
-    if (showAspectPicker) {
-        OmniLinkPromptDialog(
-            title = "默认单 App 窗口比例",
-            onDismissRequest = { showAspectPicker = false },
-            actions = PhoneAspectMode.entries.map { mode ->
-                OmniLinkAction(
-                    label = mode.label,
-                    primary = mode == config.defaultAspectMode,
-                    onClick = {
-                        controller.updateConfig { it.copy(defaultAspectMode = mode) }
-                        showAspectPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showAspectPicker = false })
-        )
-    }
-
-    if (showDpiPicker) {
-        val dpis = listOf(
-            0 to "随比例自动（推荐）",
-            160 to "160 DPI（超大视野桌面）",
-            240 to "240 DPI（平板双栏）",
-            320 to "320 DPI（标准高清）",
-            420 to "420 DPI（手机大字）"
-        )
-        OmniLinkPromptDialog(
-            title = "选择默认虚拟屏 DPI",
-            onDismissRequest = { showDpiPicker = false },
-            actions = dpis.map { (v, label) ->
-                OmniLinkAction(
-                    label = label,
-                    primary = v == config.defaultDpi,
-                    onClick = {
-                        controller.updateConfig { it.copy(defaultDpi = v) }
-                        showDpiPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showDpiPicker = false })
-        )
-    }
-
-    if (showAudioCodecPicker) {
-        OmniLinkPromptDialog(
-            title = "选择音频编码",
-            onDismissRequest = { showAudioCodecPicker = false },
-            actions = PhoneAudioCodec.entries.map { c ->
-                OmniLinkAction(
-                    label = c.label,
-                    primary = c == config.audioCodec,
-                    onClick = {
-                        controller.updateConfig { it.copy(audioCodec = c) }
-                        showAudioCodecPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showAudioCodecPicker = false })
-        )
-    }
-
-    if (showAudioBufferPicker) {
-        OmniLinkPromptDialog(
-            title = "选择音频缓冲延迟",
-            onDismissRequest = { showAudioBufferPicker = false },
-            actions = listOf(20 to "极低延迟 (20ms)", 50 to "均衡推荐 (50ms)", 100 to "弱网抗抖动 (100ms)").map { (ms, label) ->
-                OmniLinkAction(
-                    label = label,
-                    primary = ms == config.audioBufferMs,
-                    onClick = {
-                        controller.updateConfig { it.copy(audioBufferMs = ms) }
-                        showAudioBufferPicker = false
-                    }
-                )
-            } + OmniLinkAction(label = "取消", onClick = { showAudioBufferPicker = false })
         )
     }
 

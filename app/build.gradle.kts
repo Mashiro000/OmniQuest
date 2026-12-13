@@ -13,8 +13,8 @@ android {
         applicationId = "com.mashiro.omniquest"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         // Quest 2 / Pro / 3 / 3S 仅需 arm64-v8a，剔除 x86 / x86_64 / armeabi-v7a 原生库
         ndk {
@@ -78,6 +78,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.80")
     implementation("dev.rikka.shizuku:api:13.1.5")
@@ -105,4 +106,5 @@ dependencies {
     implementation(platform(libs.metavrx.bom))
     implementation(libs.metavrx.layout.compose)
     implementation(libs.metavrx.layout.window.compose)
+    implementation(libs.metavrx.uiset.compose)
 }

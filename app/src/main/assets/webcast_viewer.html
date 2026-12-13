@@ -3,54 +3,93 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>OmniLink · Quest 实时投屏</title>
+<title>OmniLink · Quest 空间投屏</title>
 <style>
   :root {
-    --bg: #07090f;
-    --glass: rgba(20, 24, 36, 0.72);
-    --glass-border: rgba(255, 255, 255, 0.14);
-    --text: #f8fafc;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --live: #ef4444;
-    --ok: #34d399;
-    --warn: #fbbf24;
+    --text-primary: rgba(255, 255, 255, 0.96);
+    --text-secondary: rgba(255, 255, 255, 0.68);
+    --text-tertiary: rgba(255, 255, 255, 0.46);
+    --glass-bg: rgba(38, 38, 44, 0.56);
+    --glass-elevated: rgba(44, 44, 52, 0.72);
+    --glass-border: rgba(255, 255, 255, 0.16);
+    --glass-highlight: rgba(255, 255, 255, 0.18);
+    --table-surface: rgba(0, 0, 0, 0.24);
+    --divider: rgba(255, 255, 255, 0.09);
+    --accent: #0091FF;
+    --green: #30D158;
+    --amber: #FFB340;
+    --red: #FF5A52;
+    --radius-window: 28px;
+    --radius-group: 20px;
+    --radius-pill: 999px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
-    background: radial-gradient(circle at 20% 10%, #111827 0%, var(--bg) 60%);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    background: #06070b;
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
     overflow: hidden;
     user-select: none;
+    -webkit-font-smoothing: antialiased;
   }
+
+  /* 三种背景模式：动态氛围模糊 / 深色毛玻璃 / 纯黑影院 */
+  #bgLayer {
+    position: fixed; inset: 0; z-index: 0; overflow: hidden;
+    background: #000;
+    transition: background 0.35s ease;
+  }
+  #ambientCanvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    image-rendering: auto;
+    opacity: 0.42;
+    transition: opacity 0.35s ease;
+  }
+  #bgScrim {
+    position: absolute; inset: 0;
+    background: radial-gradient(circle at 50% 40%, rgba(255,255,255,0.04) 0%, rgba(6,8,14,0.48) 100%);
+    transition: opacity 0.35s ease;
+  }
+  body.bg-frosted #ambientCanvas { opacity: 0; }
+  body.bg-frosted #bgLayer {
+    background: radial-gradient(circle at 18% 12%, rgba(0, 145, 255, 0.22) 0%, rgba(28, 30, 42, 0.92) 45%, #0b0d14 100%);
+  }
+  body.bg-frosted #bgScrim {
+    backdrop-filter: blur(48px) saturate(150%);
+    -webkit-backdrop-filter: blur(48px) saturate(150%);
+    background: rgba(16, 18, 26, 0.42);
+  }
+  body.bg-cinema #ambientCanvas, body.bg-cinema #bgScrim { opacity: 0; }
+  body.bg-cinema #bgLayer { background: #000; }
+
+  /* 视频主舞台 */
   #stage {
-    position: fixed; inset: 0;
+    position: fixed; inset: 0; z-index: 1;
     display: flex; align-items: center; justify-content: center;
     overflow: hidden;
-    background: #000;
   }
   #viewport {
     position: relative;
     width: 100%; height: 100%;
     display: flex; align-items: center; justify-content: center;
     overflow: hidden;
-    transition: transform 0.2s ease;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     flex: none;
   }
-  #video, #mjpeg {
+  #video, #mjpeg, #wcCanvas {
     display: block;
     max-width: 100%; max-height: 100%;
     width: 100%; height: 100%;
     object-fit: contain;
-    background: #000;
+    background: transparent;
     transition: object-fit 0.15s ease;
   }
-  #mjpeg { display: none; }
-  .fit-cover #video, .fit-cover #mjpeg { object-fit: cover; }
+  #mjpeg, #wcCanvas { display: none; }
+  .fit-cover #video, .fit-cover #mjpeg, .fit-cover #wcCanvas { object-fit: cover; }
 
-  /* 单眼裁切容器：将双目并排画面放大 2 倍并偏移显示左眼或右眼 */
   #cropWrap {
     position: relative;
     width: 100%; height: 100%;
@@ -58,7 +97,7 @@
     overflow: hidden;
     flex-shrink: 0;
   }
-  #cropWrap.cropped :is(#video, #mjpeg) {
+  #cropWrap.cropped :is(#video, #mjpeg, #wcCanvas) {
     position: absolute;
     left: var(--crop-left);
     top: var(--crop-top);
@@ -66,212 +105,671 @@
     height: var(--crop-height);
     max-width: none;
     max-height: none;
-    object-fit: fill;
+    object-fit: contain;
   }
 
-  /* 顶部状态条 */
+  /* visionOS 玻璃材质原语 */
+  .vision-glass {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: blur(36px) saturate(180%);
+    -webkit-backdrop-filter: blur(36px) saturate(180%);
+    box-shadow: inset 0 1px 0 var(--glass-highlight), 0 16px 44px rgba(0, 0, 0, 0.42);
+  }
+
+  /* 顶部与底部 Ornament */
   .hud {
     position: fixed; left: 0; right: 0;
-    padding: 14px 16px;
+    padding: 16px 20px;
     pointer-events: none;
-    transition: opacity 0.28s ease, transform 0.28s ease;
+    transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
     z-index: 20;
   }
   .hud-top {
     top: 0;
-    padding-top: max(14px, env(safe-area-inset-top));
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    background: linear-gradient(180deg, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0) 100%);
+    padding-top: max(16px, env(safe-area-inset-top));
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
   }
   .hud-bottom {
     bottom: 0;
-    padding-bottom: max(16px, env(safe-area-inset-bottom));
-    display: flex; justify-content: center;
-    background: linear-gradient(0deg, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0) 100%);
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
   }
-  body.hud-hidden .hud { opacity: 0; pointer-events: none; }
-  body.hud-hidden .hud-top { transform: translateY(-10px); }
-  body.hud-hidden .hud-bottom { transform: translateY(10px); }
+  body.hud-hidden:not(.settings-open) .hud { opacity: 0; pointer-events: none; }
+  body.hud-hidden:not(.settings-open) .hud-top { transform: translateY(-12px); }
+  body.hud-hidden:not(.settings-open) .hud-bottom { transform: translateY(12px); }
+
+  .top-left { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .top-right { display: flex; align-items: center; gap: 8px; }
 
   .pill {
     pointer-events: auto;
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 7px 13px;
-    border-radius: 999px;
-    background: var(--glass);
-    border: 1px solid var(--glass-border);
-    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-    font-size: 13px; line-height: 1;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    display: inline-flex; align-items: center; gap: 9px;
+    height: 38px; padding: 0 15px;
+    border-radius: var(--radius-pill);
+    font-size: 13px; font-weight: 500; line-height: 1;
+    color: var(--text-primary);
+    cursor: default;
+    transition: background 0.16s ease, transform 0.12s ease;
   }
+  .pill.clickable { cursor: pointer; }
+  .pill.clickable:hover { background: rgba(68, 68, 76, 0.66); }
+  .pill.clickable:active { transform: scale(0.97); }
+
   .dot {
     width: 8px; height: 8px; border-radius: 50%;
-    background: var(--muted);
-    flex-shrink: 0;
+    background: var(--text-tertiary); flex-shrink: 0;
   }
-  .dot.live { background: var(--live); box-shadow: 0 0 10px var(--live); animation: pulse 1.8s infinite; }
-  .dot.warn { background: var(--warn); }
+  .dot.live { background: var(--green); box-shadow: 0 0 10px rgba(48, 209, 88, 0.85); animation: pulse 2s infinite; }
+  .dot.warn { background: var(--amber); }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.45} }
 
-  .metrics { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .metrics {
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
-  .controls {
+  .notice-banner {
     pointer-events: auto;
-    display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center;
-    padding: 8px 10px;
-    border-radius: 20px;
-    background: var(--glass);
-    border: 1px solid var(--glass-border);
-    backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+    padding: 9px 15px;
+    border-radius: 16px;
+    background: rgba(255, 179, 64, 0.2);
+    border: 1px solid rgba(255, 179, 64, 0.45);
+    backdrop-filter: blur(28px); -webkit-backdrop-filter: blur(28px);
+    color: #ffe2b3;
+    font-size: 12.5px; line-height: 1.45;
+    max-width: min(90vw, 480px);
+  }
+  .notice-banner[hidden] { display: none; }
+
+  /* 独立悬浮性能 HUD 卡片（visionOS 玻璃样式） */
+  #statsHud {
+    position: fixed;
+    top: max(64px, calc(env(safe-area-inset-top) + 60px));
+    left: 20px;
+    z-index: 22;
+    width: min(320px, calc(100vw - 40px));
+    padding: 14px 16px;
+    border-radius: 22px;
+    pointer-events: auto;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+  }
+  #statsHud[hidden] { display: none; }
+  .stats-title {
+    font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+    color: var(--text-secondary); margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .stats-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    margin-bottom: 10px;
+  }
+  .stat-cell {
+    padding: 8px 10px; border-radius: 14px;
+    background: var(--table-surface);
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+  .stat-label { font-size: 11px; color: var(--text-tertiary); margin-bottom: 3px; }
+  .stat-val { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+  .stat-meta {
+    font-size: 11.5px; line-height: 1.55; color: var(--text-secondary);
+    white-space: pre-line;
+  }
+
+  /* 底部 visionOS Ornament 控制坞 */
+  .dock {
+    pointer-events: auto;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 10px;
+    border-radius: var(--radius-pill);
     max-width: calc(100vw - 24px);
   }
-  .btn {
-    appearance: none; border: 1px solid rgba(255,255,255,0.08);
-    background: rgba(255,255,255,0.08);
-    color: var(--text);
-    height: 36px; padding: 0 12px;
-    border-radius: 12px;
+  .dock-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+    height: 40px; min-width: 40px; padding: 0 13px;
+    border-radius: var(--radius-pill);
     font-size: 13px; font-weight: 500;
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
     white-space: nowrap;
   }
-  .btn:hover { background: rgba(255,255,255,0.16); }
-  .btn:active { transform: scale(0.96); }
-  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .btn.active { background: rgba(56, 189, 248, 0.25); border-color: rgba(56, 189, 248, 0.55); color: #e0f2fe; }
-  .btn svg { width: 16px; height: 16px; fill: currentColor; flex-shrink: 0; }
-  .sep { width: 1px; height: 22px; background: rgba(255,255,255,0.14); margin: 0 2px; }
+  .dock-btn.icon-only { width: 40px; padding: 0; }
+  .dock-btn:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(255,255,255,0.12); }
+  .dock-btn:active { transform: scale(0.94); }
+  .dock-btn.active {
+    background: rgba(255, 255, 255, 0.92);
+    color: #0b0d14;
+    border-color: rgba(255,255,255,0.5);
+  }
+  .dock-btn.accent-active {
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 4px 16px rgba(0, 145, 255, 0.42);
+  }
+  .dock-btn svg { width: 18px; height: 18px; fill: currentColor; flex-shrink: 0; }
+  .dock-sep { width: 1px; height: 22px; background: rgba(255,255,255,0.14); margin: 0 3px; }
 
-  /* 中央提示 / 鉴权弹窗 */
+  .vol-wrap {
+    display: inline-flex; align-items: center; gap: 6px; padding-right: 4px;
+  }
+  .vision-slider {
+    -webkit-appearance: none; appearance: none;
+    width: 82px; height: 6px; border-radius: 999px;
+    background: rgba(255,255,255,0.22);
+    outline: none; cursor: pointer;
+  }
+  .vision-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+  }
+  .vision-slider::-moz-range-thumb {
+    width: 16px; height: 16px; border: none; border-radius: 50%;
+    background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+  }
+
+  /* visionOS 设置毛玻璃抽屉（Inset Grouped Table） */
+  #settingsBackdrop {
+    position: fixed; inset: 0; z-index: 28;
+    background: rgba(0, 0, 0, 0.28);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.24s ease;
+  }
+  body.settings-open #settingsBackdrop { opacity: 1; pointer-events: auto; }
+
+  #settingsSheet {
+    position: fixed;
+    top: max(18px, env(safe-area-inset-top));
+    right: 18px;
+    bottom: max(18px, env(safe-area-inset-bottom));
+    width: min(400px, calc(100vw - 36px));
+    z-index: 30;
+    border-radius: var(--radius-window);
+    background: var(--glass-elevated);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: blur(44px) saturate(190%);
+    -webkit-backdrop-filter: blur(44px) saturate(190%);
+    box-shadow: inset 0 1px 0 var(--glass-highlight), 0 24px 64px rgba(0, 0, 0, 0.56);
+    display: flex; flex-direction: column;
+    transform: translateX(calc(100% + 28px));
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+  }
+  body.settings-open #settingsSheet {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .sheet-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 20px 22px 14px;
+    border-bottom: 1px solid var(--divider);
+    flex-shrink: 0;
+  }
+  .sheet-title-wrap {
+    display: inline-flex; align-items: center; gap: 9px; min-width: 0;
+  }
+  .sheet-header h2 {
+    margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  .pending-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 9px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 179, 64, 0.2);
+    border: 1px solid rgba(255, 179, 64, 0.48);
+    color: #ffdca8;
+    font-size: 11.5px; font-weight: 600;
+    white-space: nowrap;
+  }
+  .pending-badge[hidden] { display: none; }
+  .pending-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 8px rgba(255, 179, 64, 0.85);
+    flex-shrink: 0;
+  }
+  .pending-dot[hidden] { display: none; }
+  .close-circle {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.1);
+    color: var(--text-primary);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background 0.15s ease;
+  }
+  .close-circle:hover { background: rgba(255,255,255,0.2); }
+  .close-circle svg { width: 16px; height: 16px; fill: currentColor; }
+
+  .sheet-body {
+    flex: 1; overflow-y: auto; padding: 14px 18px 24px;
+    scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.22) transparent;
+  }
+  .group-title {
+    font-size: 13px; font-weight: 600; color: var(--text-secondary);
+    padding: 12px 10px 8px;
+  }
+  .group-card {
+    border-radius: var(--radius-group);
+    background: var(--table-surface);
+    border: 1px solid rgba(255,255,255,0.07);
+    overflow: hidden;
+  }
+  .v-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px;
+    min-height: 50px;
+  }
+  .v-row + .v-row { border-top: 1px solid var(--divider); }
+  .v-row.col { flex-direction: column; align-items: stretch; gap: 9px; }
+  .v-row-text { min-width: 0; }
+  .v-row-title { font-size: 14px; font-weight: 500; color: var(--text-primary); }
+  .v-row-sub { font-size: 12px; color: var(--text-tertiary); margin-top: 2px; line-height: 1.35; }
+
+  /* visionOS 分段控件 */
+  .seg {
+    display: flex; gap: 4px; padding: 3px;
+    border-radius: 13px;
+    background: rgba(255,255,255,0.08);
+  }
+  .seg button {
+    flex: 1; min-width: 0;
+    height: 30px; padding: 0 8px;
+    border: none; border-radius: 10px;
+    background: transparent; color: var(--text-secondary);
+    font-size: 12.5px; font-weight: 500;
+    cursor: pointer; transition: background 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+  }
+  .seg button:hover { color: var(--text-primary); }
+  .seg button.active {
+    background: rgba(255,255,255,0.22);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+  }
+
+  /* visionOS Toggle */
+  .v-toggle {
+    position: relative; width: 46px; height: 28px; flex-shrink: 0;
+    border-radius: 999px; border: none; padding: 0;
+    background: rgba(255,255,255,0.2);
+    cursor: pointer; transition: background 0.18s ease;
+  }
+  .v-toggle::after {
+    content: ''; position: absolute; top: 3px; left: 3px;
+    width: 22px; height: 22px; border-radius: 50%;
+    background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .v-toggle[aria-checked="true"] { background: var(--green); }
+  .v-toggle[aria-checked="true"]::after { transform: translateX(18px); }
+
+  .v-select {
+    appearance: none;
+    background: rgba(255,255,255,0.1);
+    color: var(--text-primary);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 11px;
+    height: 32px; padding: 0 28px 0 11px;
+    font-size: 13px; font-weight: 500;
+    outline: none; cursor: pointer;
+    background-image: linear-gradient(45deg, transparent 50%, rgba(255,255,255,0.7) 50%), linear-gradient(135deg, rgba(255,255,255,0.7) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 13px, calc(100% - 9px) 13px;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  .v-menu {
+    position: fixed; z-index: 42; width: min(248px, calc(100vw - 32px));
+    box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain;
+    border-radius: 26px; padding: 10px;
+    background: linear-gradient(rgba(255,255,255,0.07), rgba(0,0,0,0.15)), rgba(40,42,51,0.72);
+    backdrop-filter: blur(56px);
+    -webkit-backdrop-filter: blur(56px);
+    box-shadow: 0 14px 34px rgba(0,0,0,0.34), 0 3px 10px rgba(0,0,0,0.24);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.5) transparent;
+    animation: v-menu-open 420ms both;
+  }
+  .v-menu button {
+    display: flex; align-items: center; gap: 6px;
+    width: 100%; min-height: 44px; padding: 8px 12px 8px 10px;
+    border: 0; border-radius: 22px; background: transparent;
+    text-align: start; font-size: 15px; color: rgba(255,255,255,0.96); cursor: pointer;
+  }
+  .v-menu button + button { margin-top: 2px; }
+  .v-menu button:hover, .v-menu button:focus-visible { background: rgba(255,255,255,0.11); outline: none; }
+  .v-menu button:active { background: rgba(255,255,255,0.19); }
+  .v-menu-check { width: 18px; flex: 0 0 18px; text-align: center; }
+  @keyframes v-menu-open {
+    0% { opacity: 0; transform: translateY(var(--menu-slide, -12px)) scale(0.76); animation-timing-function: cubic-bezier(0.2,0.7,0.3,1); }
+    46% { opacity: 1; transform: translateY(0) scale(1.035); animation-timing-function: ease-in-out; }
+    76% { opacity: 1; transform: scale(0.99); animation-timing-function: ease-out; }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .v-menu { animation: none; }
+  }
+
+  .v-action-row { display: flex; gap: 8px; }
+  .v-action-btn {
+    flex: 1; height: 36px; border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.1);
+    color: var(--text-primary);
+    font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: background 0.15s ease;
+  }
+  .v-action-btn:hover { background: rgba(255,255,255,0.18); }
+
+  /* 中央连接/鉴权玻璃卡片：
+     - 默认（等待投屏 / 重连中 / 等待首帧）：非阻塞浮层（z-index: 15 < .hud 20 < #settingsSheet 30），不拦截任何点击；
+     - .modal-blocking（401 密码鉴权 / 403 移出会话）：全屏阻塞遮罩（z-index: 45），拦截背景交互。 */
   #overlay {
-    position: fixed; inset: 0; z-index: 30;
+    position: fixed; inset: 0; z-index: 15;
     display: flex; align-items: center; justify-content: center;
     padding: 20px;
-    background: rgba(7, 9, 15, 0.78);
-    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    transition: opacity 0.25s ease;
+    background: rgba(6, 8, 14, 0.24);
+    pointer-events: none;
+    transition: opacity 0.25s ease, background 0.25s ease;
+  }
+  #overlay.modal-blocking {
+    z-index: 45;
+    pointer-events: auto;
+    background: rgba(6, 8, 14, 0.62);
+    backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px);
   }
   #overlay.hidden { opacity: 0; pointer-events: none; }
   .card {
     width: 100%; max-width: 360px;
-    padding: 24px;
-    border-radius: 24px;
-    background: rgba(22, 27, 40, 0.88);
-    border: 1px solid var(--glass-border);
-    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    padding: 26px 24px;
+    border-radius: var(--radius-window);
     text-align: center;
   }
+  #overlay.modal-blocking .card { pointer-events: auto; }
   .card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
-  .card p { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .card p { margin: 0 0 18px; font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
   .code-input {
-    width: 100%; height: 46px;
-    border-radius: 14px;
+    width: 100%; height: 48px;
+    border-radius: 16px;
     border: 1px solid var(--glass-border);
-    background: rgba(255,255,255,0.06);
-    color: var(--text);
-    font-size: 20px; letter-spacing: 8px; text-align: center;
+    background: rgba(0,0,0,0.28);
+    color: var(--text-primary);
+    font-size: 22px; letter-spacing: 8px; text-align: center;
     outline: none; margin-bottom: 14px;
   }
   .code-input:focus { border-color: var(--accent); }
   .primary-btn {
-    width: 100%; height: 42px;
-    border: none; border-radius: 14px;
-    background: linear-gradient(135deg, #38bdf8, #2563eb);
-    color: #fff; font-size: 14px; font-weight: 600;
+    width: 100%; height: 44px;
+    border: none; border-radius: var(--radius-pill);
+    background: var(--accent);
+    color: #fff; font-size: 14.5px; font-weight: 600;
     cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0, 145, 255, 0.35);
   }
   .spinner {
     width: 34px; height: 34px; margin: 0 auto 14px;
     border-radius: 50%;
-    border: 3px solid rgba(255,255,255,0.14);
+    border: 3px solid rgba(255,255,255,0.16);
     border-top-color: var(--accent);
     animation: spin 0.85s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
   #toast {
-    position: fixed; left: 50%; top: 68px; transform: translateX(-50%);
-    padding: 8px 14px; border-radius: 12px;
-    background: rgba(15, 23, 42, 0.88);
-    border: 1px solid var(--glass-border);
-    font-size: 13px; color: var(--text);
-    opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
-    z-index: 40; white-space: nowrap;
+    position: fixed; left: 50%; top: 70px; transform: translateX(-50%) translateY(-6px);
+    padding: 9px 16px; border-radius: var(--radius-pill);
+    font-size: 13px; color: var(--text-primary);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    z-index: 50; white-space: nowrap;
   }
-  #toast.show { opacity: 1; }
-  @media (max-width: 560px) {
-    .hud-top .metrics { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #modePill { display: none; }
-    .toolbar { flex-wrap: wrap; justify-content: center; }
-    .btn span { display: none; }
-    .btn.keep-label span { display: inline; }
-    .btn { padding: 0 10px; }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 640px) {
+    #modePill, .vol-wrap { display: none; }
+    .dock-btn span { display: none; }
+    .dock-btn { padding: 0 11px; }
+    #settingsSheet { left: 12px; right: 12px; width: auto; top: auto; max-height: 78vh; transform: translateY(calc(100% + 24px)); }
+    body.settings-open #settingsSheet { transform: translateY(0); }
   }
 </style>
 </head>
-<body>
+<body class="bg-frosted">
+<div id="bgLayer">
+  <canvas id="ambientCanvas" width="16" height="9"></canvas>
+  <div id="bgScrim"></div>
+</div>
+
 <div id="stage">
   <div id="viewport">
     <div id="cropWrap">
       <video id="video" autoplay muted playsinline webkit-playsinline></video>
+      <canvas id="wcCanvas"></canvas>
       <img id="mjpeg" alt="Quest Live">
     </div>
   </div>
 </div>
 
 <div class="hud hud-top">
-  <div class="pill">
-    <span id="dot" class="dot"></span>
-    <strong id="statusText">连接中…</strong>
-    <span id="metrics" class="metrics"></span>
+  <div class="top-left">
+    <div class="pill vision-glass clickable" id="btnToggleStats" title="点击展开或收起实时性能面板">
+      <span id="dot" class="dot"></span>
+      <strong id="statusText">连接中…</strong>
+      <span id="metrics" class="metrics"></span>
+    </div>
+    <div class="notice-banner" id="noticeBanner" hidden></div>
   </div>
-  <div class="pill" id="modePill">
-    <span id="modeLabel">fMP4</span>
+  <div class="top-right">
+    <div class="pill vision-glass" id="modePill">
+      <span id="modeLabel">WebCodecs</span>
+    </div>
   </div>
+</div>
+
+<div id="statsHud" class="vision-glass" hidden>
+  <div class="stats-title">
+    <span>实时性能遥测</span>
+    <span id="statsModeBadge" style="color:var(--accent)">—</span>
+  </div>
+  <div class="stats-grid">
+    <div class="stat-cell">
+      <div class="stat-label">头显采集 / 输出</div>
+      <div class="stat-val" id="statQuestFps">—</div>
+    </div>
+    <div class="stat-cell">
+      <div class="stat-label">浏览器解码 / 渲染</div>
+      <div class="stat-val" id="statBrowserFps">—</div>
+    </div>
+    <div class="stat-cell">
+      <div class="stat-label">估算延迟 / 缓冲</div>
+      <div class="stat-val" id="statLatency">—</div>
+    </div>
+    <div class="stat-cell">
+      <div class="stat-label">头显刷新率</div>
+      <div class="stat-val" id="statRefreshHz">—</div>
+    </div>
+  </div>
+  <div class="stat-meta" id="streamStats">等待采集数据…</div>
 </div>
 
 <div class="hud hud-bottom">
-  <div class="controls" id="controls">
-    <button class="btn keep-label" id="btnSound" title="切换声音">
+  <div class="dock vision-glass" id="controls">
+    <button class="dock-btn" id="btnSound" title="切换声音">
       <svg id="iconSound" viewBox="0 0 24 24"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
       <span id="labelSound">已静音</span>
     </button>
-    <div class="sep"></div>
-    <button class="btn keep-label" id="btnCrop" title="切换单眼裁切">
+    <div class="vol-wrap">
+      <input id="dockVolume" class="vision-slider" type="range" min="0" max="100" value="100" title="音量">
+    </div>
+    <div class="dock-sep"></div>
+    <button class="dock-btn" id="btnCrop" title="切换画幅">
       <svg viewBox="0 0 24 24"><path d="M17 15h2V7c0-1.1-.9-2-2-2H9v2h8v8zM7 17V1H5v4H1v2h4v10c0 1.1.9 2 2 2h10v4h2v-4h4v-2H7z"/></svg>
-      <span id="labelCrop">全画面</span>
+      <span id="labelCrop">原始画面</span>
     </button>
-    <button class="btn" id="btnFit" title="切换缩放填充">
+    <button class="dock-btn" id="btnFit" title="切换缩放填充">
       <svg viewBox="0 0 24 24"><path d="M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z"/></svg>
       <span id="labelFit">适应</span>
     </button>
-    <button class="btn" id="btnRotate" title="旋转画面">
-      <svg viewBox="0 0 24 24"><path d="M7.11 8.53L5.7 7.11C4.8 8.27 4.24 9.61 4.07 11h2.02c.14-.87.49-1.72 1.02-2.47zM6.09 13H4.07c.17 1.39.72 2.73 1.62 3.89l1.41-1.42c-.52-.75-.87-1.59-1.01-2.47zm1.01 5.32c1.16.9 2.51 1.44 3.9 1.61V17.9c-.87-.15-1.71-.49-2.46-1.03L7.1 18.32zM13 4.07V1L8.45 5.55 13 10V6.09c2.84.48 5 2.94 5 5.91s-2.16 5.43-5 5.91v2.02c3.95-.49 7-3.85 7-7.93s-3.05-7.44-7-7.93z"/></svg>
-      <span>旋转</span>
-    </button>
-    <div class="sep"></div>
-    <button class="btn" id="btnShot" title="本地截图">
+    <button class="dock-btn icon-only" id="btnShot" title="保存当前截图">
       <svg viewBox="0 0 24 24"><path d="M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"/></svg>
-      <span>截图</span>
     </button>
-    <button class="btn keep-label" id="btnFrame" title="保存完整解码帧"><span>完整帧</span></button>
-    <button class="btn" id="btnFull" title="全屏">
+    <button class="dock-btn icon-only" id="btnFull" title="全屏">
       <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
-      <span>全屏</span>
+    </button>
+    <div class="dock-sep"></div>
+    <button class="dock-btn" id="btnSettings" title="投屏设置">
+      <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.02 7.02 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+      <span>设置</span>
+      <i id="btnSettingsDot" class="pending-dot" hidden title="有待同步的离线修改"></i>
     </button>
   </div>
 </div>
 
+<div id="settingsBackdrop"></div>
+<aside id="settingsSheet" aria-label="投屏设置">
+  <div class="sheet-header">
+    <div class="sheet-title-wrap">
+      <h2>投屏设置</h2>
+      <span id="pendingSyncBadge" class="pending-badge" hidden>待同步</span>
+    </div>
+    <button class="close-circle" id="btnCloseSettings" title="关闭设置">
+      <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="group-title">头显流与画质（与 OmniLink 双向同步）</div>
+    <div class="group-card">
+      <div class="v-row col">
+        <div class="v-row-title">分辨率</div>
+        <div class="seg" id="segRes">
+          <button data-val="720p">720p</button>
+          <button data-val="1080p">1080p</button>
+          <button data-val="1440p">1440p</button>
+          <button data-val="2160p">4K</button>
+        </div>
+      </div>
+      <div class="v-row col">
+        <div class="v-row-title">目标帧率（90/120 自动联动高刷）</div>
+        <div class="seg" id="segFps">
+          <button data-val="30">30</button>
+          <button data-val="60">60</button>
+          <button data-val="72">72</button>
+          <button data-val="90">90</button>
+          <button data-val="120">120</button>
+        </div>
+      </div>
+      <div class="v-row">
+        <div class="v-row-text">
+          <div class="v-row-title">视频码率</div>
+          <div class="v-row-sub">实时下发并同步 OmniLink</div>
+        </div>
+        <select id="selBitrate" class="v-select">
+          <option value="2">2 Mbps</option>
+          <option value="4">4 Mbps</option>
+          <option value="6">6 Mbps</option>
+          <option value="8">8 Mbps</option>
+          <option value="12">12 Mbps</option>
+          <option value="16">16 Mbps</option>
+          <option value="24">24 Mbps</option>
+          <option value="32">32 Mbps</option>
+          <option value="40">40 Mbps</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="group-title">画面与空间视觉（与 OmniLink 双向同步）</div>
+    <div class="group-card">
+      <div class="v-row col">
+        <div class="v-row-title">背景风格</div>
+        <div class="seg" id="segBg">
+          <button data-val="ambient">动态模糊</button>
+          <button data-val="frosted">毛玻璃</button>
+          <button data-val="cinema">纯黑影院</button>
+        </div>
+      </div>
+      <div class="v-row">
+        <div class="v-row-text"><div class="v-row-title">画幅裁切</div></div>
+        <select id="selCrop" class="v-select"></select>
+      </div>
+      <div class="v-row col">
+        <div class="v-row-title">缩放填充</div>
+        <div class="seg" id="segFit">
+          <button data-val="contain">适应留边</button>
+          <button data-val="cover">填充铺满</button>
+        </div>
+      </div>
+      <div class="v-row col">
+        <div class="v-row-title">画面旋转</div>
+        <div class="seg" id="segRotate">
+          <button data-val="0">0°</button>
+          <button data-val="90">90°</button>
+          <button data-val="180">180°</button>
+          <button data-val="270">270°</button>
+        </div>
+      </div>
+      <div class="v-row">
+        <div class="v-row-text"><div class="v-row-title">水平镜像</div></div>
+        <button class="v-toggle" id="togMirror" role="switch" aria-checked="false"></button>
+      </div>
+    </div>
+
+    <div class="group-title">解码与低延迟</div>
+    <div class="group-card">
+      <div class="v-row col">
+        <div class="v-row-title">解码模式</div>
+        <div class="seg" id="segDecode">
+          <button data-val="auto">WebCodecs</button>
+          <button data-val="mse">低延迟 MSE</button>
+          <button data-val="mjpeg">MJPEG</button>
+        </div>
+      </div>
+      <div class="v-row">
+        <div class="v-row-text">
+          <div class="v-row-title">悬浮性能遥测卡片</div>
+          <div class="v-row-sub">分别显示采集、解码与渲染 FPS</div>
+        </div>
+        <button class="v-toggle" id="togStatsHud" role="switch" aria-checked="false"></button>
+      </div>
+      <div class="v-row col">
+        <div class="v-row-title">控制栏自动隐藏</div>
+        <div class="seg" id="segHudHide">
+          <button data-val="3500">3.5 秒</button>
+          <button data-val="7000">7 秒</button>
+          <button data-val="0">常驻</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="group-title">声音与截图</div>
+    <div class="group-card">
+      <div class="v-row">
+        <div class="v-row-text"><div class="v-row-title">播放音量</div></div>
+        <input id="sheetVolume" class="vision-slider" style="width:130px" type="range" min="0" max="100" value="100">
+      </div>
+      <div class="v-row">
+        <div class="v-action-row" style="width:100%">
+          <button class="v-action-btn" id="btnSheetShot">保存裁切截图</button>
+          <button class="v-action-btn" id="btnSheetFrame">保存完整帧</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</aside>
+
 <div id="overlay">
-  <div class="card" id="loadingCard">
+  <div class="card vision-glass" id="loadingCard">
     <div class="spinner"></div>
     <h2 id="ovTitle">正在连接 Quest 投屏</h2>
     <p id="ovSub">正在建立低延迟局域网视频流…</p>
   </div>
-  <div class="card" id="authCard" style="display:none">
+  <div class="card vision-glass" id="authCard" style="display:none">
     <h2>需要访问密码</h2>
     <p>请输入头显端显示的 4 位访问密码，或直接扫描头显二维码免密连接。</p>
     <input id="codeInput" class="code-input" type="tel" maxlength="4" inputmode="numeric" placeholder="••••">
@@ -279,11 +777,15 @@
   </div>
 </div>
 
-<div id="toast"></div>
+<div id="toast" class="vision-glass"></div>
 
 <script>
 (() => {
   const video = document.getElementById('video');
+  const wcCanvas = document.getElementById('wcCanvas');
+  const wcCtx = wcCanvas.getContext('2d', { alpha: false, desynchronized: true });
+  const ambientCanvas = document.getElementById('ambientCanvas');
+  const ambientCtx = ambientCanvas.getContext('2d', { alpha: false });
   const mjpeg = document.getElementById('mjpeg');
   const viewport = document.getElementById('viewport');
   const cropWrap = document.getElementById('cropWrap');
@@ -291,6 +793,7 @@
   const statusText = document.getElementById('statusText');
   const metrics = document.getElementById('metrics');
   const modeLabel = document.getElementById('modeLabel');
+  const statsHud = document.getElementById('statsHud');
   const overlay = document.getElementById('overlay');
   const loadingCard = document.getElementById('loadingCard');
   const authCard = document.getElementById('authCard');
@@ -307,214 +810,465 @@
   let sb = null;
   let queue = [];
   let queueBytes = 0;
+  let lastProgressAt = 0;
+  let lastPlaybackTime = 0;
+  let reconnectAttempts = 0;
+  let lastHudUpdate = -Infinity;
+  let lastTrimCheck = -Infinity;
+  let compositorFrames = null;
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    const trackPresentation = (_, metadata) => {
+      compositorFrames = metadata.presentedFrames;
+      video.requestVideoFrameCallback(trackPresentation);
+    };
+    video.requestVideoFrameCallback(trackPresentation);
+  }
+  let lastPresentedFrames = null;
+  let lastPresentedAt = 0;
+  let presentedFps = 0;
+  let mseDecodedFps = 0;
+  let lastMseTotalFrames = null;
+  let statusPending = false;
   let keyframes = [];
   let lastJump = -Infinity;
+
   let usingMjpeg = false;
+  let usingWebCodecs = false;
+  let decodePref = params.get('mode') === 'mse' ? 'mse' : (params.get('mode') === 'mjpeg' ? 'mjpeg' : (localStorage.getItem('qwc_decode') || 'auto'));
+  let bgMode = localStorage.getItem('qwc_bg') || 'frosted';
+  let hudHideMs = Number(localStorage.getItem('qwc_hud_hide') ?? '3500');
+  let volumeLevel = Number(localStorage.getItem('qwc_vol') ?? '100') / 100;
+  let mirrored = false;
+  let webCodecsFailures = 0;
+
+  let wcDecoder = null;
+  let wcAudioDecoder = null;
+  let wcAudioCtx = null;
+  let wcGainNode = null;
+  let wcAudioNextTime = 0;
+  let wcMuted = true;
+  let wcWaitingKey = true;
+  let wcPendingFrame = null;
+  let wcRafId = null;
+  let wcDecodedFrames = 0;
+  let wcRenderedFrames = 0;
+  let wcLastFrameAt = 0;
+  let wcDecodedFps = 0;
+  let wcRenderedFps = 0;
+  let wcLastDecodedCount = 0;
+  let wcLastRenderedCount = 0;
+  let wcLastSampleAt = 0;
+  let wcLastLagMs = 0;
+  let wcServerClockOffsetUs = null;
+
+  const PENDING_STORAGE_KEY = 'qwc_pending_cfg';
   let reconnectTimer = null;
   let hudTimer = null;
   let streamHasAudio = false;
   let cropMode = 'full';
   let fitCover = false;
   let rotation = 0;
-  let frameCount = 0;
-  let lastFpsAt = performance.now();
-  let measuredFps = 0;
   let currentMeta = null;
-  let preferredCrop = params.get('crop');
+  let urlOverrideCrop = params.get('crop');
+  let appliedConfigVersion = 0;
+  let applyingRemoteSync = false;
+  let pendingConfigPatch = (() => {
+    try {
+      const raw = sessionStorage.getItem(PENDING_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  })();
+  let flushingConfig = false;
+  let serverReachable = false;
+  let authRequired = false;
+  let hadOfflineStagedChanges = Object.keys(pendingConfigPatch).length > 0;
+  let lastStagedToastAt = 0;
+  let configDebounceTimer = null;
+  let hasEverRenderedFrame = false;
+  let lastSoftRecoveryAt = 0;
+  let lastWsActivityAt = 0;
   let mseFailures = 0;
   let connectStarted = performance.now();
   let firstFrameMs = null;
   let liveStats = null;
+  let darkSamples = 0;
+  let blackNoticeShown = false;
+  let blackProbeDone = false;
+  let frameProbe = null;
+  let lastMseLagMs = 0;
+  let awaitingMseInit = false;
+  let mseAppendTimer = null;
 
   const CROPS = [
-    { id: 'full', label: '原始比例' },
-    { id: 'wide', label: '中央 16:9' },
-    { id: 'adb_eye_wide', label: '单眼宽屏' },
-    { id: 'left', label: '仅左眼' },
-    { id: 'right', label: '仅右眼' }
+    { id: 'full', label: '原始画面' },
+    { id: 'wide', label: '16:9 裁切' },
+    { id: 'square', label: '中央 1:1' },
+    { id: 'eye_square', label: '单眼 1:1', adbOnly: true },
+    { id: 'eye_wide', label: '单眼 16:9', adbOnly: true },
+    { id: 'left', label: '左眼 1:1', adbOnly: true },
+    { id: 'right', label: '右眼 1:1', adbOnly: true },
+    { id: 'left_wide', label: '左眼 16:9', adbOnly: true },
+    { id: 'right_wide', label: '右眼 16:9', adbOnly: true }
   ];
 
   function toast(msg) {
     toastEl.textContent = msg;
     toastEl.classList.add('show');
     clearTimeout(toastEl._t);
-    toastEl._t = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    toastEl._t = setTimeout(() => toastEl.classList.remove('show'), 2400);
+  }
+
+  function setActiveSeg(id, val) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.val === String(val)));
+  }
+
+  function applyBgMode(mode) {
+    bgMode = mode;
+    localStorage.setItem('qwc_bg', mode);
+    document.body.classList.remove('bg-ambient', 'bg-frosted', 'bg-cinema');
+    document.body.classList.add(`bg-${mode}`);
+    setActiveSeg('segBg', mode);
+  }
+
+  function applyVolume(pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    volumeLevel = clamped / 100;
+    localStorage.setItem('qwc_vol', String(clamped));
+    video.volume = volumeLevel;
+    if (wcGainNode && wcAudioCtx) {
+      wcGainNode.gain.setTargetAtTime(wcMuted ? 0 : volumeLevel, wcAudioCtx.currentTime, 0.015);
+    }
+    document.getElementById('dockVolume').value = String(clamped);
+    document.getElementById('sheetVolume').value = String(clamped);
+  }
+
+  function isConnectedLive() {
+    return hasEverRenderedFrame && (usingMjpeg || ws?.readyState === WebSocket.OPEN);
   }
 
   function showHud() {
     document.body.classList.remove('hud-hidden');
     clearTimeout(hudTimer);
-    hudTimer = setTimeout(() => document.body.classList.add('hud-hidden'), 3500);
+    // 未连接、等待首帧或设置抽屉展开时不自动隐藏控制栏，保证用户随时可点开设置
+    if (hudHideMs > 0 && isConnectedLive() && !document.body.classList.contains('settings-open')) {
+      hudTimer = setTimeout(() => {
+        if (isConnectedLive() && !document.body.classList.contains('settings-open')) {
+          document.body.classList.add('hud-hidden');
+        }
+      }, hudHideMs);
+    }
   }
   ['mousemove', 'touchstart', 'click', 'keydown'].forEach(ev =>
     document.addEventListener(ev, showHud, { passive: true })
   );
-  showHud();
+
+  function toggleSettings(open) {
+    const next = open ?? !document.body.classList.contains('settings-open');
+    document.body.classList.toggle('settings-open', next);
+    if (!next) closeActiveSelect?.();
+    document.getElementById('btnSettings').classList.toggle('accent-active', next);
+    showHud();
+  }
+
+  function setStatsHudVisible(visible) {
+    statsHud.hidden = !visible;
+    document.getElementById('togStatsHud').setAttribute('aria-checked', String(visible));
+  }
 
   function setStatus(state, text) {
     dot.className = 'dot' + (state === 'live' ? ' live' : state === 'warn' ? ' warn' : '');
     statusText.textContent = text;
   }
 
-  function showLoading(title, sub) {
+  function showLoading(title, sub, blocking = false) {
     loadingCard.style.display = '';
     authCard.style.display = 'none';
     ovTitle.textContent = title;
     ovSub.textContent = sub;
+    overlay.classList.toggle('modal-blocking', !!blocking);
     overlay.classList.remove('hidden');
+    if (blocking) toggleSettings(false);
+    else showHud();
   }
 
   function showAuth() {
     loadingCard.style.display = 'none';
     authCard.style.display = '';
+    overlay.classList.add('modal-blocking');
     overlay.classList.remove('hidden');
+    toggleSettings(false);
     setTimeout(() => codeInput.focus(), 80);
   }
 
   function hideOverlay() {
     overlay.classList.add('hidden');
+    overlay.classList.remove('modal-blocking');
+    showHud();
   }
-
-  function querySuffix() {
-    return accessKey ? ('?k=' + encodeURIComponent(accessKey)) : '';
-  }
+  function querySuffix() { return accessKey ? ('?k=' + encodeURIComponent(accessKey)) : ''; }
 
   function cropOptions() {
-    return CROPS.filter(({id}) => currentMeta?.source === 'ADB' ||
-      (id !== 'left' && id !== 'right' && id !== 'adb_eye_wide'));
+    const adb = currentMeta?.source === 'ADB' && currentMeta?.capturesCompositor !== true;
+    return CROPS.filter(option => !option.adbOnly || adb);
+  }
+
+  let closeActiveSelect;
+
+  function enhanceSelect(id, accessibleName) {
+    const select = document.getElementById(id);
+    const trigger = document.createElement('button');
+    const menu = document.createElement('div');
+    trigger.type = 'button';
+    trigger.className = 'v-select';
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-controls', id + 'Menu');
+    trigger.setAttribute('aria-expanded', 'false');
+    menu.id = id + 'Menu';
+    menu.className = 'v-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', accessibleName);
+    menu.hidden = true;
+    select.hidden = true;
+    select.after(trigger);
+    document.body.appendChild(menu);
+
+    function sync(optionsChanged = false) {
+      if (optionsChanged && !menu.hidden) close(true);
+      const text = select.selectedOptions[0]?.textContent || '';
+      trigger.textContent = text;
+      trigger.setAttribute('aria-label', accessibleName + '：' + text);
+      trigger.disabled = select.disabled || select.options.length === 0;
+      for (const row of menu.children) {
+        const checked = row.dataset.value === select.value;
+        row.setAttribute('aria-checked', String(checked));
+        row.firstChild.textContent = checked ? '✓' : '';
+      }
+    }
+
+    function close(restoreFocus = false) {
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (closeActiveSelect === close) closeActiveSelect = undefined;
+      if (restoreFocus) trigger.focus();
+    }
+
+    function open() {
+      closeActiveSelect?.();
+      closeActiveSelect = close;
+      menu.replaceChildren(...Array.from(select.options, option => {
+        const row = document.createElement('button');
+        const check = document.createElement('span');
+        row.type = 'button';
+        row.dataset.value = option.value;
+        row.setAttribute('role', 'menuitemradio');
+        row.disabled = option.disabled;
+        check.className = 'v-menu-check';
+        check.setAttribute('aria-hidden', 'true');
+        row.append(check, option.textContent);
+        row.onclick = () => {
+          select.value = row.dataset.value;
+          close(true);
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          sync();
+        };
+        return row;
+      }));
+      sync();
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      const rect = trigger.getBoundingClientRect();
+      const below = Math.max(0, window.innerHeight - rect.bottom - 24);
+      const above = Math.max(0, rect.top - 24);
+      const opensAbove = below < 180 && above > below;
+      menu.style.maxHeight = (opensAbove ? above : below) + 'px';
+      const center = rect.left + rect.width / 2;
+      const fraction = center > window.innerWidth * 2 / 3 ? 1 : center < window.innerWidth / 3 ? 0 : 0.5;
+      const anchorX = rect.left + rect.width * fraction;
+      const left = Math.max(16, Math.min(anchorX - menu.offsetWidth * fraction,
+        window.innerWidth - menu.offsetWidth - 16));
+      const pivot = Math.max(0, Math.min(100, 100 * (anchorX - left) / menu.offsetWidth));
+      menu.style.left = left + 'px';
+      menu.style.top = (opensAbove ? rect.top - menu.offsetHeight - 8 : rect.bottom + 8) + 'px';
+      menu.style.transformOrigin = pivot + '% ' + (opensAbove ? 'bottom' : 'top');
+      menu.style.setProperty('--menu-slide', opensAbove ? '12px' : '-12px');
+      (menu.querySelector('[aria-checked="true"]:enabled') || menu.querySelector('button:enabled'))?.focus();
+    }
+
+    trigger.onclick = () => menu.hidden ? open() : close();
+    trigger.onkeydown = event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        open();
+      }
+    };
+    menu.onkeydown = event => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        close(true);
+        return;
+      }
+      const rows = Array.from(menu.querySelectorAll('button:enabled'));
+      const index = rows.indexOf(document.activeElement);
+      const next = {
+        ArrowDown: (index + 1) % rows.length,
+        ArrowUp: (index + rows.length - 1) % rows.length,
+        Home: 0,
+        End: rows.length - 1
+      }[event.key];
+      if (next !== undefined) {
+        event.preventDefault();
+        rows[next]?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', event => {
+      if (!menu.hidden && !menu.contains(event.target) && event.target !== trigger) close();
+    });
+    window.addEventListener('resize', () => close());
+    document.addEventListener('scroll', event => {
+      if (event.target !== menu) close();
+    }, true);
+    sync();
+    return sync;
+  }
+
+  const syncBitrateMenu = enhanceSelect('selBitrate', '视频码率');
+  const syncCropMenu = enhanceSelect('selCrop', '画幅裁切');
+
+  function syncCropSelect() {
+    const sel = document.getElementById('selCrop');
+    const opts = cropOptions();
+    sel.innerHTML = '';
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.id; opt.textContent = o.label;
+      if (o.id === cropMode) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    syncCropMenu(true);
   }
 
   function applyCrop(mode) {
-    const info = cropOptions().find(c => c.id === mode) || CROPS[0];
+    const adb = currentMeta?.source === 'ADB' && currentMeta?.capturesCompositor !== true;
+    const options = cropOptions();
+    const defaultMode = adb ? 'eye_wide' : 'full';
+    const info = options.find(c => c.id === mode) || options.find(c => c.id === defaultMode);
     cropMode = info.id;
     cropWrap.classList.toggle('cropped', cropMode !== 'full');
     sizeCrop();
     document.getElementById('labelCrop').textContent = info.label;
     document.getElementById('btnCrop').classList.toggle('active', cropMode !== 'full');
+    syncCropSelect();
   }
 
   function cropRect(width, height) {
-    if (cropMode === 'left' || cropMode === 'right') {
-      const half = Math.floor(width / 2);
-      return {x: cropMode === 'right' ? width - half : 0, y: 0, width: half, height};
-    }
-    if (cropMode === 'wide' || cropMode === 'adb_eye_wide') {
-      const singleEye = cropMode === 'adb_eye_wide';
-      const availableWidth = singleEye ? width * 0.5 : width;
-      const outputWidth = Math.floor(Math.min(availableWidth, height * 16 / 9) * (singleEye ? 0.76 : 1));
-      const outputHeight = Math.round(outputWidth * 9 / 16);
-      return {
-        x: Math.floor((singleEye ? width * 0.25 : width * 0.5) - outputWidth / 2),
-        y: Math.floor((height - outputHeight) / 2),
-        width: outputWidth, height: outputHeight
-      };
-    }
-    return {x: 0, y: 0, width, height};
+    if (cropMode === 'full') return { x: 0, y: 0, width, height };
+    const wholeFrame = cropMode === 'wide' || cropMode === 'square';
+    const rightEye = cropMode === 'right' || cropMode === 'right_wide';
+    const paneWidth = wholeFrame ? width : Math.floor(width / 2);
+    const paneX = rightEye ? width - paneWidth : 0;
+    const side = Math.floor(Math.min(paneWidth, height) * (wholeFrame ? 1 : 0.76));
+    const square = cropMode === 'square' || cropMode === 'eye_square' || cropMode === 'left' || cropMode === 'right';
+    const units = Math.max(1, Math.floor(wholeFrame ? Math.min(paneWidth / 16, height / 9) : side / 16));
+    const cropWidth = square ? side : units * 16;
+    const cropHeight = square ? side : units * 9;
+    return {
+      x: paneX + Math.floor((paneWidth - cropWidth) / 2),
+      y: Math.floor((height - cropHeight) / 2),
+      width: cropWidth,
+      height: cropHeight
+    };
+  }
+
+  function activeMedia() { return usingMjpeg ? mjpeg : (usingWebCodecs ? wcCanvas : video); }
+  function mediaDimensions() {
+    if (usingMjpeg) return { width: mjpeg.naturalWidth || currentMeta?.width, height: mjpeg.naturalHeight || currentMeta?.height };
+    if (usingWebCodecs) return { width: wcCanvas.width || currentMeta?.width, height: wcCanvas.height || currentMeta?.height };
+    return { width: video.videoWidth || currentMeta?.width, height: video.videoHeight || currentMeta?.height };
   }
 
   function sizeCrop() {
     cropWrap.style.width = '';
     cropWrap.style.height = '';
     if (cropMode === 'full') return;
-    const media = usingMjpeg ? mjpeg : video;
-    const width = media.videoWidth || media.naturalWidth || currentMeta?.width;
-    const height = media.videoHeight || media.naturalHeight || currentMeta?.height;
+    const { width, height } = mediaDimensions();
     if (!width || !height) return;
     const rect = cropRect(width, height);
-    const ratio = rect.width / rect.height;
-    const heightForWidth = viewport.clientWidth / ratio;
-    const cropHeight = fitCover ? Math.max(heightForWidth, viewport.clientHeight)
-      : Math.min(heightForWidth, viewport.clientHeight);
-    cropWrap.style.width = `${cropHeight * ratio}px`;
-    cropWrap.style.height = `${cropHeight}px`;
-    cropWrap.style.setProperty('--crop-left', `${-100 * rect.x / rect.width}%`);
-    cropWrap.style.setProperty('--crop-top', `${-100 * rect.y / rect.height}%`);
-    cropWrap.style.setProperty('--crop-width', `${100 * width / rect.width}%`);
-    cropWrap.style.setProperty('--crop-height', `${100 * height / rect.height}%`);
+    const fit = fitCover ? Math.max : Math.min;
+    const scale = fit(viewport.clientWidth / rect.width, viewport.clientHeight / rect.height);
+    cropWrap.style.width = `${rect.width * scale}px`;
+    cropWrap.style.height = `${rect.height * scale}px`;
+    cropWrap.style.setProperty('--crop-left', `${-rect.x * scale}px`);
+    cropWrap.style.setProperty('--crop-top', `${-rect.y * scale}px`);
+    cropWrap.style.setProperty('--crop-width', `${width * scale}px`);
+    cropWrap.style.setProperty('--crop-height', `${height * scale}px`);
   }
 
   function applyTransform() {
     const swap = rotation % 180 !== 0;
+    const transforms = [];
+    // 先水平镜像再旋转，确保任何旋转角度下“水平镜像”都符合屏幕左右翻转直觉
+    if (mirrored) transforms.push('scaleX(-1)');
+    if (rotation) transforms.push(`rotate(${rotation}deg)`);
     if (swap) {
-      const vw = window.innerWidth, vh = window.innerHeight;
-      viewport.style.width = vh + 'px';
-      viewport.style.height = vw + 'px';
-      viewport.style.transform = `rotate(${rotation}deg)`;
+      viewport.style.width = window.innerHeight + 'px';
+      viewport.style.height = window.innerWidth + 'px';
     } else {
       viewport.style.width = '100%';
       viewport.style.height = '100%';
-      viewport.style.transform = rotation ? `rotate(${rotation}deg)` : '';
     }
+    viewport.style.transform = transforms.join(' ');
+    setActiveSeg('segRotate', rotation);
+    document.getElementById('togMirror').setAttribute('aria-checked', String(mirrored));
     sizeCrop();
   }
   window.addEventListener('resize', applyTransform);
   video.addEventListener('loadedmetadata', sizeCrop);
 
+  function applyFit(cover) {
+    fitCover = cover;
+    cropWrap.classList.toggle('fit-cover', fitCover);
+    sizeCrop();
+    document.getElementById('labelFit').textContent = fitCover ? '填充' : '适应';
+    document.getElementById('btnFit').classList.toggle('active', fitCover);
+    setActiveSeg('segFit', fitCover ? 'cover' : 'contain');
+  }
+
   function updateSoundUi() {
     const btn = document.getElementById('btnSound');
     const lbl = document.getElementById('labelSound');
     const svg = document.getElementById('iconSound');
+    const isMuted = usingWebCodecs ? wcMuted : video.muted;
     if (!streamHasAudio || usingMjpeg) {
       lbl.textContent = '无音频';
       btn.classList.remove('active');
-    } else if (video.muted) {
+    } else if (isMuted) {
       lbl.textContent = '已静音';
       btn.classList.remove('active');
       svg.innerHTML = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
     } else {
-      lbl.textContent = '声音已开';
+      lbl.textContent = '声音';
       btn.classList.add('active');
       svg.innerHTML = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
     }
   }
 
-  // 控制按钮事件
-  document.getElementById('btnSound').onclick = () => {
-    if (usingMjpeg) return toast('MJPEG 兼容模式不支持音频');
-    if (!streamHasAudio) return toast('此会话未提供音轨');
-    video.muted = !video.muted;
-    if (!video.muted) video.play().catch(() => {});
-    updateSoundUi();
-  };
-  document.getElementById('btnCrop').onclick = () => {
-    const options = cropOptions();
-    const idx = (options.findIndex(c => c.id === cropMode) + 1) % options.length;
-    preferredCrop = options[idx].id;
-    applyCrop(preferredCrop);
-  };
-  document.getElementById('btnFit').onclick = () => {
-    fitCover = !fitCover;
-    cropWrap.classList.toggle('fit-cover', fitCover);
-    sizeCrop();
-    document.getElementById('labelFit').textContent = fitCover ? '铺满' : '适应';
-    document.getElementById('btnFit').classList.toggle('active', fitCover);
-  };
-  document.getElementById('btnRotate').onclick = () => {
-    rotation = (rotation + 90) % 360;
-    applyTransform();
-  };
-  document.getElementById('btnFull').onclick = () => {
-    const el = document.documentElement;
-    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
-      if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
-      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-      else if (!usingMjpeg && video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-      else toast('当前浏览器不支持全屏');
-    } else {
-      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
-    }
-  };
   function saveScreenshot(fullFrame) {
     try {
-      const src = usingMjpeg ? mjpeg : video;
-      const sw = usingMjpeg ? mjpeg.naturalWidth : video.videoWidth;
-      const sh = usingMjpeg ? mjpeg.naturalHeight : video.videoHeight;
+      const src = activeMedia();
+      const { width: sw, height: sh } = mediaDimensions();
       if (!sw || !sh) return toast('暂无画面可截取');
-      const rect = fullFrame ? {x: 0, y: 0, width: sw, height: sh} : cropRect(sw, sh);
+      const rect = fullFrame ? { x: 0, y: 0, width: sw, height: sh } : cropRect(sw, sh);
       const canvas = document.createElement('canvas');
       canvas.width = rect.width; canvas.height = rect.height;
-      canvas.getContext('2d').drawImage(src, rect.x, rect.y, rect.width, rect.height,
-        0, 0, rect.width, rect.height);
+      canvas.getContext('2d').drawImage(src, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
       const a = document.createElement('a');
       a.download = `Quest_${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
       a.href = canvas.toDataURL('image/png');
@@ -524,8 +1278,297 @@
       toast('截图失败：' + e.message);
     }
   }
+
+  function hasPendingConfig() {
+    return Object.keys(pendingConfigPatch).length > 0;
+  }
+
+  function syncPendingUiState() {
+    const pending = hasPendingConfig();
+    const badge = document.getElementById('pendingSyncBadge');
+    const dotEl = document.getElementById('btnSettingsDot');
+    if (badge) badge.hidden = !pending;
+    if (dotEl) dotEl.hidden = !pending;
+    try {
+      if (pending) sessionStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(pendingConfigPatch));
+      else sessionStorage.removeItem(PENDING_STORAGE_KEY);
+    } catch (_) {}
+  }
+
+  function notifyStagedOffline() {
+    hadOfflineStagedChanges = true;
+    const now = performance.now();
+    if (now - lastStagedToastAt > 1800) {
+      lastStagedToastAt = now;
+      toast('已暂存设置，连接头显后自动同步');
+    }
+  }
+
+  function schedulePushConfig(patch) {
+    if (applyingRemoteSync) return;
+    // 分辨率切换时若本次未显式指定码率，先按推荐档位更新本地高亮，服务端也会联动推荐码率
+    if (patch.res && patch.bitrate == null) {
+      const suggested = { '720p': 6, '1080p': 12, '1440p': 16, '2160p': 24 }[patch.res];
+      if (suggested) document.getElementById('selBitrate').value = String(suggested);
+      syncBitrateMenu();
+    }
+    Object.assign(pendingConfigPatch, patch);
+    syncPendingUiState();
+    clearTimeout(configDebounceTimer);
+    if (!serverReachable || authRequired) {
+      notifyStagedOffline();
+      return;
+    }
+    configDebounceTimer = setTimeout(() => {
+      configDebounceTimer = null;
+      flushPendingConfig(false);
+    }, 120);
+  }
+
+  /**
+   * 并发安全地将暂存队列 `pendingConfigPatch` 同步至头显：
+   * - 请求飞行途中用户继续修改的新字段不会被误清，完成后会自动接力补发；
+   * - 401 或断网失败时完整保留暂存项，待鉴权解锁或重连成功后自动触发同步。
+   */
+  async function flushPendingConfig(isAutoReconnect = false) {
+    if (flushingConfig || !hasPendingConfig() || authRequired) return;
+    flushingConfig = true;
+    const sentPatch = { ...pendingConfigPatch };
+    const wasOfflineStaged = isAutoReconnect || hadOfflineStagedChanges;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch('/api/config' + querySuffix(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sentPatch),
+        signal: controller.signal
+      });
+      if (res.status === 401) {
+        authRequired = true;
+        hadOfflineStagedChanges = true;
+        showAuth();
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        toast('设置同步失败：' + (data.error || res.status));
+        return;
+      }
+      serverReachable = true;
+      // 仅清除值未在请求飞行途中被用户再次改写过的字段
+      for (const key of Object.keys(sentPatch)) {
+        if (pendingConfigPatch[key] === sentPatch[key]) {
+          delete pendingConfigPatch[key];
+        }
+      }
+      syncPendingUiState();
+      if (data.version && data.config) {
+        applyRemoteSyncedConfig(data.version, data.config);
+      }
+      if (!hasPendingConfig()) {
+        hadOfflineStagedChanges = false;
+        if (wasOfflineStaged) {
+          toast('已自动同步离线修改的设置');
+        } else if (sentPatch.res || sentPatch.fps || sentPatch.bitrate) {
+          toast(data.message || '设置已同步');
+        }
+      }
+    } catch (_) {
+      serverReachable = false;
+      notifyStagedOffline();
+    } finally {
+      clearTimeout(timer);
+      flushingConfig = false;
+      if (hasPendingConfig() && serverReachable && !authRequired) {
+        clearTimeout(configDebounceTimer);
+        configDebounceTimer = setTimeout(() => {
+          configDebounceTimer = null;
+          flushPendingConfig(false);
+        }, 120);
+      }
+    }
+  }
+
+  function applyLocalVisualFromPatch(cfg) {
+    if (!cfg) return;
+    applyingRemoteSync = true;
+    try {
+      if (cfg.res) setActiveSeg('segRes', cfg.res);
+      if (cfg.fps) setActiveSeg('segFps', cfg.fps);
+      if (cfg.bitrate) document.getElementById('selBitrate').value = String(cfg.bitrate);
+      syncBitrateMenu();
+      if (cfg.bg && cfg.bg !== bgMode) applyBgMode(cfg.bg);
+      if (cfg.crop && cfg.crop !== cropMode) applyCrop(cfg.crop);
+      if (cfg.fit) applyFit(cfg.fit === 'cover');
+      let needTransform = false;
+      if (typeof cfg.rotation === 'number' && cfg.rotation !== rotation) {
+        rotation = cfg.rotation;
+        needTransform = true;
+      }
+      if (typeof cfg.mirrored === 'boolean' && cfg.mirrored !== mirrored) {
+        mirrored = cfg.mirrored;
+        needTransform = true;
+      }
+      if (needTransform) applyTransform();
+    } finally {
+      applyingRemoteSync = false;
+    }
+  }
+
+  function applyRemoteSyncedConfig(version, cfg) {
+    if (!cfg) return;
+    const hasPending = hasPendingConfig();
+    if (!hasPending && typeof version === 'number' && version > 0) {
+      if (version < appliedConfigVersion) return;
+      appliedConfigVersion = version;
+    } else if (typeof version === 'number' && version > appliedConfigVersion && !hasPending) {
+      appliedConfigVersion = version;
+    }
+    // 防覆盖保护：凡在 pendingConfigPatch 中尚未同步完的字段，一律保持用户本地选择，不被服务端旧快照刷回
+    const safeCfg = {};
+    for (const k of ['res', 'fps', 'bitrate', 'bg', 'crop', 'fit', 'rotation', 'mirrored']) {
+      if (!(k in pendingConfigPatch) && cfg[k] !== undefined) {
+        safeCfg[k] = cfg[k];
+      }
+    }
+    if (urlOverrideCrop && !('crop' in pendingConfigPatch)) {
+      safeCfg.crop = urlOverrideCrop;
+    }
+    applyLocalVisualFromPatch(safeCfg);
+  }
+
+  // 控制坞与设置面板事件绑定
+  document.getElementById('btnSound').onclick = () => {
+    if (usingMjpeg) return toast('MJPEG 兼容模式不支持音频');
+    if (!streamHasAudio) return toast('此会话未提供音轨');
+    if (usingWebCodecs) {
+      wcMuted = !wcMuted;
+      if (!wcMuted) {
+        if (!wcAudioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) {
+            wcAudioCtx = new AC({ latencyHint: 'interactive' });
+            wcGainNode = wcAudioCtx.createGain();
+            wcGainNode.gain.value = volumeLevel;
+            wcGainNode.connect(wcAudioCtx.destination);
+          }
+        }
+        wcAudioCtx?.resume?.().catch(() => {});
+        if (wcGainNode && wcAudioCtx) wcGainNode.gain.setTargetAtTime(volumeLevel, wcAudioCtx.currentTime, 0.015);
+        wcAudioNextTime = 0;
+      } else if (wcGainNode && wcAudioCtx) {
+        wcGainNode.gain.setTargetAtTime(0, wcAudioCtx.currentTime, 0.015);
+      }
+    } else {
+      video.muted = !video.muted;
+      video.volume = volumeLevel;
+      if (!video.muted) video.play().catch(() => {});
+    }
+    updateSoundUi();
+  };
+  document.getElementById('dockVolume').oninput = (e) => applyVolume(e.target.value);
+  document.getElementById('sheetVolume').oninput = (e) => applyVolume(e.target.value);
+  document.getElementById('btnCrop').onclick = () => {
+    const options = cropOptions();
+    const idx = (options.findIndex(c => c.id === cropMode) + 1) % options.length;
+    urlOverrideCrop = null;
+    const nextCrop = options[idx].id;
+    applyCrop(nextCrop);
+    schedulePushConfig({ crop: nextCrop });
+  };
+  document.getElementById('selCrop').onchange = (e) => {
+    urlOverrideCrop = null;
+    applyCrop(e.target.value);
+    schedulePushConfig({ crop: e.target.value });
+  };
+  document.getElementById('btnFit').onclick = () => {
+    const nextCover = !fitCover;
+    applyFit(nextCover);
+    schedulePushConfig({ fit: nextCover ? 'cover' : 'contain' });
+  };
   document.getElementById('btnShot').onclick = () => saveScreenshot(false);
-  document.getElementById('btnFrame').onclick = () => saveScreenshot(true);
+  document.getElementById('btnSheetShot').onclick = () => saveScreenshot(false);
+  document.getElementById('btnSheetFrame').onclick = () => saveScreenshot(true);
+  document.getElementById('btnFull').onclick = () => {
+    const el = document.documentElement;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      else if (!usingMjpeg && !usingWebCodecs && video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+      else toast('当前浏览器不支持全屏');
+    } else {
+      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+    }
+  };
+  document.getElementById('btnSettings').onclick = () => toggleSettings();
+  document.getElementById('btnCloseSettings').onclick = () => toggleSettings(false);
+  document.getElementById('settingsBackdrop').onclick = () => toggleSettings(false);
+  document.getElementById('btnToggleStats').onclick = () => setStatsHudVisible(statsHud.hidden);
+  document.getElementById('togStatsHud').onclick = () => setStatsHudVisible(statsHud.hidden);
+  document.getElementById('togMirror').onclick = () => {
+    mirrored = !mirrored;
+    applyTransform();
+    schedulePushConfig({ mirrored });
+  };
+
+  document.getElementById('segBg').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (v) {
+      applyBgMode(v);
+      schedulePushConfig({ bg: v });
+    }
+  };
+  document.getElementById('segFit').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (v) {
+      applyFit(v === 'cover');
+      schedulePushConfig({ fit: v });
+    }
+  };
+  document.getElementById('segRotate').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (v != null) {
+      rotation = Number(v);
+      applyTransform();
+      schedulePushConfig({ rotation });
+    }
+  };
+  document.getElementById('segHudHide').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (v != null) {
+      hudHideMs = Number(v);
+      localStorage.setItem('qwc_hud_hide', String(hudHideMs));
+      setActiveSeg('segHudHide', hudHideMs);
+      showHud();
+    }
+  };
+  document.getElementById('segDecode').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (!v || v === decodePref) return;
+    decodePref = v;
+    localStorage.setItem('qwc_decode', v);
+    setActiveSeg('segDecode', v);
+    if (v === 'mjpeg') startMjpeg();
+    else startWs();
+  };
+  document.getElementById('segRes').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (v) {
+      setActiveSeg('segRes', v);
+      schedulePushConfig({ res: v });
+    }
+  };
+  document.getElementById('segFps').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset?.val;
+    if (v) {
+      setActiveSeg('segFps', v);
+      schedulePushConfig({ fps: Number(v) });
+    }
+  };
+  document.getElementById('selBitrate').onchange = (e) => {
+    schedulePushConfig({ bitrate: Number(e.target.value) });
+  };
 
   document.getElementById('btnAuth').onclick = () => {
     const v = codeInput.value.trim();
@@ -536,16 +1579,216 @@
   };
   codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('btnAuth').click(); });
 
-  // MSE 低延迟播放核心
+  // WebCodecs 零缓冲主路径 + 低延迟 MSE 兜底
   const MediaSourceCtor = window.ManagedMediaSource || window.MediaSource;
+  const supportsWebCodecs = () =>
+    decodePref === 'auto' &&
+    typeof window.VideoDecoder === 'function' &&
+    typeof window.EncodedVideoChunk === 'function';
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function teardownWebCodecs() {
+    if (wcRafId != null) { cancelAnimationFrame(wcRafId); wcRafId = null; }
+    if (wcPendingFrame) { try { wcPendingFrame.close(); } catch (_) {} wcPendingFrame = null; }
+    if (wcDecoder) { try { wcDecoder.close(); } catch (_) {} wcDecoder = null; }
+    if (wcAudioDecoder) { try { wcAudioDecoder.close(); } catch (_) {} wcAudioDecoder = null; }
+    wcWaitingKey = true;
+    wcDecodedFrames = 0;
+    wcRenderedFrames = 0;
+    wcLastDecodedCount = 0;
+    wcLastRenderedCount = 0;
+    wcDecodedFps = 0;
+    wcRenderedFps = 0;
+    wcLastLagMs = 0;
+    wcServerClockOffsetUs = null;
+    wcAudioNextTime = 0;
+  }
+
+  function scheduleWcRender() {
+    if (wcRafId != null) return;
+    wcRafId = requestAnimationFrame(() => {
+      wcRafId = null;
+      const frame = wcPendingFrame;
+      if (!frame) return;
+      wcPendingFrame = null;
+      try {
+        const w = frame.displayWidth || frame.codedWidth;
+        const h = frame.displayHeight || frame.codedHeight;
+        if (w && h && (wcCanvas.width !== w || wcCanvas.height !== h)) {
+          wcCanvas.width = w;
+          wcCanvas.height = h;
+          sizeCrop();
+        }
+        wcCtx.drawImage(frame, 0, 0, wcCanvas.width, wcCanvas.height);
+        wcRenderedFrames++;
+        hasEverRenderedFrame = true;
+        wcLastFrameAt = performance.now();
+        if (firstFrameMs == null) {
+          firstFrameMs = Math.round(wcLastFrameAt - connectStarted);
+          webCodecsFailures = 0;
+          hideOverlay();
+          setStatus('live', 'LIVE');
+        } else if (statusText.textContent !== 'LIVE') {
+          hideOverlay();
+          setStatus('live', 'LIVE');
+        }
+        if (wcLastFrameAt - lastHudUpdate >= 450) {
+          lastHudUpdate = wcLastFrameAt;
+          updateLiveHudSummary();
+        }
+      } finally {
+        frame.close();
+      }
+      if (wcPendingFrame) scheduleWcRender();
+    });
+  }
+
+  function initWebCodecs(meta) {
+    try {
+      const description = meta.avcC ? base64ToBytes(meta.avcC) : undefined;
+      // 支持同一连接热切换分辨率：直接 reconfigure 现有解码器，不销毁画布、不闪黑屏
+      if (!wcDecoder || wcDecoder.state === 'closed') {
+        teardownWebCodecs();
+        wcDecoder = new VideoDecoder({
+          output: (frame) => {
+            wcDecodedFrames++;
+            if (wcPendingFrame) { try { wcPendingFrame.close(); } catch (_) {} }
+            wcPendingFrame = frame;
+            scheduleWcRender();
+          },
+          error: () => fallbackFromWebCodecs('WebCodecs 解码出错，已切换低延迟 MSE')
+        });
+      }
+      wcDecoder.configure({
+        codec: meta.codec || 'avc1.42E01F',
+        description,
+        optimizeForLatency: true,
+        hardwareAcceleration: 'prefer-hardware'
+      });
+      wcWaitingKey = true;
+      wcServerClockOffsetUs = null;
+
+      if (meta.audio && typeof window.AudioDecoder === 'function' && meta.audioConfig) {
+        if (!wcAudioDecoder || wcAudioDecoder.state === 'closed') {
+          try {
+            wcAudioDecoder = new AudioDecoder({
+              output: (audioData) => {
+                try {
+                  if (wcMuted || !wcAudioCtx || wcAudioCtx.state !== 'running') return;
+                  const channels = audioData.numberOfChannels;
+                  const frames = audioData.numberOfFrames;
+                  const sr = audioData.sampleRate;
+                  const buf = wcAudioCtx.createBuffer(channels, frames, sr);
+                  const tmp = new Float32Array(frames);
+                  for (let ch = 0; ch < channels; ch++) {
+                    audioData.copyTo(tmp, { planeIndex: ch, format: 'f32-planar' });
+                    buf.copyToChannel(tmp, ch);
+                  }
+                  const now = wcAudioCtx.currentTime;
+                  if (wcAudioNextTime < now || wcAudioNextTime > now + 0.16) {
+                    wcAudioNextTime = now + 0.02;
+                  }
+                  const src = wcAudioCtx.createBufferSource();
+                  src.buffer = buf;
+                  src.connect(wcGainNode || wcAudioCtx.destination);
+                  src.start(wcAudioNextTime);
+                  wcAudioNextTime += buf.duration;
+                } catch (_) {
+                } finally {
+                  audioData.close();
+                }
+              },
+              error: () => { try { wcAudioDecoder?.close(); } catch (_) {} wcAudioDecoder = null; }
+            });
+            wcAudioDecoder.configure({
+              codec: 'mp4a.40.2',
+              sampleRate: meta.audioSampleRate || 48000,
+              numberOfChannels: meta.audioChannels || 2,
+              description: base64ToBytes(meta.audioConfig)
+            });
+          } catch (_) {
+            wcAudioDecoder = null;
+          }
+        }
+      }
+      return true;
+    } catch (_) {
+      fallbackFromWebCodecs('无法初始化 WebCodecs，已切换低延迟 MSE');
+      return false;
+    }
+  }
+
+  function fallbackFromWebCodecs(reason) {
+    teardownWebCodecs();
+    usingWebCodecs = false;
+    if (++webCodecsFailures >= 1) {
+      decodePref = 'mse';
+      setActiveSeg('segDecode', 'mse');
+      if (reason) toast(reason);
+    }
+    if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+    startWs();
+  }
+
+  function handleRawBinary(buffer) {
+    if (!wcDecoder || wcDecoder.state !== 'configured' || buffer.byteLength <= 10) return;
+    const view = new DataView(buffer);
+    const type = view.getUint8(0);
+    const flags = view.getUint8(1);
+    const tsUs = view.getUint32(2) * 4294967296 + view.getUint32(6);
+    const payload = new Uint8Array(buffer, 10);
+
+    if (type === 1) {
+      const isKey = (flags & 1) !== 0;
+      const nowUs = performance.now() * 1000;
+      if (wcServerClockOffsetUs == null || isKey) wcServerClockOffsetUs = nowUs - tsUs;
+      const arrivalLagMs = ((nowUs - tsUs) - wcServerClockOffsetUs) / 1000;
+      wcLastLagMs = Math.max(0, Math.min(2000, arrivalLagMs + wcDecoder.decodeQueueSize * 8));
+
+      if (wcWaitingKey && !isKey) return;
+      if (wcDecoder.decodeQueueSize > 30 && !isKey) {
+        wcWaitingKey = true;
+        if (ws?.readyState === WebSocket.OPEN) ws.send('key');
+        return;
+      }
+      wcWaitingKey = false;
+      try {
+        wcDecoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: tsUs, data: payload }));
+      } catch (_) {
+        wcWaitingKey = true;
+      }
+    } else if (type === 2 && wcAudioDecoder && wcAudioDecoder.state === 'configured' && !wcMuted) {
+      try {
+        wcAudioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: tsUs, data: payload }));
+      } catch (_) {}
+    }
+  }
 
   function teardownMse() {
+    if (mseRafId != null) { cancelAnimationFrame(mseRafId); mseRafId = null; }
+    if (mseAppendTimer != null) { clearTimeout(mseAppendTimer); mseAppendTimer = null; }
+    awaitingMseInit = false;
     queue = [];
     queueBytes = 0;
     keyframes = [];
     lastJump = -Infinity;
+    darkSamples = 0;
+    blackNoticeShown = false;
+    blackProbeDone = false;
     video.playbackRate = 1;
-    if (sb) { try { sb.abort(); } catch (_) {} sb = null; }
+    if (sb) {
+      const oldBuffer = sb;
+      sb = null;
+      oldBuffer.removeEventListener('updateend', onUpdateEnd);
+      oldBuffer.removeEventListener('error', recoverMse);
+      try { if (oldBuffer.updating) oldBuffer.abort(); } catch (_) {}
+    }
     if (ms) {
       try { if (ms.readyState === 'open') ms.endOfStream(); } catch (_) {}
       ms = null;
@@ -558,16 +1801,18 @@
 
   function initMse(mime) {
     teardownMse();
+    awaitingMseInit = true;
     const constructor = [window.ManagedMediaSource, window.MediaSource]
       .find(candidate => candidate?.isTypeSupported(mime));
     if (!constructor) {
-      toast('浏览器不支持该视频格式，已切换 MJPEG 兼容模式');
+      toast('浏览器不支持该格式，已切换 MJPEG 兼容模式');
       startMjpeg();
       return false;
     }
     const source = new constructor();
     ms = source;
     video.disableRemotePlayback = true;
+    video.volume = volumeLevel;
     source.addEventListener('sourceopen', () => {
       if (ms !== source) return;
       try {
@@ -587,6 +1832,12 @@
 
   function recoverMse() {
     if (usingMjpeg || !ws) return;
+    // Cast 2.0 零转码直通模式无 MJPEG 源，绝不可降级到黑屏 MJPEG
+    if (currentMeta?.passthrough === true) {
+      mseFailures = 0;
+      ws.close();
+      return;
+    }
     if (++mseFailures >= 2) startMjpeg();
     else ws.close();
   }
@@ -598,30 +1849,50 @@
       if (keyframes[i] <= video.currentTime - minimumHistory) { cutoff = keyframes[i]; break; }
     }
     const oldest = video.buffered.start(0);
-    if (cutoff == null || cutoff <= oldest + 0.25) return false;
+    if (cutoff == null || cutoff <= oldest + 0.25) {
+      // 无周期关键帧时（如 Cast 2.0 直通），仍尝试按播放点之前清理旧缓冲
+      const fallbackCutoff = video.currentTime - minimumHistory;
+      if (fallbackCutoff <= oldest + 2.0) return false;
+      cutoff = fallbackCutoff;
+    }
     sb.remove(oldest, cutoff);
     keyframes = keyframes.filter(time => time >= cutoff);
     return true;
   }
 
+  let mseRafId = null;
+  function scheduleAppend() {
+    if (!sb || sb.updating || queue.length === 0) return;
+    // 队列积压达到 2 个分片（或 120fps 下约 16ms）时立即合并追加，避免 rAF 节流或过长等待导致 MSE 掉帧
+    if (queue.length >= 2 || firstFrameMs == null) {
+      if (mseAppendTimer != null) { clearTimeout(mseAppendTimer); mseAppendTimer = null; }
+      if (mseRafId != null) { cancelAnimationFrame(mseRafId); mseRafId = null; }
+      flushQueue();
+      return;
+    }
+    if (mseAppendTimer == null) {
+      mseAppendTimer = setTimeout(() => {
+        mseAppendTimer = null;
+        flushQueue();
+      }, 14);
+    }
+  }
+
   function flushQueue() {
     if (!sb || sb.updating || queue.length === 0) return;
-    const chunks = queue.splice(0, 12);
+    const chunks = queue.splice(0, queue.length);
     const bytes = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
     queueBytes -= bytes;
     let batch = chunks[0];
     if (chunks.length > 1) {
       batch = new Uint8Array(bytes);
       let offset = 0;
-      for (const chunk of chunks) {
-        batch.set(new Uint8Array(chunk), offset);
-        offset += chunk.byteLength;
-      }
+      for (const chunk of chunks) { batch.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
     }
     try {
       sb.appendBuffer(batch);
     } catch (e) {
-      if (e.name === 'QuotaExceededError' && trimBuffer(2)) {
+      if (e.name === 'QuotaExceededError' && trimBuffer(1)) {
         queue.unshift(...chunks);
         queueBytes += bytes;
         return;
@@ -638,34 +1909,42 @@
         const end = video.buffered.end(lastRange);
         const position = video.currentTime;
         const lag = end - position;
+        lastMseLagMs = Math.max(0, lag * 1000);
         const now = performance.now();
-        const inRange = position >= start - 0.025 && position < end;
+        const inRange = position >= start - 0.05 && position <= end + 0.05;
+        const hasDisjointGap = video.buffered.length > 1 && position < start - 0.05;
         const startup = firstFrameMs == null;
-        if (!video.seeking && end - start >= 0.22 && now - lastJump > (startup ? 3500 : 5000)) {
-          if (!inRange || (!startup && lag > 2.5)) {
+        // 仅当播放位置真正跌出缓冲范围、遇到分段断档或极端积压 > 2.4s 时才跳转
+        if (!video.seeking && end - start >= 0.12 && (hasDisjointGap || now - lastJump > (startup ? 1500 : 4000))) {
+          if (!inRange || (!startup && lag > 2.4) || (startup && lag > 1.2)) {
             lastJump = now;
-            video.currentTime = Math.max(start + 0.02, end - 0.42);
+            video.currentTime = Math.max(start + 0.02, end - 0.2);
           }
         }
-        // A small rate correction keeps playback continuous and avoids resetting the video decoder.
-        video.playbackRate = !video.seeking && !startup && lag > 0.75 ? 1.05 : 1;
-        metrics.textContent = `${currentMeta?.width || ''}×${currentMeta?.height || ''} · ${measuredFps}fps · 缓冲 ${(Math.max(0, lag) * 1000).toFixed(0)}ms${firstFrameMs == null ? '' : ` · 首帧 ${firstFrameMs}ms`}${liveStats?.videoKbps ? ` · ${(liveStats.videoKbps / 1000).toFixed(1)} Mbps` : ''}`;
-        if (!startup && trimBuffer(12)) return;
+        // 平滑速率微调消化缓冲延迟
+        video.playbackRate = !video.seeking && !startup
+          ? (lag > 0.65 ? 1.10 : lag > 0.28 ? 1.04 : 1)
+          : 1;
+        if (now - lastHudUpdate >= 450) {
+          lastHudUpdate = now;
+          updateLiveHudSummary();
+        }
+        if (!startup && now - lastTrimCheck >= 1500) {
+          lastTrimCheck = now;
+          if (trimBuffer(8)) return;
+        }
       }
     } catch (_) {}
     if (video.paused && video.readyState >= 2) video.play().catch(() => {});
-    flushQueue();
+    scheduleAppend();
   }
 
   function readVideoFragments(data) {
     const view = new DataView(data);
-    let frames = 0;
     for (let offset = 0; offset + 8 <= view.byteLength;) {
       const length = view.getUint32(offset);
       if (length < 8 || offset + length > view.byteLength) break;
-      if (length >= 100 && view.getUint32(offset + 4) === 0x6d6f6f66 &&
-          view.getUint32(offset + 44) === 1) {
-        frames++;
+      if (length >= 100 && view.getUint32(offset + 4) === 0x6d6f6f66 && view.getUint32(offset + 44) === 1) {
         if (view.getUint32(offset + 96) === 0x02000000) {
           const pts = (view.getUint32(offset + 60) * 4294967296 + view.getUint32(offset + 64)) / 90000;
           keyframes.push(pts);
@@ -673,97 +1952,172 @@
       }
       offset += length;
     }
-    return frames;
+  }
+
+  function updateLiveHudSummary() {
+    const w = (usingWebCodecs ? wcCanvas.width : video.videoWidth) || currentMeta?.width || '';
+    const h = (usingWebCodecs ? wcCanvas.height : video.videoHeight) || currentMeta?.height || '';
+    const decFps = usingWebCodecs ? wcDecodedFps : mseDecodedFps;
+    const renFps = usingWebCodecs ? wcRenderedFps : presentedFps;
+    const lagMs = Math.round(usingWebCodecs ? wcLastLagMs : lastMseLagMs);
+    const kbpsText = liveStats?.videoKbps ? ` · ${(liveStats.videoKbps / 1000).toFixed(1)} Mbps` : '';
+    metrics.textContent = `${w}×${h} · 解码 ${decFps} / 渲染 ${renFps}fps · ${usingWebCodecs ? '延迟 ~' : '缓冲 '}${lagMs}ms${kbpsText}`;
+
+    document.getElementById('statsModeBadge').textContent = usingWebCodecs ? 'WebCodecs 零缓冲' : (usingMjpeg ? 'MJPEG' : 'MSE 低延迟');
+    document.getElementById('statQuestFps').textContent = liveStats ? `${liveStats.fps} / ${liveStats.targetFps} FPS` : '—';
+    document.getElementById('statBrowserFps').textContent = `${decFps} / ${renFps} FPS`;
+    document.getElementById('statLatency').textContent = `${lagMs} ms`;
+    document.getElementById('statRefreshHz').textContent = liveStats?.displayRefreshHz ? `${liveStats.displayRefreshHz} Hz` : '—';
   }
 
   video.addEventListener('playing', () => {
     mseFailures = 0;
+    hasEverRenderedFrame = true;
     firstFrameMs ??= Math.round(performance.now() - connectStarted);
     hideOverlay();
     setStatus('live', 'LIVE');
   });
   video.addEventListener('error', recoverMse);
 
+  function restartSocket(socket, label) {
+    if (ws !== socket) return;
+    ws = null;
+    serverReachable = false;
+    socket.close();
+    setStatus('warn', label);
+    showHud();
+    reconnect(Math.min(6000, 900 * 2 ** Math.min(reconnectAttempts++, 3)));
+  }
+
   function startWs() {
+    const previous = ws;
+    ws = null;
+    if (previous) previous.close();
     teardownMse();
+    teardownWebCodecs();
+    lastPlaybackTime = 0;
+    lastProgressAt = performance.now();
     usingMjpeg = false;
+    usingWebCodecs = supportsWebCodecs();
     mjpeg.style.display = 'none';
     mjpeg.removeAttribute('src');
-    video.style.display = 'block';
-    modeLabel.textContent = 'fMP4 · 低延迟';
+    if (usingWebCodecs) {
+      video.style.display = 'none';
+      wcCanvas.style.display = 'block';
+      modeLabel.textContent = 'WebCodecs · 零缓冲';
+    } else {
+      wcCanvas.style.display = 'none';
+      video.style.display = 'block';
+      modeLabel.textContent = 'MSE · 低延迟';
+    }
 
-    if (ws) { try { ws.close(); } catch (_) {} ws = null; }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    frameCount = 0;
+    compositorFrames = null;
+    lastPresentedFrames = null;
+    lastMseTotalFrames = null;
+    lastPresentedAt = performance.now();
+    presentedFps = 0;
+    mseDecodedFps = 0;
+    wcLastSampleAt = performance.now();
     firstFrameMs = null;
     connectStarted = performance.now();
-    lastFpsAt = performance.now();
-    const socket = new WebSocket(`${proto}//${location.host}/ws${querySuffix()}`);
+    const wsQuery = usingWebCodecs
+      ? (accessKey ? `?mode=raw&k=${encodeURIComponent(accessKey)}` : '?mode=raw')
+      : querySuffix();
+    const socket = new WebSocket(`${proto}//${location.host}/ws${wsQuery}`);
     socket.binaryType = 'arraybuffer';
     ws = socket;
 
     socket.onopen = () => {
-      setStatus('warn', '等待首帧…');
-      showLoading('已连接，等待画面', '正在请求关键帧…');
+      serverReachable = true;
+      authRequired = false;
+      lastWsActivityAt = performance.now();
+      if (hasPendingConfig()) flushPendingConfig(true);
+      if (!hasEverRenderedFrame) {
+        setStatus('warn', '等待首帧…');
+        showLoading('已连接，等待画面', '正在建立低延迟视频通道…', false);
+      } else {
+        setStatus('warn', '同步画面中…');
+      }
     };
     socket.onmessage = (ev) => {
       if (ws !== socket) return;
+      lastWsActivityAt = performance.now();
       if (typeof ev.data === 'string') {
         try {
-          const meta = JSON.parse(ev.data);
-          currentMeta = meta;
-          streamHasAudio = !!meta.audio;
-          applyCrop(preferredCrop || meta.crop || 'full');
+          const msg = JSON.parse(ev.data);
+          // 1. 服务端主动推送的配置变更（双向实时同步）
+          if (msg.type === 'config' && msg.config) {
+            applyRemoteSyncedConfig(msg.version, msg.config);
+            return;
+          }
+          // 2. 流初始化 / 动态切换分辨率元数据
+          currentMeta = msg;
+          streamHasAudio = !!msg.audio;
+          if (msg.configVersion) {
+            applyRemoteSyncedConfig(msg.configVersion, msg);
+          } else {
+            applyCrop(urlOverrideCrop || msg.crop || 'full');
+          }
           updateSoundUi();
-          initMse(meta.mime);
+          if (usingWebCodecs && msg.mode === 'raw') {
+            initWebCodecs(msg);
+          } else {
+            usingWebCodecs = false;
+            wcCanvas.style.display = 'none';
+            video.style.display = 'block';
+            modeLabel.textContent = 'MSE · 低延迟';
+            initMse(msg.mime);
+          }
         } catch (_) {}
         return;
       }
+      if (usingWebCodecs) {
+        handleRawBinary(ev.data);
+        return;
+      }
       if (!sb && !ms) return;
-      if (queue.length >= 300 || queueBytes + ev.data.byteLength > 40 * 1024 * 1024) {
-        socket.close();
+      if (awaitingMseInit) {
+        // 丢弃动态切换分辨率前残留的旧 moof+mdat 分片，确保新 SourceBuffer 从完整 ftyp+moov 初始化段起步
+        if (ev.data.byteLength < 8 || new DataView(ev.data).getUint32(4) !== 0x66747970) {
+          return;
+        }
+        awaitingMseInit = false;
+      }
+      if (queue.length >= 180 || queueBytes + ev.data.byteLength > 20 * 1024 * 1024) {
+        // 局部清空未追加队列并请求新关键帧，不粗暴断开重连造成全屏闪烁
+        queue = [];
+        queueBytes = 0;
+        if (socket.readyState === WebSocket.OPEN) socket.send('key');
         return;
       }
       queue.push(ev.data);
       queueBytes += ev.data.byteLength;
-      frameCount += readVideoFragments(ev.data);
-      flushQueue();
-
-      const now = performance.now();
-      if (now - lastFpsAt >= 1000) {
-        measuredFps = Math.round(frameCount * 1000 / (now - lastFpsAt));
-        frameCount = 0;
-        lastFpsAt = now;
-      }
+      readVideoFragments(ev.data);
+      scheduleAppend();
     };
-    socket.onclose = () => {
-      if (ws !== socket) return;
-      setStatus('warn', '连接已断开，重连中…');
-      reconnect(1200);
-    };
-    socket.onerror = () => {
-      try { socket.close(); } catch (_) {}
-    };
+    socket.onclose = () => restartSocket(socket, '连接已断开，重连中…');
+    socket.onerror = () => { try { socket.close(); } catch (_) {} };
   }
 
   function startMjpeg() {
     usingMjpeg = true;
+    usingWebCodecs = false;
     if (ws) { try { ws.close(); } catch (_) {} ws = null; }
     teardownMse();
+    teardownWebCodecs();
     video.style.display = 'none';
+    wcCanvas.style.display = 'none';
     mjpeg.style.display = 'block';
-    modeLabel.textContent = 'MJPEG · 兼容模式';
+    modeLabel.textContent = 'MJPEG · 兼容';
     updateSoundUi();
     mjpeg.onload = () => {
       sizeCrop();
       hideOverlay();
-      setStatus('live', 'LIVE (兼容)');
-      metrics.textContent = 'MJPEG';
+      setStatus('live', 'LIVE');
+      metrics.textContent = 'MJPEG 兼容模式';
     };
-    mjpeg.onerror = () => {
-      setStatus('warn', '断开，重试中…');
-      reconnect(1500);
-    };
+    mjpeg.onerror = () => { setStatus('warn', '断开，重试中…'); reconnect(1500); };
     mjpeg.src = '/stream.mjpg' + querySuffix() + (accessKey ? '&' : '?') + '_t=' + Date.now();
   }
 
@@ -772,62 +2126,253 @@
     reconnectTimer = setTimeout(bootstrap, delayMs);
   }
 
+  function updateStreamStats(stats) {
+    liveStats = stats;
+    if (stats.configVersion && stats.configVersion > appliedConfigVersion) {
+      applyRemoteSyncedConfig(stats.configVersion, {
+        res: stats.res,
+        fps: stats.targetFps,
+        bitrate: stats.bitrateMbps,
+        crop: stats.crop,
+        fit: stats.fit,
+        rotation: stats.rotation,
+        mirrored: stats.mirrored,
+        bg: stats.bg
+      });
+    } else {
+      if (stats.res && !('res' in pendingConfigPatch)) setActiveSeg('segRes', stats.res);
+      if (stats.targetFps && !('fps' in pendingConfigPatch)) setActiveSeg('segFps', stats.targetFps);
+      if (stats.bitrateMbps && !('bitrate' in pendingConfigPatch)) document.getElementById('selBitrate').value = String(stats.bitrateMbps);
+      syncBitrateMenu();
+    }
+
+    const lines = [
+      stats.source === 'ADB'
+        ? (stats.passthrough ? '后端：Cast 2.0 裸流直通（零二次转码）' : '后端：Cast 2.0 兼容转码')
+        : (stats.target === 'SYSTEM_WINDOW' ? '后端：系统选择窗口' : '后端：MediaProjection（30 FPS 上限）'),
+      `输出：${stats.width}×${stats.height} · 码率 ${(stats.videoKbps / 1000).toFixed(1)} Mbps · 丢片 ${stats.droppedFragments || 0}`
+    ];
+    if (stats.source === 'ADB') {
+      lines.push(`刷新率：请求 ${stats.adbRefreshRate || '跟随'} Hz · 头显实际 ${stats.displayRefreshHz || '?'} Hz`);
+    }
+    if (!usingWebCodecs && !usingMjpeg && !window.isSecureContext) {
+      lines.push('提示：局域网 HTTP 禁用 WebCodecs；可用 adb forward + http://127.0.0.1 开启零缓冲');
+    }
+    const banner = document.getElementById('noticeBanner');
+    const notice = stats.blackSuspected ? (stats.notice || '采集源疑似黑屏：画面内容不可见') : stats.notice;
+    if (notice) {
+      banner.textContent = notice;
+      banner.hidden = false;
+      lines.push(`⚠ ${notice}`);
+    } else {
+      banner.hidden = true;
+    }
+    document.getElementById('streamStats').textContent = lines.join('\n');
+    updateLiveHudSummary();
+  }
+
   async function bootstrap() {
     clearTimeout(reconnectTimer);
     try {
       const res = await fetch('/api/status' + querySuffix(), { cache: 'no-store' });
       if (res.status === 403) {
+        serverReachable = false;
         setStatus('warn', '已移出会话');
-        showLoading('已移出会话', '请向头显端获取新的观看链接');
+        showLoading('已移出会话', '请向头显端获取新的观看链接', true);
         return;
       }
       if (res.status === 401) {
+        serverReachable = true;
+        authRequired = true;
         setStatus('warn', '需要密码');
         showAuth();
         return;
       }
       if (!res.ok) throw new Error('HTTP ' + res.status);
+      serverReachable = true;
+      authRequired = false;
       const st = await res.json();
-      liveStats = st;
+      updateStreamStats(st);
       currentMeta = st;
-      applyCrop(preferredCrop || st.crop || 'full');
+      applyRemoteSyncedConfig(st.configVersion || 0, {
+        res: st.res,
+        fps: st.targetFps,
+        bitrate: st.bitrateMbps,
+        crop: urlOverrideCrop || st.crop || 'full',
+        fit: st.fit,
+        rotation: st.rotation,
+        mirrored: st.mirrored,
+        bg: st.bg
+      });
+      // 重连或密码验证通过后，立即将离线暂存的修改自动同步到头显
+      if (hasPendingConfig()) {
+        await flushPendingConfig(true);
+      }
       if (!st.running) {
+        hasEverRenderedFrame = false;
         setStatus('warn', '头显未在投屏');
-        showLoading('等待头显开始投屏', '请在 Quest 端 OmniLink → 投屏到网页 中点击开始');
+        showLoading('等待头显开始投屏', '可随时点击下方「设置」预设参数，开启后自动生效', false);
         reconnect(2000);
         return;
       }
-      if (MediaSourceCtor && !usingMjpeg) {
-        startWs();
-      } else {
-        if (!usingMjpeg) toast('当前浏览器不支持 MSE，已自动切换 MJPEG 兼容模式');
-        startMjpeg();
-      }
-    } catch (e) {
+      if (decodePref === 'mjpeg') startMjpeg();
+      else if (supportsWebCodecs() || MediaSourceCtor) startWs();
+      else { toast('当前浏览器不支持 MSE/WebCodecs，已切换 MJPEG'); startMjpeg(); }
+    } catch (_) {
+      serverReachable = false;
       setStatus('warn', '连接中…');
-      showLoading('正在重新连接 Quest', '请确认与头显处于同一局域网 Wi-Fi');
+      if (!hasEverRenderedFrame) {
+        showLoading('正在重新连接 Quest', '连接恢复后会自动同步已调整的设置', false);
+      }
       reconnect(1500);
     }
   }
 
-  setInterval(async () => {
-    if (document.hidden || (!ws && !usingMjpeg)) return;
-    try {
-      const response = await fetch('/api/status' + querySuffix(), { cache: 'no-store' });
-      if (response.ok) liveStats = await response.json();
-    } catch (_) {}
-  }, 3000);
+  // 低开销氛围背景采样（16×9 极小画布，每 600ms 采样一次，零 CSS blur 负载）
+  setInterval(() => {
+    if (document.hidden || bgMode !== 'ambient') return;
+    const media = activeMedia();
+    const { width, height } = mediaDimensions();
+    if (!width || !height || (!usingMjpeg && !usingWebCodecs && video.readyState < 2)) return;
+    try { ambientCtx.drawImage(media, 0, 0, ambientCanvas.width, ambientCanvas.height); } catch (_) {}
+  }, 600);
 
-  // 页面从后台切回时立刻追帧
+  function probeBlackOnce() {
+    if ((liveStats?.source || currentMeta?.source) !== 'ADB' || blackNoticeShown || blackProbeDone) return;
+    const media = activeMedia();
+    const { width, height } = mediaDimensions();
+    if (!width || !height || (!usingMjpeg && !usingWebCodecs && video.readyState < 2)) return;
+    blackProbeDone = true;
+    try {
+      if (!frameProbe) {
+        const c = document.createElement('canvas'); c.width = 32; c.height = 18;
+        frameProbe = c.getContext('2d', { willReadFrequently: true });
+      }
+      frameProbe.drawImage(media, 0, 0, 32, 18);
+      const px = frameProbe.getImageData(0, 0, 32, 18).data;
+      let max = 0;
+      for (let i = 0; i < px.length; i += 4) max = Math.max(max, px[i], px[i + 1], px[i + 2]);
+      if (max <= 8) {
+        blackNoticeShown = true;
+        toast('Cast 2.0 画面疑似全黑，请唤醒头显或切换到普通录屏');
+      }
+    } catch (_) { blackNoticeShown = true; }
+  }
+  // 仅在开播首帧出现后 2.5s 做一次性低开销黑屏核查，彻底移除每 2 秒同步 getImageData 导致的周期卡顿
+  setInterval(() => {
+    if (!document.hidden && hasEverRenderedFrame && !blackProbeDone && firstFrameMs != null &&
+        performance.now() - connectStarted > firstFrameMs + 2500) {
+      probeBlackOnce();
+    }
+  }, 1500);
+
+  // 1 秒心跳：分别统计解码 FPS 与屏幕渲染 FPS，并监测停滞
+  setInterval(() => {
+    if (document.hidden || usingMjpeg || ws?.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    if (usingWebCodecs) {
+      const dt = now - wcLastSampleAt;
+      if (dt > 0) {
+        wcDecodedFps = Math.round((wcDecodedFrames - wcLastDecodedCount) * 1000 / dt);
+        wcRenderedFps = Math.round((wcRenderedFrames - wcLastRenderedCount) * 1000 / dt);
+        wcLastDecodedCount = wcDecodedFrames;
+        wcLastRenderedCount = wcRenderedFrames;
+        wcLastSampleAt = now;
+      }
+      updateLiveHudSummary();
+      if (wcLastFrameAt > lastProgressAt) {
+        lastProgressAt = wcLastFrameAt;
+        if (firstFrameMs != null && now - connectStarted > 10_000) reconnectAttempts = 0;
+        return;
+      }
+      // 优先通过 WS 发送局部 "key" 追帧，不轻易断开重连或弹全屏遮罩
+      if (now - lastProgressAt > 3000 && now - lastSoftRecoveryAt > 2500) {
+        lastSoftRecoveryAt = now;
+        ws.send('key');
+      }
+      // 仅当连接彻底无任何网络活动超过 10s（真实死连接）才重连
+      if (now - lastWsActivityAt > 10_000) {
+        restartSocket(ws, '连接超时，正在恢复…');
+      }
+      return;
+    }
+    const quality = video.getVideoPlaybackQuality?.();
+    const presented = compositorFrames ?? (quality ? quality.totalVideoFrames - quality.droppedVideoFrames : null);
+    const total = quality ? quality.totalVideoFrames : presented;
+    const dt = now - lastPresentedAt;
+    if (dt > 0) {
+      if (presented != null && lastPresentedFrames != null && presented >= lastPresentedFrames) {
+        presentedFps = Math.round((presented - lastPresentedFrames) * 1000 / dt);
+      }
+      if (total != null && lastMseTotalFrames != null && total >= lastMseTotalFrames) {
+        mseDecodedFps = Math.round((total - lastMseTotalFrames) * 1000 / dt);
+      }
+      lastPresentedFrames = presented;
+      lastMseTotalFrames = total;
+      lastPresentedAt = now;
+    }
+    updateLiveHudSummary();
+    if (video.currentTime > lastPlaybackTime + 0.05 && !video.seeking) {
+      lastPlaybackTime = video.currentTime;
+      lastProgressAt = now;
+      if (firstFrameMs != null && now - connectStarted > 10_000) reconnectAttempts = 0;
+      return;
+    }
+    if (now - lastProgressAt > 4000 && now - lastSoftRecoveryAt > 3500) {
+      lastSoftRecoveryAt = now;
+      ws.send('key');
+      if (video.buffered.length > 0 && !video.seeking) {
+        const lastIdx = video.buffered.length - 1;
+        const end = video.buffered.end(lastIdx);
+        const start = video.buffered.start(lastIdx);
+        if (video.currentTime < start - 0.05 || end - video.currentTime > 0.5) {
+          video.currentTime = Math.max(start + 0.02, end - 0.2);
+        }
+      }
+      video.play().catch(() => {});
+    }
+    if (now - lastWsActivityAt > 10_000 || (hasEverRenderedFrame && now - lastProgressAt > 9_000)) {
+      restartSocket(ws, '画面停滞，正在重建视频流…');
+    }
+  }, 1000);
+
+  setInterval(async () => {
+    if (document.hidden || statusPending || (!ws && !usingMjpeg)) return;
+    statusPending = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch('/api/status' + querySuffix(), { cache: 'no-store', signal: controller.signal });
+      if (response.ok) updateStreamStats(await response.json());
+    } catch (_) {
+    } finally {
+      clearTimeout(timeout);
+      statusPending = false;
+    }
+  }, 2500);
+
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !usingMjpeg && video.buffered.length > 0) {
-      try {
-        onUpdateEnd();
-        video.play().catch(() => {});
-      } catch (_) {}
+    lastPresentedFrames = null;
+    lastMseTotalFrames = null;
+    if (!document.hidden) lastProgressAt = performance.now();
+    if (!document.hidden && !usingMjpeg && !usingWebCodecs && video.buffered.length > 0) {
+      try { onUpdateEnd(); video.play().catch(() => {}); } catch (_) {}
     }
   });
 
+  // 初始化视觉默认值，并恢复 sessionStorage 中尚未同步的离线修改
+  applyBgMode(bgMode);
+  applyVolume(Math.round(volumeLevel * 100));
+  setActiveSeg('segDecode', decodePref);
+  setActiveSeg('segHudHide', hudHideMs);
+  setActiveSeg('segRotate', rotation);
+  setActiveSeg('segFit', 'contain');
+  syncCropSelect();
+  if (hasPendingConfig()) {
+    applyLocalVisualFromPatch(pendingConfigPatch);
+  }
+  syncPendingUiState();
+  showHud();
   bootstrap();
 })();
 </script>

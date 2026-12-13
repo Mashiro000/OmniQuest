@@ -1,7 +1,5 @@
 package com.omniquest.app.webcast
 
-import java.io.ByteArrayOutputStream
-
 /**
  * 轻量 Fragmented MP4 封装器（零依赖）。
  *
@@ -64,34 +62,55 @@ class Fmp4Muxer(
         keyFrame: Boolean,
         duration: Int = 90_000 / fps.coerceAtLeast(1)
     ): ByteArray? {
-        val sample = annexBToAvcc(annexB) ?: return null
         val flags = if (keyFrame) 0x02000000 else 0x01010000
-        return fragment(1, decodeTime90k, duration, flags, sample)
+        return fragment(1, decodeTime90k, duration, flags, annexB.size) { w ->
+            visitAnnexBNals(annexB) { start, end ->
+                val type = annexB[start].toInt() and 31
+                if (type != 7 && type != 8 && type != 9) {
+                    w.u32(end - start)
+                    w.bytes(annexB, start, end - start)
+                }
+            }
+        }
     }
 
     fun audioFragment(decodeTimeSamples: Long, aacFrame: ByteArray): ByteArray =
-        fragment(2, decodeTimeSamples, 1024, 0x02000000, aacFrame)
+        checkNotNull(fragment(2, decodeTimeSamples, 1024, 0x02000000, aacFrame.size) { it.bytes(aacFrame) })
 
-    private fun fragment(trackId: Int, baseTime: Long, duration: Int, sampleFlags: Int, data: ByteArray): ByteArray {
-        sequence++
-        val w = BoxWriter()
-        val moofStart = w.size()
+    private inline fun fragment(
+        trackId: Int,
+        baseTime: Long,
+        duration: Int,
+        sampleFlags: Int,
+        estimatedSampleSize: Int,
+        payload: (BoxWriter) -> Unit
+    ): ByteArray? {
+        val w = BoxWriter(estimatedSampleSize + 128)
         var dataOffsetPos = 0
+        var sampleSizePos = 0
         w.box("moof") {
-            w.fullBox("mfhd", 0, 0) { w.u32(sequence) }
+            w.fullBox("mfhd", 0, 0) { w.u32(sequence + 1) }
             w.box("traf") {
                 w.fullBox("tfhd", 0, 0x020000) { w.u32(trackId) }
                 w.fullBox("tfdt", 1, 0) { w.u64(baseTime) }
                 w.fullBox("trun", 0, 0x000001 or 0x000100 or 0x000200 or 0x000400) {
                     w.u32(1)
-                    dataOffsetPos = w.size(); w.u32(0)
-                    w.u32(duration); w.u32(data.size); w.u32(sampleFlags)
+                    dataOffsetPos = w.size()
+                    w.u32(0)
+                    w.u32(duration)
+                    sampleSizePos = w.size()
+                    w.u32(0)
+                    w.u32(sampleFlags)
                 }
             }
         }
-        val moofSize = w.size() - moofStart
-        w.patchU32(dataOffsetPos, moofSize + 8)
-        w.u32(data.size + 8); w.fourcc("mdat"); w.bytes(data)
+        w.patchU32(dataOffsetPos, w.size() + 8)
+        val mdatStart = w.size()
+        w.box("mdat") { payload(w) }
+        val sampleSize = w.size() - mdatStart - 8
+        if (sampleSize == 0) return null
+        w.patchU32(sampleSizePos, sampleSize)
+        sequence++
         return w.toByteArray()
     }
 
@@ -119,13 +138,7 @@ class Fmp4Muxer(
                             repeat(32) { w.u8(0) }
                             w.u16(0x0018); w.u16(0xFFFF)
                             w.box("avcC") {
-                                val profile = sps[1].toInt() and 0xFF
-                                w.u8(1); w.u8(profile); w.u8(sps[2].toInt() and 0xFF); w.u8(sps[3].toInt() and 0xFF)
-                                w.u8(0xFF); w.u8(0xE1); w.u16(sps.size); w.bytes(sps)
-                                w.u8(1); w.u16(pps.size); w.bytes(pps)
-                                if (profile == 100 || profile == 110 || profile == 122 || profile == 144) {
-                                    w.u8(0xFD); w.u8(0xF8); w.u8(0xF8); w.u8(0)
-                                }
+                                w.bytes(buildAvcC(sps, pps))
                             }
                         }
                     }
@@ -211,52 +224,69 @@ class Fmp4Muxer(
             return byteArrayOf((v shr 8).toByte(), v.toByte())
         }
 
+        /** 返回 WebCodecs / MSE 使用的 AVC codec 字符串（如 avc1.64002A）。 */
+        fun avcCodecString(sps: ByteArray): String =
+            "avc1.%02X%02X%02X".format(sps[1].toInt() and 0xFF, sps[2].toInt() and 0xFF, sps[3].toInt() and 0xFF)
+
+        /** 构建 ISO/IEC 14496-15 AVCDecoderConfigurationRecord（用于 MP4 avcC 与 WebCodecs description）。 */
+        fun buildAvcC(sps: ByteArray, pps: ByteArray): ByteArray {
+            val w = BoxWriter(sps.size + pps.size + 16)
+            val profile = sps[1].toInt() and 0xFF
+            w.u8(1); w.u8(profile); w.u8(sps[2].toInt() and 0xFF); w.u8(sps[3].toInt() and 0xFF)
+            w.u8(0xFF); w.u8(0xE1); w.u16(sps.size); w.bytes(sps)
+            w.u8(1); w.u16(pps.size); w.bytes(pps)
+            if (profile == 100 || profile == 110 || profile == 122 || profile == 144) {
+                w.u8(0xFD); w.u8(0xF8); w.u8(0xF8); w.u8(0)
+            }
+            return w.toByteArray()
+        }
+
+        /** 将 Annex-B 帧转换为 4 字节大端长度前缀的 AVCC 净荷（剔除 SPS/PPS/AUD），无有效视频切片时返回 null。 */
+        fun annexBToAvcc(annexB: ByteArray): ByteArray? {
+            val w = BoxWriter(annexB.size + 16)
+            visitAnnexBNals(annexB) { start, end ->
+                val type = annexB[start].toInt() and 31
+                if (type != 7 && type != 8 && type != 9) {
+                    w.u32(end - start)
+                    w.bytes(annexB, start, end - start)
+                }
+            }
+            return if (w.size() > 0) w.toByteArray() else null
+        }
+
         /** 拆分 Annex-B 为 NAL 列表（不含起始码）。 */
-        fun splitAnnexB(data: ByteArray): List<ByteArray> {
-            val out = ArrayList<ByteArray>(4)
+        fun splitAnnexB(data: ByteArray): List<ByteArray> = buildList {
+            visitAnnexBNals(data) { start, end ->
+                add(if (start == 0 && end == data.size) data else data.copyOfRange(start, end))
+            }
+        }
+
+        private inline fun visitAnnexBNals(data: ByteArray, visit: (Int, Int) -> Unit) {
             var i = 0
             var start = -1
-            val n = data.size
-            while (i + 2 < n) {
+            while (i + 2 < data.size) {
                 if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 &&
-                    (data[i + 2].toInt() == 1 || (i + 3 < n && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1))
+                    (data[i + 2].toInt() == 1 ||
+                        (i + 3 < data.size && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1))
                 ) {
-                    val scLen = if (data[i + 2].toInt() == 1) 3 else 4
-                    if (start >= 0) out += trimTrailingZeros(data, start, i)
-                    i += scLen
+                    var end = i
+                    if (start >= 0) {
+                        while (end > start && data[end - 1].toInt() == 0) end--
+                        if (end > start) visit(start, end)
+                    }
+                    i += if (data[i + 2].toInt() == 1) 3 else 4
                     start = i
                 } else i++
             }
-            if (start >= 0 && start < n) out += data.copyOfRange(start, n)
-            else if (start < 0 && n > 0) out += data // 已是裸 NAL
-            return out
-        }
-
-        private fun trimTrailingZeros(d: ByteArray, s: Int, e: Int): ByteArray {
-            var end = e
-            while (end > s && d[end - 1].toInt() == 0) end--
-            return d.copyOfRange(s, end)
-        }
-
-        fun annexBToAvcc(data: ByteArray): ByteArray? {
-            val nals = splitAnnexB(data).filter { nal ->
-                nal.isNotEmpty() && (nal[0].toInt() and 0x1F).let { t -> t != 7 && t != 8 && t != 9 }
-            }
-            if (nals.isEmpty()) return null
-            val out = ByteArrayOutputStream(data.size + nals.size * 4)
-            nals.forEach { nal ->
-                val l = nal.size
-                out.write(l ushr 24); out.write(l ushr 16); out.write(l ushr 8); out.write(l)
-                out.write(nal)
-            }
-            return out.toByteArray()
+            start = maxOf(0, start)
+            if (start < data.size) visit(start, data.size)
         }
     }
 }
 
 /** 支持嵌套、自动回填 size 的 MP4 box 写入器。 */
-internal class BoxWriter {
-    private var buf = ByteArray(1024)
+internal class BoxWriter(initialCapacity: Int = 1024) {
+    private var buf = ByteArray(initialCapacity)
     private var pos = 0
 
     fun size() = pos
@@ -271,7 +301,11 @@ internal class BoxWriter {
     fun u32(v: Int) { u8(v ushr 24); u8(v ushr 16); u8(v ushr 8); u8(v) }
     fun u64(v: Long) { u32((v ushr 32).toInt()); u32(v.toInt()) }
     fun fourcc(s: String) { s.forEach { u8(it.code) } }
-    fun bytes(b: ByteArray) { ensure(b.size); System.arraycopy(b, 0, buf, pos, b.size); pos += b.size }
+    fun bytes(b: ByteArray, offset: Int = 0, length: Int = b.size) {
+        ensure(length)
+        System.arraycopy(b, offset, buf, pos, length)
+        pos += length
+    }
 
     fun patchU32(at: Int, v: Int) {
         buf[at] = (v ushr 24).toByte(); buf[at + 1] = (v ushr 16).toByte()

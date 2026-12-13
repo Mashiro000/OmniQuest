@@ -25,6 +25,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.androidx.activity.compose)
     api(project(":core:model"))
     api(project(":quest-ui"))
     api(platform(libs.androidx.compose.bom))

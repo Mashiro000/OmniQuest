@@ -38,7 +38,9 @@ class WebCastGlPipeline(
     private val fps: Int,
     private val encoderSurface: Surface?,
     private val mjpegWanted: () -> Boolean,
-    private val onJpeg: (ByteArray) -> Unit
+    private val onJpeg: (ByteArray) -> Unit,
+    private val videoInUse: () -> Boolean = { true },
+    private val throttleFps: Boolean = fps < 90
 ) {
     private val thread = HandlerThread("WebCast-GL").apply { start() }
     private val handler = Handler(thread.looper)
@@ -67,6 +69,12 @@ class WebCastGlPipeline(
     private var nextDrawNs = 0L
     private var lastJpegMs = 0L
     private var lastActivityMs = 0L
+    private var lastEncoderSubmitMs = Long.MIN_VALUE
+    private var lastSourceTimestamp = Long.MIN_VALUE
+    @Volatile var capturedFrames = 0L
+        private set
+    @Volatile var submittedFrames = 0L
+        private set
     private val frameIntervalNs = 1_000_000_000L / fps
     @Volatile private var released = false
 
@@ -83,7 +91,7 @@ class WebCastGlPipeline(
         }
         latch.await()
         err?.let { throw it }
-        handler.postDelayed(idleTick, 80)
+        handler.postDelayed(idleTick, 250)
     }
 
     /** 外部请求立即出一帧（新观众连入 / IDR）。 */
@@ -181,10 +189,14 @@ class WebCastGlPipeline(
         if (released) return
         runCatching {
             st.updateTexImage()
-            st.getTransformMatrix(texMatrix)
             hasFrame = true
-            val ts = st.timestamp.takeIf { it > 0 } ?: System.nanoTime()
-            drawFrame(ts, force = false)
+            val timestamp = st.timestamp
+            if (timestamp > 0 && timestamp == lastSourceTimestamp) return
+            lastSourceTimestamp = timestamp
+            capturedFrames++
+            if (!videoInUse() && !mjpegWanted() && lastEncoderSubmitMs != Long.MIN_VALUE) return
+            st.getTransformMatrix(texMatrix)
+            drawFrame(timestamp.takeIf { it > 0 } ?: System.nanoTime(), force = false)
         }
     }
 
@@ -192,25 +204,37 @@ class WebCastGlPipeline(
         override fun run() {
             if (released) return
             val now = SystemClock.uptimeMillis()
-            if (hasFrame && now - lastActivityMs >= 80) drawFrame(System.nanoTime(), force = true)
-            if (!mjpegWanted()) releaseJpegTarget()
-            handler.postDelayed(this, 80)
+            val activeVideo = videoInUse()
+            val activeMjpeg = mjpegWanted()
+            if (!activeMjpeg) releaseJpegTarget()
+            if (hasFrame && (activeVideo || activeMjpeg) && now - lastActivityMs >= 250L) {
+                drawFrame(System.nanoTime(), force = true)
+            }
+            handler.postDelayed(this, if (activeVideo || activeMjpeg) 250L else 500L)
         }
     }
 
     private fun drawFrame(tsNs: Long, force: Boolean) {
-        if (!force && tsNs < nextDrawNs - frameIntervalNs / 5) return
+        val activeVideo = videoInUse()
+        val activeMjpeg = mjpegWanted()
+        val needBootstrapFrame = lastEncoderSubmitMs == Long.MIN_VALUE
+        // 零观众且未录制、已产出过初始化帧时彻底暂停 GL 渲染与送编，避免在后台与头显 VR 合成器争抢 GPU/VPU
+        if (!force && !activeVideo && !activeMjpeg && !needBootstrapFrame) return
+        if (!force && throttleFps && tsNs < nextDrawNs - frameIntervalNs / 5) return
         val pts = maxOf(tsNs, lastDrawNs + 1_000)
         lastDrawNs = pts
         nextDrawNs = if (force || nextDrawNs == 0L) pts + frameIntervalNs
             else maxOf(nextDrawNs + frameIntervalNs, pts)
         lastActivityMs = SystemClock.uptimeMillis()
 
-        EGL14.eglMakeCurrent(eglDisplay, encoderEgl, encoderEgl, eglContext)
-        if (encoderSurface != null) {
+        if (encoderSurface != null && (force || activeVideo || needBootstrapFrame)) {
+            EGL14.eglMakeCurrent(eglDisplay, encoderEgl, encoderEgl, eglContext)
             render(width, height)
             EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEgl, pts)
-            EGL14.eglSwapBuffers(eglDisplay, encoderEgl)
+            if (EGL14.eglSwapBuffers(eglDisplay, encoderEgl)) {
+                lastEncoderSubmitMs = lastActivityMs
+                submittedFrames++
+            }
         }
 
         if (mjpegWanted() && lastActivityMs - lastJpegMs >= 80 && !jpegBusy.get()) {

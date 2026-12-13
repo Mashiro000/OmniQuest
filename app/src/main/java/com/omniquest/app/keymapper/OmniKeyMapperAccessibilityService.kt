@@ -1,6 +1,7 @@
 package com.omniquest.app.keymapper
 
 import android.accessibilityservice.AccessibilityService
+import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.omniquest.app.OmniQuestApplication
@@ -19,32 +20,57 @@ class OmniKeyMapperAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Log.i(TAG, "AccessibilityService connected")
         controllerOrNull()?.onAccessibilityServiceConnected(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val pkg = event.packageName?.toString().orEmpty()
-            if (pkg.isNotBlank() && pkg != "android") {
-                val container = (application as? OmniQuestApplication)?.container
-                container?.keyMapper?.onForegroundPackageChanged(pkg)
-                container?.qgo?.onForegroundPackageChanged(pkg)
+            val rawPkg = event.packageName?.toString().orEmpty().trim()
+            val resolvedPkg = when {
+                rawPkg.isNotBlank() && rawPkg != "android" -> rawPkg
+                else -> runCatching { rootInActiveWindow?.packageName?.toString().orEmpty().trim() }
+                    .getOrDefault("")
+                    .takeIf { it.isNotBlank() && it != "android" }
+                    ?: KeyMapperEngine.SYSTEM_HOME_FALLBACK_PACKAGE
             }
+            Log.d(
+                TAG,
+                "foregroundPackage=$resolvedPkg (raw=$rawPkg, isSystemHome=${KeyMapperEngine.isSystemHomePackage(resolvedPkg)})"
+            )
+            val container = (application as? OmniQuestApplication)?.container
+            container?.publishForegroundPackage(resolvedPkg)
         }
     }
 
     override fun onInterrupt() {
+        Log.w(TAG, "AccessibilityService interrupted")
         controllerOrNull()?.onAccessibilityServiceInterrupted()
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "AccessibilityService destroyed")
         controllerOrNull()?.onAccessibilityServiceDisconnected(this)
         super.onDestroy()
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val controller = controllerOrNull() ?: return false
-        return controller.handleAccessibilityKeyEvent(event)
+        val consumed = controller.handleAccessibilityKeyEvent(event)
+        if (event.repeatCount == 0) {
+            Log.d(
+                TAG,
+                "onKeyEvent key=${KeyEvent.keyCodeToString(event.keyCode)}(${event.keyCode}) " +
+                    "action=${event.action} devId=${event.deviceId} dev=${event.device?.name} " +
+                    "virtual=${event.device?.isVirtual} source=0x${event.source.toString(16)} " +
+                    "scan=${event.scanCode} consumed=$consumed"
+            )
+        }
+        return consumed
+    }
+
+    companion object {
+        private const val TAG = "OmniKeyA11y"
     }
 }

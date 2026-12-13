@@ -22,9 +22,12 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.widget.Toast
+import com.omniquest.app.nav.QuestNavState
 import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.shizuku.ShizukuController
 import com.omniquest.core.adb.QuestCommandGateway
@@ -88,10 +91,59 @@ internal class KeyMapperController(
 
     @Volatile
     private var activeMacroJob: Job? = null
+    private val _waitingOverlayRule = MutableStateFlow<String?>(null)
+    val waitingOverlayRule = _waitingOverlayRule.asStateFlow()
+    private var overlayDecision: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+    private val runningRuleJobs = mutableMapOf<Pair<String, Boolean>, Job>()
+    private val _ruleRunProgress = MutableStateFlow<List<String>>(emptyList())
+    val ruleRunProgress = _ruleRunProgress.asStateFlow()
+    private val _runningRuleIds = MutableStateFlow<Set<String>>(emptySet())
+    val runningRuleIds = _runningRuleIds.asStateFlow()
+
+    val shortcutRegistry = KeyShortcutRegistry(context, { _config.value }, ::selectShortcutProfile)
+
+    private fun selectShortcutProfile(id: String) = switchSceneManually(id)
+
+    private data class LayerPress(val deviceId: String, val keyCode: Int)
+    private var layerPress: LayerPress? = null
+    private var layerTimeout: Job? = null
+    private var lockedSceneId: String? = null
+    private var recoveryVisible = false
+    private val inputPresses = KeyPressReset()
+    private val gamepadMotionMapper = GamepadMotionMapper()
+    private val geteventParser = GeteventGamepadParser()
+    private var privilegedGamepadJob: Job? = null
+    private var manuallyDisabled = false
+    private val recentA11yEvents = HashMap<Pair<Int, Int>, Long>()
+
+    private fun KeyMapperConfig.withRule(rule: KeyMappingRule): KeyMapperConfig {
+        val rules = if (rules.any { it.id == rule.id }) {
+            rules.map { if (it.id == rule.id) rule else it }
+        } else listOf(rule) + rules
+        val recent = (rule.actions.map { it.actionType } + recentActionTypes).distinct().take(10)
+        return copy(rules = rules, recentActionTypes = recent)
+    }
+
+    private fun resetMappingSession() {
+        stopRecordingKey()
+        exitLayer()
+        inputPresses.invalidateHeld()
+        gamepadMotionMapper.reset()
+        engine.reset()
+        runningRuleJobs.values.toList().forEach { it.cancel() }
+    }
+
+    fun setRecoveryVisible(visible: Boolean) {
+        recoveryVisible = visible
+        resetMappingSession()
+    }
 
     private val engine = KeyMapperEngine(
-        scope = scope,
-        configProvider = { _config.value },
+        scope = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate),
+        configProvider = {
+            val saved = _config.value
+            _runtimeState.value.layerSceneId?.let { saved.copy(activeSceneId = it) } ?: saved
+        },
         envProvider = { devId, devName -> captureEnvironment(devId, devName) },
         dryRunStateProvider = {
             val r = _runtimeState.value
@@ -119,6 +171,14 @@ internal class KeyMapperController(
     init {
         refreshServiceState()
         refreshInputDevices()
+        inputManager?.registerInputDeviceListener(object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) = refreshInputDevices()
+            override fun onInputDeviceChanged(deviceId: Int) = refreshInputDevices()
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                resetMappingSession()
+                refreshInputDevices()
+            }
+        }, mainHandler)
         recomputeConflicts()
         scope.launch {
             shizuku.status.collect { status ->
@@ -186,6 +246,9 @@ internal class KeyMapperController(
     fun inspectActionCapability(type: KeyActionType): ActionCapabilityStatus {
         val rt = _runtimeState.value
         return when (type) {
+            KeyActionType.APP_SHORTCUT -> if (shortcutRegistry.hasShortcutHostPermission())
+                ActionCapabilityStatus.AVAILABLE else ActionCapabilityStatus.NEEDS_PERMISSION
+            KeyActionType.UNAVAILABLE -> ActionCapabilityStatus.UNSUPPORTED
             KeyActionType.TOGGLE_FLASHLIGHT ->
                 if (rt.hasFlashlight) ActionCapabilityStatus.AVAILABLE else ActionCapabilityStatus.UNSUPPORTED
             KeyActionType.GLOBAL_BACK,
@@ -206,16 +269,22 @@ internal class KeyMapperController(
             KeyActionType.ADJUST_BRIGHTNESS,
             KeyActionType.TOGGLE_ROTATION ->
                 if (rt.writeSettingsGranted || rt.shizukuConnected) ActionCapabilityStatus.AVAILABLE else ActionCapabilityStatus.NEEDS_PERMISSION
-            KeyActionType.TOGGLE_HUD ->
-                if (rt.overlayGranted) ActionCapabilityStatus.AVAILABLE else ActionCapabilityStatus.NEEDS_PERMISSION
+            KeyActionType.TOGGLE_HUD, KeyActionType.START_MONITOR ->
+                if (QuestNavState.isXrHeadset() || rt.overlayGranted) ActionCapabilityStatus.AVAILABLE else ActionCapabilityStatus.NEEDS_PERMISSION
             else -> ActionCapabilityStatus.AVAILABLE
         }
     }
 
     private suspend fun onPrivilegedBackendReady() {
         refreshServiceState()
+        if (!manuallyDisabled && !_config.value.masterEnabled) {
+            updateConfig { it.copy(masterEnabled = true) }
+        }
         if (_config.value.masterEnabled && !isAccessibilityServiceEnabledInSettings()) {
             enableAccessibilityViaPrivilegedBridge(silent = true)
+        }
+        if (_config.value.masterEnabled && shizuku.status.value.connected) {
+            startPrivilegedGamepadMonitor()
         }
     }
 
@@ -327,12 +396,13 @@ internal class KeyMapperController(
 
         for (devId in ids) {
             val dev = runCatching { mgr.getInputDevice(devId) }.getOrNull() ?: continue
-            if (dev.isVirtual) continue
+            if (devId < 0) continue
             val sources = dev.sources
-            val isKeyOrPad = (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD ||
-                (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            val isGamepad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                 (sources and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
                 (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            if (dev.isVirtual && !isGamepad) continue
+            val isKeyOrPad = (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD || isGamepad
             if (!isKeyOrPad) continue
 
             val stableId = dev.descriptor.ifBlank { "${dev.vendorId}:${dev.productId}:${dev.name}" }
@@ -391,7 +461,8 @@ internal class KeyMapperController(
             rule.copy(
                 id = UUID.randomUUID().toString(),
                 name = "${rule.displayTitle()} (复制)",
-                conditions = rule.conditions.copy(inputDeviceIds = replaced)
+                conditions = rule.conditions.copy(inputDeviceIds = replaced),
+                enabled = rule.enabled
             )
         }
         updateConfig { it.copy(rules = clones + it.rules) }
@@ -403,13 +474,18 @@ internal class KeyMapperController(
     // region Config, Rules, Scenes, Library CRUD
 
     fun updateConfig(transform: (KeyMapperConfig) -> KeyMapperConfig) {
-        val updated = transform(_config.value)
+        val previous = _config.value
+        val updated = transform(previous)
+        if (updated == previous) return
+        if (updated.rules != previous.rules || updated.scenes != previous.scenes ||
+            updated.activeSceneId != previous.activeSceneId || updated.paused != previous.paused ||
+            updated.masterEnabled != previous.masterEnabled
+        ) {
+            resetMappingSession()
+        }
         _config.value = updated
         store.save(updated)
         recomputeConflicts()
-        if (!updated.masterEnabled || updated.paused) {
-            engine.reset()
-        }
     }
 
     private fun recomputeConflicts() {
@@ -417,22 +493,87 @@ internal class KeyMapperController(
     }
 
     fun setMasterEnabled(enabled: Boolean) {
-        updateConfig { it.copy(masterEnabled = enabled, paused = false) }
-        if (enabled && !isAccessibilityServiceEnabledInSettings()) {
-            scope.launch { enableAccessibilityViaPrivilegedBridge(silent = false) }
+        manuallyDisabled = !enabled
+        updateConfig { it.copy(masterEnabled = enabled) }
+        if (enabled) {
+            if (!isAccessibilityServiceEnabledInSettings()) {
+                scope.launch { enableAccessibilityViaPrivilegedBridge(silent = false) }
+            }
+            if (shizuku.status.value.connected) {
+                startPrivilegedGamepadMonitor()
+            }
+        } else {
+            stopPrivilegedGamepadMonitor()
         }
     }
 
     fun setPaused(paused: Boolean) {
+        if (paused) {
+            resetMappingSession()
+        }
         updateConfig { it.copy(paused = paused) }
     }
 
-    fun upsertRule(rule: KeyMappingRule) {
+    fun setGlobalAppFilterMode(mode: GlobalAppFilterMode) {
+        updateConfig { it.copy(appFilterMode = mode) }
+    }
+
+    fun setAllowTriggerOnSystemHome(allow: Boolean) {
+        updateConfig { it.copy(allowTriggerOnSystemHome = allow) }
+    }
+
+    fun toggleGlobalFilterPackage(packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isBlank()) return
         updateConfig { cfg ->
-            val exists = cfg.rules.any { it.id == rule.id }
-            val next = if (exists) cfg.rules.map { if (it.id == rule.id) rule else it } else listOf(rule) + cfg.rules
-            val recent = (rule.actions.map { it.actionType } + cfg.recentActionTypes).distinct().take(10)
-            cfg.copy(rules = next, recentActionTypes = recent)
+            when (cfg.appFilterMode) {
+                GlobalAppFilterMode.BLACKLIST -> {
+                    val next = if (pkg in cfg.globalExcludedPackages) cfg.globalExcludedPackages - pkg else cfg.globalExcludedPackages + pkg
+                    cfg.copy(globalExcludedPackages = next)
+                }
+                GlobalAppFilterMode.WHITELIST -> {
+                    val next = if (pkg in cfg.globalIncludedPackages) cfg.globalIncludedPackages - pkg else cfg.globalIncludedPackages + pkg
+                    cfg.copy(globalIncludedPackages = next)
+                }
+                GlobalAppFilterMode.ALL -> cfg
+            }
+        }
+    }
+
+    fun clearGlobalFilterPackages() {
+        updateConfig { cfg ->
+            when (cfg.appFilterMode) {
+                GlobalAppFilterMode.BLACKLIST -> cfg.copy(globalExcludedPackages = emptyList())
+                GlobalAppFilterMode.WHITELIST -> cfg.copy(globalIncludedPackages = emptyList())
+                GlobalAppFilterMode.ALL -> cfg
+            }
+        }
+    }
+
+    fun upsertRule(rule: KeyMappingRule) {
+        updateConfig { it.withRule(rule) }
+    }
+
+    fun upsertRuleForced(rule: KeyMappingRule, disableConflictingIds: Set<String> = emptySet()) {
+        val forced = rule.copy(enabled = true, forceEnabled = true)
+        updateConfig { cfg ->
+            val base = cfg.withRule(forced)
+            if (disableConflictingIds.isEmpty()) base
+            else base.copy(rules = base.rules.map { if (it.id in disableConflictingIds && it.id != forced.id) it.copy(enabled = false) else it })
+        }
+    }
+
+    fun enableRuleForced(ruleId: String, disableConflictingIds: Set<String> = emptySet()) {
+        updateConfig { cfg ->
+            cfg.copy(
+                rules = cfg.rules.map { rule ->
+                    when {
+                        rule.id == ruleId -> rule.copy(enabled = true, forceEnabled = true)
+                        rule.id in disableConflictingIds -> rule.copy(enabled = false)
+                        else -> rule
+                    }
+                }
+            )
         }
     }
 
@@ -442,14 +583,17 @@ internal class KeyMapperController(
     }
 
     fun toggleRule(ruleId: String, enabled: Boolean) {
-        updateConfig { cfg ->
-            cfg.copy(rules = cfg.rules.map { if (it.id == ruleId) it.copy(enabled = enabled) else it })
-        }
+        batchToggleRules(setOf(ruleId), enabled)
     }
 
     fun batchToggleRules(ruleIds: Set<String>, enabled: Boolean) {
         updateConfig { cfg ->
-            cfg.copy(rules = cfg.rules.map { if (it.id in ruleIds) it.copy(enabled = enabled) else it })
+            val rules = cfg.rules.map { rule ->
+                if (rule.id !in ruleIds || rule.enabled == enabled) rule
+                else if (enabled && KeyProtection.unsupportedReason(rule) != null) rule
+                else rule.copy(enabled = enabled)
+            }
+            cfg.copy(rules = rules)
         }
     }
 
@@ -469,21 +613,106 @@ internal class KeyMapperController(
         updateConfig { cfg -> cfg.copy(rules = cfg.rules.filterNot { it.id == ruleId }) }
     }
 
+    fun findVolumeOverlayRule(): KeyMappingRule? {
+        val rules = _config.value.rules
+        return rules.firstOrNull { it.id == VOLUME_OVERLAY_HOTKEY_RULE_ID }
+            ?: rules.firstOrNull { rule ->
+                rule.actions.any { it.actionType == KeyActionType.TOGGLE_VOLUME_PANEL }
+            }
+    }
+
+    fun findConflictingRules(
+        keyCode: Int,
+        triggerType: KeyTriggerType,
+        excludeRuleId: String? = null
+    ): List<KeyMappingRule> {
+        return _config.value.rules.filter { rule ->
+            rule.enabled &&
+                rule.id != excludeRuleId &&
+                rule.triggerType == triggerType &&
+                rule.triggerKeyCodes == listOf(keyCode)
+        }
+    }
+
+    fun bindVolumeOverlayHotkey(
+        keyCode: Int,
+        triggerType: KeyTriggerType = KeyTriggerType.SHORT_PRESS
+    ): Result<String> {
+        val protection = KeyProtection.binding(keyCode)
+        if (protection.unsupported) {
+            return Result.failure(IllegalArgumentException("${protection.level.label}：${protection.reason}"))
+        }
+        val existing = findVolumeOverlayRule()
+        val ruleId = existing?.id ?: VOLUME_OVERLAY_HOTKEY_RULE_ID
+        val newRule = KeyMappingRule(
+            id = ruleId,
+            name = "应用音量快捷面板",
+            note = "全局唤出或隐藏独立应用音量弹窗",
+            group = "应用音量",
+            enabled = true,
+            triggerKeyCodes = listOf(keyCode),
+            triggerType = triggerType,
+            actions = listOf(KeyActionSpec(actionType = KeyActionType.TOGGLE_VOLUME_PANEL)),
+            keyBehavior = KeyBehaviorMode.INTERCEPT_ON_MATCH,
+            priority = 80
+        )
+        updateConfig { cfg ->
+            val replaced = cfg.rules.any { it.id == ruleId }
+            val nextRules = if (replaced) {
+                cfg.rules.map { if (it.id == ruleId) newRule else it }
+            } else {
+                listOf(newRule) + cfg.rules
+            }
+            cfg.copy(rules = nextRules)
+        }
+        val keyLabel = "${triggerType.shortLabel} ${KeyCodeCatalog.displayName(keyCode)}"
+        return Result.success("已绑定全局快捷键：$keyLabel")
+    }
+
+    fun clearVolumeOverlayHotkey() {
+        val existing = findVolumeOverlayRule() ?: return
+        deleteRule(existing.id)
+    }
+
     // Scenes
     fun switchSceneManually(sceneId: String, temporary: Boolean = false) {
-        val sceneName = _config.value.scenes.firstOrNull { it.id == sceneId }?.name ?: "全局"
+        val scene = _config.value.scenes.firstOrNull { it.id == sceneId && it.enabled } ?: return
+        lockedSceneId = sceneId.takeIf { temporary }
         updateConfig {
             it.copy(
                 activeSceneId = sceneId,
-                manualSceneOverride = !temporary,
-                lastSceneSwitchReason = if (temporary) "临时切换至「$sceneName」" else "手动切换至「$sceneName」"
+                preferredSceneId = if (temporary) it.preferredSceneId else sceneId,
+                manualSceneOverride = false,
+                lastSceneSwitchReason = if (temporary) "临时锁定「${scene.name}」" else "手动选择「${scene.name}」"
             )
         }
     }
 
     fun clearManualSceneOverride() {
+        lockedSceneId = null
         updateConfig { it.copy(manualSceneOverride = false) }
         evaluateAutoSceneSwitch("恢复自动场景切换")
+    }
+
+    fun duplicateScene(scene: KeyScene) {
+        val id = UUID.randomUUID().toString()
+        updateConfig { cfg ->
+            cfg.copy(
+                scenes = cfg.scenes + scene.copy(id = id, name = "${scene.name} (副本)", isBuiltIn = false, holdLayerKeyCode = null),
+                rules = cfg.rules + cfg.rules.filter { it.sceneId == scene.id }
+                    .map { it.copy(id = UUID.randomUUID().toString(), sceneId = id) }
+            )
+        }
+    }
+
+    fun exitLayer() {
+        if (layerPress == null) return
+        layerPress = null
+        inputPresses.invalidateHeld()
+        layerTimeout?.cancel()
+        layerTimeout = null
+        _runtimeState.update { it.copy(layerSceneId = null) }
+        engine.reset()
     }
 
     fun upsertScene(scene: KeyScene) {
@@ -492,27 +721,42 @@ internal class KeyMapperController(
             val next = if (exists) cfg.scenes.map { if (it.id == scene.id) scene else it } else cfg.scenes + scene
             cfg.copy(scenes = next)
         }
+        if (!scene.enabled && _config.value.activeSceneId == scene.id) {
+            lockedSceneId = null
+            updateConfig { it.copy(manualSceneOverride = false) }
+        }
+        if (!scene.enabled && _runtimeState.value.layerSceneId == scene.id) exitLayer()
+        evaluateAutoSceneSwitch("配置变更")
     }
 
     fun deleteScene(sceneId: String) {
         if (sceneId == KeyMappingRule.SCENE_GLOBAL_ID) return
+        if (lockedSceneId == sceneId) lockedSceneId = null
+        if (_runtimeState.value.layerSceneId == sceneId) exitLayer()
         updateConfig { cfg ->
             val nextScenes = cfg.scenes.filterNot { it.id == sceneId }
             val nextRules = cfg.rules.map { if (it.sceneId == sceneId) it.copy(sceneId = KeyMappingRule.SCENE_GLOBAL_ID) else it }
             val nextActive = if (cfg.activeSceneId == sceneId) KeyMappingRule.SCENE_GLOBAL_ID else cfg.activeSceneId
-            cfg.copy(scenes = nextScenes, rules = nextRules, activeSceneId = nextActive)
+            cfg.copy(
+                scenes = nextScenes,
+                rules = nextRules,
+                activeSceneId = nextActive,
+                preferredSceneId = if (cfg.preferredSceneId == sceneId) KeyMappingRule.SCENE_GLOBAL_ID else cfg.preferredSceneId,
+                manualSceneOverride = cfg.manualSceneOverride && cfg.activeSceneId != sceneId
+            )
         }
+        evaluateAutoSceneSwitch("配置已删除")
     }
 
     private fun evaluateAutoSceneSwitch(triggerReason: String) {
         val cfg = _config.value
-        if (cfg.manualSceneOverride) return
+        if (cfg.manualSceneOverride || lockedSceneId != null) return
         val fgPkg = _runtimeState.value.foregroundPackage
         val connectedDeviceIds = cfg.devices.filter { it.connected }.map { it.id }.toSet()
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
 
         val candidates = cfg.scenes
-            .filter { it.id != KeyMappingRule.SCENE_GLOBAL_ID }
+            .filter { it.id != KeyMappingRule.SCENE_GLOBAL_ID && it.enabled && it.holdLayerKeyCode == null }
             .sortedByDescending { it.priority }
 
         for (sc in candidates) {
@@ -534,8 +778,10 @@ internal class KeyMapperController(
                 return
             }
         }
-        if (cfg.activeSceneId != KeyMappingRule.SCENE_GLOBAL_ID) {
-            updateConfig { it.copy(activeSceneId = KeyMappingRule.SCENE_GLOBAL_ID, lastSceneSwitchReason = "$triggerReason → 恢复「全局」") }
+        val fallback = cfg.scenes.firstOrNull { it.id == cfg.preferredSceneId && it.enabled }
+            ?: cfg.scenes.first { it.id == KeyMappingRule.SCENE_GLOBAL_ID }
+        if (cfg.activeSceneId != fallback.id) {
+            updateConfig { it.copy(activeSceneId = fallback.id, lastSceneSwitchReason = "$triggerReason · 恢复「${fallback.name}」") }
         }
     }
 
@@ -602,6 +848,7 @@ internal class KeyMapperController(
     // region Dry-Run & Diagnostics (5. 测试与诊断)
 
     fun setDryRunConfig(enabled: Boolean, executeActions: Boolean, targetRuleId: String?) {
+        resetMappingSession()
         _runtimeState.update {
             it.copy(
                 dryRunEnabled = enabled,
@@ -631,27 +878,45 @@ internal class KeyMapperController(
         includeRules: Boolean = true,
         includeScenes: Boolean = true,
         includeLibrary: Boolean = true,
-        onlyRuleIds: Set<String>? = null
+        onlyRuleIds: Set<String>? = null,
+        onlySceneId: String? = null
     ): String {
         val cfg = _config.value
         val filtered = cfg.copy(
+            formatVersion = 2,
             rules = when {
                 !includeRules -> emptyList()
+                onlySceneId != null -> cfg.rules.filter { it.sceneId == onlySceneId }
                 onlyRuleIds != null -> cfg.rules.filter { it.id in onlyRuleIds }
                 else -> cfg.rules
             },
-            scenes = if (includeScenes) cfg.scenes else emptyList(),
+            scenes = if (includeScenes) cfg.scenes.filter { onlySceneId == null || it.id == onlySceneId } else emptyList(),
             savedActions = if (includeLibrary) cfg.savedActions else emptyList(),
             macros = if (includeLibrary) cfg.macros else emptyList(),
             actionMenus = if (includeLibrary) cfg.actionMenus else emptyList()
         )
-        return store.json.encodeToString(filtered)
+        return KeyMapperStore.json.encodeToString(filtered)
     }
 
     fun previewBackupImport(rawJson: String): Result<BackupImportPreview> = runCatching {
-        val incoming = store.json.decodeFromString<KeyMapperConfig>(rawJson)
+        val incoming = KeyMapperStore.decodeBackup(rawJson)
         val existingNames = _config.value.rules.map { it.displayTitle() }.toSet()
-        val duplicates = incoming.rules.map { it.displayTitle() }.filter { it in existingNames }.distinct()
+        val existing = _config.value
+        val existingIds = existing.rules.map { it.id }.toSet()
+        val duplicates = incoming.rules.filter { it.id in existingIds || it.displayTitle() in existingNames }
+            .map { it.displayTitle() }.distinct()
+        val mergedRules = (existing.rules + incoming.rules).distinctBy { it.id }
+        val incomingIds = incoming.rules.map { it.id }.toSet()
+        val conflicts = KeyMapperEngine.analyzeConflicts(existing.copy(rules = mergedRules))
+            .filter { conflict -> conflict.ruleIds.any { it in incomingIds } }.map { it.title }
+        val actions = incoming.rules.flatMap { it.actions + it.releaseActions } +
+            incoming.macros.flatMap { macro -> macro.steps.map { it.action } } +
+            incoming.actionMenus.flatMap { menu -> menu.items.map { it.action } } +
+            incoming.savedActions.map { it.action }
+        val targets = actions.map { it.targetPackage }.filter { it.isNotBlank() }.toSet()
+        val missing = targets.filter { pkg ->
+            runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.isFailure
+        }
         BackupImportPreview(
             rulesCount = incoming.rules.size,
             scenesCount = incoming.scenes.size,
@@ -659,12 +924,65 @@ internal class KeyMapperController(
             menusCount = incoming.actionMenus.size,
             savedActionsCount = incoming.savedActions.size,
             duplicateRuleNames = duplicates,
-            rawJson = rawJson
+            rawJson = rawJson,
+            newRuleCount = incoming.rules.count { it.id !in existingIds },
+            conflicts = conflicts,
+            unknownActions = actions.map { it.unknownActionId }.filter { it.isNotBlank() }.distinct(),
+            missingPackages = missing,
+            profiles = incoming.scenes,
+            protectedBindings = incoming.rules.mapNotNull { rule ->
+                KeyProtection.unsupportedReason(rule)?.let { "${rule.displayTitle()} · $it" }
+            } + incoming.scenes.mapNotNull { scene ->
+                val code = scene.holdLayerKeyCode ?: return@mapNotNull null
+                val binding = KeyProtection.layerBinding(code)
+                if (binding.unsupported) "${scene.name} · ${binding.level.label} · ${binding.reason}" else null
+            }
         )
     }
 
-    fun importBackupJson(rawJson: String, replaceExisting: Boolean): Result<String> = runCatching {
-        val incoming = store.json.decodeFromString<KeyMapperConfig>(rawJson)
+    fun importBackupJson(
+        rawJson: String,
+        replaceExisting: Boolean,
+        selectedSceneIds: Set<String>? = null,
+        asNewProfiles: Boolean = false
+    ): Result<String> = runCatching {
+        val decoded = KeyMapperStore.decodeBackup(rawJson)
+        val scenes = decoded.scenes.filter { selectedSceneIds == null || it.id in selectedSceneIds }
+        val remapped = if (asNewProfiles) scenes.associate { it.id to UUID.randomUUID().toString() } else emptyMap()
+        val macroIds = if (asNewProfiles) decoded.macros.associate { it.id to UUID.randomUUID().toString() } else emptyMap()
+        val menuIds = if (asNewProfiles) decoded.actionMenus.associate { it.id to UUID.randomUUID().toString() } else emptyMap()
+        fun remapAction(spec: KeyActionSpec) = spec.copy(
+            sceneTargetId = remapped[spec.sceneTargetId] ?: spec.sceneTargetId,
+            macroId = macroIds[spec.macroId] ?: spec.macroId,
+            menuId = menuIds[spec.menuId] ?: spec.menuId
+        )
+        val incoming = decoded.copy(
+            scenes = scenes.map { scene ->
+                remapped[scene.id]?.let { scene.copy(id = it, name = "${scene.name} (导入)", isBuiltIn = false, holdLayerKeyCode = null) }
+                    ?: scene
+            },
+            rules = decoded.rules.filter { selectedSceneIds == null || it.sceneId in selectedSceneIds }.map { rule ->
+                val id = remapped[rule.sceneId] ?: return@map rule
+                rule.copy(id = UUID.randomUUID().toString(), sceneId = id,
+                    actions = rule.actions.map(::remapAction), releaseActions = rule.releaseActions.map(::remapAction))
+            },
+            savedActions = if (asNewProfiles) decoded.savedActions.map {
+                it.copy(id = UUID.randomUUID().toString(), action = remapAction(it.action))
+            } else decoded.savedActions,
+            macros = decoded.macros.map { macro ->
+                macroIds[macro.id]?.let { id ->
+                    macro.copy(id = id, steps = macro.steps.map { it.copy(action = remapAction(it.action)) })
+                } ?: macro
+            },
+            actionMenus = decoded.actionMenus.map { menu ->
+                menuIds[menu.id]?.let { id ->
+                    menu.copy(id = id, items = menu.items.map { it.copy(action = remapAction(it.action)) })
+                } ?: menu
+            },
+            activeSceneId = KeyMappingRule.SCENE_GLOBAL_ID,
+            preferredSceneId = KeyMappingRule.SCENE_GLOBAL_ID,
+            manualSceneOverride = false
+        )
         // 批量导入前自动保存可恢复快照
         store.saveRollbackSnapshot(_config.value)
         updateConfig { current ->
@@ -672,10 +990,10 @@ internal class KeyMapperController(
                 val scenes = if (incoming.scenes.none { it.id == KeyMappingRule.SCENE_GLOBAL_ID }) {
                     KeyMapperConfig.defaultScenes() + incoming.scenes
                 } else incoming.scenes
-                incoming.copy(scenes = scenes, devices = current.devices)
+                incoming.copy(scenes = scenes, devices = current.devices, paused = current.paused || incoming.paused)
             } else {
                 current.copy(
-                    rules = (incoming.rules + current.rules).distinctBy { it.id },
+                    rules = (current.rules + incoming.rules).distinctBy { it.id },
                     scenes = (current.scenes + incoming.scenes).distinctBy { it.id },
                     savedActions = (current.savedActions + incoming.savedActions).distinctBy { it.id },
                     macros = (current.macros + incoming.macros).distinctBy { it.id },
@@ -688,11 +1006,12 @@ internal class KeyMapperController(
 
     fun restoreRollbackSnapshot(): Result<String> {
         val snap = store.loadRollbackSnapshot() ?: return Result.failure(IllegalStateException("没有可恢复的导入前快照"))
-        updateConfig { snap }
+        updateConfig { current -> snap.copy(paused = current.paused || snap.paused) }
         return Result.success("已恢复至上次批量导入前的配置")
     }
 
     fun clearAllLocalData() {
+        resetMappingSession()
         store.clearAll()
         _config.value = KeyMapperConfig()
         _eventLogs.value = emptyList()
@@ -706,81 +1025,326 @@ internal class KeyMapperController(
     // region Key Recording & Hardware Event Callbacks
 
     fun startRecordingKey(onKeyCaptured: (keyCode: Int, deviceId: String, deviceName: String) -> Unit) {
+        resetMappingSession()
         keyRecordCallback = onKeyCaptured
         _runtimeState.update { it.copy(isRecordingKey = true) }
     }
 
     fun stopRecordingKey() {
         keyRecordCallback = null
+        lastRecordedPress = null
         _runtimeState.update { it.copy(isRecordingKey = false) }
     }
 
+    private data class RecordedPress(val deviceId: String, val keyCode: Int, val downTime: Long)
+    private var lastRecordedPress: RecordedPress? = null
+
+    private fun captureRecordingKeyCode(
+        keyCode: Int,
+        action: Int,
+        repeatCount: Int,
+        downTime: Long,
+        deviceId: String,
+        deviceName: String
+    ): Boolean {
+        val callback = keyRecordCallback ?: return false
+        if (action == KeyEvent.ACTION_DOWN && repeatCount == 0 && keyCode > 0 && !KeyProtection.binding(keyCode).unsupported) {
+            val press = RecordedPress(deviceId, keyCode, downTime)
+            if (press != lastRecordedPress) {
+                lastRecordedPress = press
+                mainHandler.post {
+                    if (keyRecordCallback === callback) callback(press.keyCode, deviceId, deviceName)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun captureRecordingEvent(event: KeyEvent, deviceId: String, deviceName: String): Boolean =
+        captureRecordingKeyCode(event.keyCode, event.action, event.repeatCount, event.downTime, deviceId, deviceName)
+
     fun handleActivityKeyEvent(event: KeyEvent): Boolean {
         val (devId, devName) = resolveEventDevice(event)
-        recordDetectedKey(event, devId, devName)
-        val cb = keyRecordCallback ?: return false
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && event.keyCode > 0) {
-            mainHandler.post { cb(event.keyCode, devId, devName) }
+        val now = SystemClock.elapsedRealtime()
+        val seenInA11y = synchronized(recentA11yEvents) {
+            val ts = recentA11yEvents[event.keyCode to event.action]
+            ts != null && (now - ts) < 90L
+        }
+        if (captureRecordingEvent(event, devId, devName)) {
+            if (!seenInA11y) recordDetectedKey(event, devId, devName, "Activity")
             return true
         }
-        return event.action == KeyEvent.ACTION_UP
+        if (!seenInA11y) {
+            recordDetectedKey(event, devId, devName, "Activity")
+            if (!recoveryVisible && (_runtimeState.value.dryRunEnabled || _config.value.masterEnabled) && !isUnsupportedEvent(event)) {
+                return engine.onKeyEvent(event.keyCode, event.action, event.repeatCount, devId, devName)
+            }
+        }
+        return false
+    }
+
+    fun handleActivityGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!GamepadMotionMapper.isGamepadMotionSource(event.source)) return false
+        val (devId, devName) = resolveInputDevice(event.device, event.deviceId)
+        val transitions = gamepadMotionMapper.processMotionEvent(event, devId)
+        if (transitions.isEmpty()) return false
+
+        var consumed = false
+        for (tr in transitions) {
+            recordDetectedKeyCode(
+                keyCode = tr.keyCode,
+                action = tr.action,
+                isRepeat = false,
+                devId = devId,
+                devName = devName,
+                source = event.source,
+                scanCode = 0,
+                eventSource = "Activity"
+            )
+            if (captureRecordingKeyCode(tr.keyCode, tr.action, 0, event.eventTime, devId, devName)) {
+                consumed = true
+            } else if (!recoveryVisible && (_runtimeState.value.dryRunEnabled || _config.value.masterEnabled)) {
+                if (engine.onKeyEvent(tr.keyCode, tr.action, 0, devId, devName)) {
+                    consumed = true
+                }
+            }
+        }
+        return consumed
     }
 
     internal fun onAccessibilityServiceConnected(service: OmniKeyMapperAccessibilityService) {
+        resetMappingSession()
         serviceRef = WeakReference(service)
         refreshServiceState()
+        evaluateAutoSceneSwitch("监听服务连接")
+        if (_config.value.masterEnabled && shizuku.status.value.connected) {
+            startPrivilegedGamepadMonitor()
+        }
     }
 
     internal fun onAccessibilityServiceInterrupted() {
-        engine.reset()
+        resetMappingSession()
     }
 
     internal fun onAccessibilityServiceDisconnected(service: OmniKeyMapperAccessibilityService) {
-        if (serviceRef?.get() === service) serviceRef = null
-        engine.reset()
+        if (serviceRef?.get() !== service) return
+        serviceRef = null
+        resetMappingSession()
         refreshServiceState()
     }
 
     internal fun onForegroundPackageChanged(packageName: String) {
+        if (_runtimeState.value.foregroundPackage != packageName) exitLayer()
         _runtimeState.update { it.copy(foregroundPackage = packageName) }
         evaluateAutoSceneSwitch("前台应用切换")
     }
 
     internal fun handleAccessibilityKeyEvent(event: KeyEvent): Boolean {
         val (devId, devName) = resolveEventDevice(event)
-        recordDetectedKey(event, devId, devName)
-
-        val cb = keyRecordCallback
-        if (cb != null) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && event.keyCode > 0) {
-                mainHandler.post { cb(event.keyCode, devId, devName) }
-            }
-            return true
+        recordDetectedKey(event, devId, devName, "Accessibility")
+        synchronized(recentA11yEvents) {
+            recentA11yEvents[event.keyCode to event.action] = SystemClock.elapsedRealtime()
         }
-        return engine.onKeyEvent(event.keyCode, event.action, event.repeatCount, devId, devName)
+
+        // 录制状态必须消费事件，防止手柄 A/B/方向键触发页面焦点移动或返回退出
+        if (captureRecordingEvent(event, devId, devName)) return true
+        // 独立音量弹窗可见时，优先拦截方向键 / Space / Esc 供纯键盘控制
+        if (com.omniquest.app.appvolume.AppVolumePopupWindowActivity.handleGlobalKeyEvent(event)) return true
+        if (isUnsupportedEvent(event)) return false
+
+        val press = KeyPressReset.Press(devId, event.keyCode)
+        inputPresses.before(press, event.action, event.repeatCount)?.let { return it }
+        val isSyntheticReplay = !GamepadMotionMapper.isGamepadKeyEvent(event) &&
+            (event.deviceId <= 0 || event.device?.isVirtual == true)
+        val intercepted = handleBindableKey(event, devId, devName, isSyntheticReplay)
+        inputPresses.after(press, event.action, event.repeatCount, intercepted)
+        return intercepted
     }
 
-    private fun resolveEventDevice(event: KeyEvent): Pair<String, String> {
-        val dev = event.device ?: return ("builtin" to "机身内置按键")
+    private fun isUnsupportedEvent(event: KeyEvent): Boolean {
+        val key = KeyProtection.binding(event.keyCode)
+        if (!key.unsupported) return false
+        if (_runtimeState.value.dryRunEnabled && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val trace = DryRunTrace(
+                receivedKey = "${KeyCodeCatalog.displayName(event.keyCode)} (#${event.keyCode})",
+                recognizedGesture = "按下",
+                matchedScene = _config.value.scenes.firstOrNull { it.id == _config.value.activeSceneId }?.name.orEmpty(),
+                matchedRuleTitle = null,
+                executionResult = "${key.level.label} · ${key.reason}",
+                dryRunOnly = true
+            )
+            _dryRunTraces.update { (listOf(trace) + it).take(40) }
+        }
+        return true
+    }
+
+    private fun handleBindableKey(event: KeyEvent, devId: String, devName: String, virtualReplayCandidate: Boolean): Boolean {
+        if (recoveryVisible) return false
+        val config = _config.value
+        val runtime = _runtimeState.value
+        if (!config.paused && (runtime.dryRunEnabled || config.masterEnabled) &&
+            KeyMapperEngine.shouldAllowTriggerInForeground(config, runtime.foregroundPackage).allowed
+        ) {
+            val press = LayerPress(devId, event.keyCode)
+            if (layerPress == press) {
+                if (event.action == KeyEvent.ACTION_UP) exitLayer()
+                return !runtime.dryRunEnabled
+            }
+            if (layerPress == null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val layer = config.scenes.filter {
+                    it.enabled && it.holdLayerKeyCode == event.keyCode && !KeyProtection.layerBinding(event.keyCode).unsupported
+                }
+                    .maxByOrNull { it.priority }
+                if (layer != null) {
+                    inputPresses.invalidateHeld()
+                    engine.reset()
+                    layerPress = press
+                    _runtimeState.update { it.copy(layerSceneId = layer.id) }
+                    layerTimeout = scope.launch(Dispatchers.Main.immediate) {
+                        delay(15_000)
+                        exitLayer()
+                    }
+                    return !runtime.dryRunEnabled
+                }
+            }
+        }
+        return engine.onKeyEvent(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            deviceId = devId,
+            deviceName = devName,
+            virtual = virtualReplayCandidate
+        )
+    }
+
+    /**
+     * 通过 Shizuku 特权通道启动底层 `getevent -l` 手柄兜底监听，
+     * 解决 Horizon OS 上无障碍服务漏掉后台手柄按键或模拟扳机（EV_ABS）的问题。
+     */
+    fun startPrivilegedGamepadMonitor() {
+        if (privilegedGamepadJob?.isActive == true) return
+        if (!shizuku.status.value.connected) return
+        geteventParser.reset()
+        privilegedGamepadJob = scope.launch(Dispatchers.IO) {
+            _runtimeState.update { it.copy(privilegedGamepadMonitorActive = true) }
+            try {
+                // 先扫描一次各设备的名称与 ABS_Z/ABS_RZ 最大值
+                val devNames = HashMap<String, String>()
+                val probe = shizuku.runShell("getevent -p").getOrDefault("")
+                var currentPath = ""
+                for (line in probe.lineSequence()) {
+                    val t = line.trim()
+                    if (t.startsWith("add device")) {
+                        currentPath = t.substringAfter(':').trim()
+                    } else if (t.startsWith("name:") && currentPath.isNotBlank()) {
+                        devNames[currentPath] = t.substringAfter('"').substringBeforeLast('"')
+                    } else if ((t.startsWith("0002") || t.startsWith("0005")) && "max " in t && currentPath.isNotBlank()) {
+                        val maxVal = t.substringAfter("max ").substringBefore(',').trim().toIntOrNull()
+                        if (maxVal != null && maxVal > 1) {
+                            geteventParser.registerTriggerMax(currentPath, maxVal)
+                        }
+                    }
+                }
+                Log.i("OmniKeyInput", "Starting privileged getevent gamepad monitor (${devNames.size} devices)")
+                shizuku.streamShellLines("getevent -l") { line ->
+                    val parsedList = geteventParser.parseLine(line)
+                    for (ev in parsedList) {
+                        val now = SystemClock.elapsedRealtime()
+                        val alreadySeenInA11y = synchronized(recentA11yEvents) {
+                            val ts = recentA11yEvents[ev.keyCode to ev.action]
+                            ts != null && (now - ts) < 90L
+                        }
+                        if (alreadySeenInA11y) continue
+
+                        val devName = devNames[ev.devicePath].orEmpty().ifBlank { ev.devicePath }
+                        val devId = "evdev:${ev.devicePath}"
+                        mainHandler.post {
+                            recordDetectedKeyCode(
+                                keyCode = ev.keyCode,
+                                action = ev.action,
+                                isRepeat = false,
+                                devId = devId,
+                                devName = devName,
+                                source = InputDevice.SOURCE_GAMEPAD,
+                                scanCode = ev.scanCode,
+                                eventSource = "InputEvent"
+                            )
+                            if (!captureRecordingKeyCode(ev.keyCode, ev.action, 0, now, devId, devName)) {
+                                if (!recoveryVisible) {
+                                    engine.onKeyEvent(ev.keyCode, ev.action, 0, devId, devName)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("OmniKeyInput", "Privileged gamepad monitor stopped: ${e.message}")
+            } finally {
+                _runtimeState.update { it.copy(privilegedGamepadMonitorActive = false) }
+            }
+        }
+    }
+
+    fun stopPrivilegedGamepadMonitor() {
+        privilegedGamepadJob?.cancel()
+        privilegedGamepadJob = null
+        geteventParser.reset()
+        _runtimeState.update { it.copy(privilegedGamepadMonitorActive = false) }
+    }
+
+    private fun resolveInputDevice(dev: InputDevice?, rawDeviceId: Int): Pair<String, String> {
+        if (dev == null) {
+            return if (rawDeviceId > 0) "dev_$rawDeviceId" to "输入设备 #$rawDeviceId"
+            else "builtin" to "机身内置按键"
+        }
         val id = dev.descriptor.ifBlank { "${dev.vendorId}:${dev.productId}:${dev.name}" }
         val alias = _config.value.devices.firstOrNull { it.id == id }?.displayName()
-        return id to (alias ?: dev.name.ifBlank { "输入设备 #${event.deviceId}" })
+        return id to (alias ?: dev.name.ifBlank { "输入设备 #$rawDeviceId" })
     }
 
-    private fun recordDetectedKey(event: KeyEvent, devId: String, devName: String) {
-        if (event.keyCode <= 0) return
-        val actionLabel = when (event.action) {
+    private fun resolveEventDevice(event: KeyEvent): Pair<String, String> =
+        resolveInputDevice(event.device, event.deviceId)
+
+    private fun recordDetectedKey(event: KeyEvent, devId: String, devName: String, eventSource: String) {
+        recordDetectedKeyCode(
+            keyCode = event.keyCode,
+            action = event.action,
+            isRepeat = event.repeatCount > 0,
+            devId = devId,
+            devName = devName,
+            source = event.source,
+            scanCode = event.scanCode,
+            eventSource = eventSource
+        )
+    }
+
+    private fun recordDetectedKeyCode(
+        keyCode: Int,
+        action: Int,
+        isRepeat: Boolean,
+        devId: String,
+        devName: String,
+        source: Int,
+        scanCode: Int,
+        eventSource: String
+    ) {
+        if (keyCode <= 0) return
+        val actionLabel = when (action) {
             KeyEvent.ACTION_DOWN -> "按下"
             KeyEvent.ACTION_UP -> "松开"
-            else -> "事件 ${event.action}"
+            else -> "事件 $action"
         }
         val item = DetectedKeyEvent(
-            keyCode = event.keyCode,
-            keyName = KeyCodeCatalog.displayName(event.keyCode),
+            keyCode = keyCode,
+            keyName = KeyCodeCatalog.displayName(keyCode),
             actionLabel = actionLabel,
-            isRepeat = event.repeatCount > 0,
+            isRepeat = isRepeat,
             deviceId = devId,
-            deviceName = devName
+            deviceName = devName,
+            source = source,
+            scanCode = scanCode,
+            eventSource = eventSource
         )
         _detectedKeys.update { (listOf(item) + it).take(30) }
     }
@@ -792,6 +1356,7 @@ internal class KeyMapperController(
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         return KeyEnvironmentSnapshot(
             foregroundPackage = _runtimeState.value.foregroundPackage,
+            ownPackage = context.packageName,
             deviceId = deviceId,
             deviceName = deviceName,
             screenOn = powerManager?.isInteractive ?: true,
@@ -808,13 +1373,20 @@ internal class KeyMapperController(
 
     fun testRunActionSpec(spec: KeyActionSpec) {
         scope.launch {
-            val res = executeSingleAction(spec)
+            val res = try {
+                executeSingleActionWithPerm(spec)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Triple(false, e.message ?: "执行失败", null)
+            }
             appendLog(
                 keyCode = 0,
                 detail = "试运行动作「${spec.summary()}」：${res.second}",
                 rule = null,
                 env = captureEnvironment("", "试运行"),
                 sceneName = "动作库",
+                missingPermissionKey = res.third,
                 success = res.first
             )
         }
@@ -846,6 +1418,18 @@ internal class KeyMapperController(
         _macroRunProgress.update { it + "已手动取消宏执行" }
     }
 
+    fun testRunRule(rule: KeyMappingRule) = executeRule(
+        rule, 0, false, captureEnvironment("", "试运行"), "试运行"
+    )
+
+    fun finishOverlayAuthorization(useResult: Boolean) {
+        overlayDecision?.complete(useResult && Settings.canDrawOverlays(context))
+    }
+
+    fun cancelRuleRun(ruleId: String) {
+        runningRuleJobs.filterKeys { it.first == ruleId }.values.toList().forEach { it.cancel() }
+    }
+
     private fun executeRule(
         rule: KeyMappingRule,
         triggerKeyCode: Int,
@@ -853,44 +1437,90 @@ internal class KeyMapperController(
         env: KeyEnvironmentSnapshot,
         sceneName: String
     ) {
+        if (KeyProtection.unsupportedReason(rule) != null || recoveryVisible) return
+        if (triggerKeyCode > 0 && (_config.value.paused || !_config.value.masterEnabled)) return
         val specs = if (isRelease) rule.releaseActions else rule.actions
         if (specs.isEmpty()) return
+        val runKey = rule.id to isRelease
+        if (runKey in runningRuleJobs) return
 
         val cfg = _config.value
         if (cfg.hapticFeedback && !isRelease) performHapticFeedback()
         if (cfg.showTriggerToast && !isRelease) {
             mainHandler.post {
-                Toast.makeText(context, "按键映射：${rule.displayTitle()}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "${context.getString(com.omniquest.app.R.string.omnikey_name)} · ${rule.displayTitle()}", Toast.LENGTH_SHORT).show()
             }
         }
 
-        scope.launch {
-            val start = SystemClock.elapsedRealtime()
-            val stepResults = mutableListOf<String>()
-            var allOk = true
-            var missingPerm: String? = null
-            for (spec in specs) {
-                val (ok, msg, perm) = executeSingleActionWithPerm(spec)
-                stepResults += "${spec.summary()}：${if (ok) "成功" else msg}"
-                if (!ok) {
-                    allOk = false
-                    if (missingPerm == null) missingPerm = perm
-                    if (!spec.continueOnError) break
-                }
+        val job = scope.launch(Dispatchers.Main, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                _runningRuleIds.value = runningRuleJobs.keys.map { it.first }.toSet()
+                runRuleSteps(rule, specs, triggerKeyCode, isRelease, env, sceneName)
+            } finally {
+                runningRuleJobs.remove(runKey)
+                _runningRuleIds.value = runningRuleJobs.keys.map { it.first }.toSet()
             }
-            val elapsed = SystemClock.elapsedRealtime() - start
-            appendLog(
-                keyCode = triggerKeyCode,
-                detail = if (isRelease) "松开动作完成" else if (allOk) "执行成功" else "部分步骤失败",
-                rule = rule,
-                env = env,
-                sceneName = sceneName,
-                stepResults = stepResults,
-                durationMs = elapsed,
-                missingPermissionKey = missingPerm,
-                success = allOk
-            )
         }
+        runningRuleJobs[runKey] = job
+        job.start()
+    }
+
+    private suspend fun runRuleSteps(
+        rule: KeyMappingRule,
+        specs: List<KeyActionSpec>,
+        triggerKeyCode: Int,
+        isRelease: Boolean,
+        env: KeyEnvironmentSnapshot,
+        sceneName: String
+    ) {
+        val start = SystemClock.elapsedRealtime()
+        val stepResults = mutableListOf<String>()
+        var allOk = true
+        var missingPerm: String? = null
+        for ((index, spec) in specs.withIndex()) {
+            val step = "${rule.displayTitle()} · ${index + 1}/${specs.size} · ${spec.summary()}"
+            _ruleRunProgress.update { (listOf("$step · 执行中") + it).take(30) }
+            val result = try {
+                val first = executeSingleActionWithPerm(spec)
+                if (first.third == "overlay" && overlayDecision == null) {
+                    val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                    overlayDecision = decision
+                    _waitingOverlayRule.value = rule.displayTitle()
+                    _ruleRunProgress.update { (listOf("$step · 等待悬浮窗授权") + it).take(30) }
+                    try {
+                        if (decision.await()) executeSingleActionWithPerm(spec) else first
+                    } finally {
+                        overlayDecision = null
+                        _waitingOverlayRule.value = null
+                    }
+                } else first
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _ruleRunProgress.update { (listOf("$step · 已取消") + it).take(30) }
+                throw e
+            } catch (e: Exception) {
+                Triple(false, e.message ?: "执行失败", null)
+            }
+            val (ok, msg, perm) = result
+            stepResults += "${spec.summary()} · $msg"
+            _ruleRunProgress.update { (listOf("$step · $msg") + it).take(30) }
+            if (!ok) {
+                allOk = false
+                if (missingPerm == null) missingPerm = perm
+                if (!spec.continueOnError) break
+            }
+        }
+        val elapsed = SystemClock.elapsedRealtime() - start
+        appendLog(
+            keyCode = triggerKeyCode,
+            detail = if (isRelease) "松开动作完成" else if (allOk) "执行成功" else "部分步骤失败",
+            rule = rule,
+            env = env,
+            sceneName = sceneName,
+            stepResults = stepResults,
+            durationMs = elapsed,
+            missingPermissionKey = missingPerm,
+            success = allOk
+        )
     }
 
     private suspend fun executeSingleAction(spec: KeyActionSpec): Pair<Boolean, String> {
@@ -898,9 +1528,24 @@ internal class KeyMapperController(
         return r.first to r.second
     }
 
-    private suspend fun executeSingleActionWithPerm(spec: KeyActionSpec): Triple<Boolean, String, String?> {
+    private suspend fun executeSingleActionWithPerm(
+        spec: KeyActionSpec, macroPath: Set<String> = emptySet()
+    ): Triple<Boolean, String, String?> {
+        shortcutRegistry.execute(spec)?.let { result ->
+            val message = when (result.status) {
+                ShortcutResult.Status.SUCCESS -> result.message
+                ShortcutResult.Status.NEEDS_PERMISSION -> "需授权 · ${result.message}"
+                ShortcutResult.Status.UNAVAILABLE -> "目标不可用 · ${result.message}"
+                ShortcutResult.Status.FAILED -> "执行失败 · ${result.message}"
+            }
+            return Triple(result.status == ShortcutResult.Status.SUCCESS, message, result.permission)
+        }
         val service = serviceRef?.get()
         return when (spec.actionType) {
+            KeyActionType.OPEN_HOME, KeyActionType.OPEN_LINK, KeyActionType.OPEN_BOOST,
+            KeyActionType.OPEN_TOOL, KeyActionType.OPEN_SETTINGS, KeyActionType.STOP_CAST,
+            KeyActionType.START_MONITOR, KeyActionType.STOP_MONITOR, KeyActionType.SWITCH_SCENE,
+            KeyActionType.ACTIVITY_INTENT, KeyActionType.APP_SHORTCUT -> error("Shortcut catalog entry missing")
             KeyActionType.GLOBAL_BACK -> runGlobalAction(service, AccessibilityService.GLOBAL_ACTION_BACK)
             KeyActionType.GLOBAL_HOME -> runGlobalAction(service, AccessibilityService.GLOBAL_ACTION_HOME)
             KeyActionType.GLOBAL_RECENTS -> runGlobalAction(service, AccessibilityService.GLOBAL_ACTION_RECENTS)
@@ -960,22 +1605,34 @@ internal class KeyMapperController(
             }
             KeyActionType.TOGGLE_HUD -> {
                 mainHandler.post {
-                    val intent = Intent(context, SpatialOverlayService::class.java).setAction(SpatialOverlayService.ACTION_TOGGLE_HUD)
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-                        else context.startService(intent)
-                    }
+                    runCatching { SpatialOverlayService.request(context, SpatialOverlayService.ACTION_TOGGLE_HUD) }
                 }
                 Triple(true, "已切换性能 HUD", null)
             }
+            KeyActionType.TOGGLE_VOLUME_PANEL -> {
+                mainHandler.post {
+                    com.omniquest.app.appvolume.AppVolumePopupWindowActivity.toggle(context)
+                }
+                Triple(true, "已切换独立音量面板", null)
+            }
             KeyActionType.LAUNCH_APP -> {
                 val pkg = spec.targetPackage.trim()
-                if (pkg.isBlank()) Triple(false, "未指定应用包名", null)
+                if (!KeyShortcutRegistry.packagePattern.matches(pkg)) Triple(false, "应用包名无效，请重新选择应用", null)
                 else {
                     val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     if (launchIntent != null) {
-                        mainHandler.post { runCatching { context.startActivity(launchIntent) } }
-                        Triple(true, "已启动 $pkg", null)
+                        withContext(Dispatchers.Main.immediate) {
+                            try {
+                                context.startActivity(launchIntent)
+                                Triple(true, "已请求启动 $pkg", null)
+                            } catch (e: SecurityException) {
+                                Triple(false, e.message ?: "应用启动权限不足", "security")
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                Triple(false, "应用不可用，请重新选择应用", null)
+                            }
+                        }
+                    } else if (runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.isFailure) {
+                        Triple(false, "应用不可用，请重新选择应用", null)
                     } else {
                         val res = runPrivileged("monkey -p $pkg -c android.intent.category.LAUNCHER 1")
                         if (res.isSuccess) Triple(true, "已通过 Shizuku 启动 $pkg", null)
@@ -1028,27 +1685,35 @@ internal class KeyMapperController(
             KeyActionType.RUN_MACRO -> {
                 val macro = _config.value.macros.firstOrNull { it.id == spec.macroId }
                 if (macro == null) Triple(false, "未找到目标宏", null)
+                else if (macro.id in macroPath || macroPath.size >= 16) Triple(false, "宏调用循环或嵌套过深", null)
                 else {
-                    var okAll = true
+                    var failure: Triple<Boolean, String, String?>? = null
                     for (step in macro.steps) {
                         repeat(step.repeatCount.coerceIn(1, 20)) {
-                            val r = executeSingleActionWithPerm(step.action)
-                            if (!r.first) {
-                                okAll = false
-                                if (!step.continueOnError) return@repeat
+                            val result = executeSingleActionWithPerm(step.action, macroPath + macro.id)
+                            if (!result.first) {
+                                failure = result
+                                if (!step.continueOnError) return result
                             }
                         }
                     }
-                    Triple(okAll, if (okAll) "宏「${macro.name}」执行完毕" else "宏「${macro.name}」部分步骤失败", null)
+                    failure ?: Triple(true, "宏「${macro.name}」执行完毕", null)
                 }
             }
             KeyActionType.OPEN_ACTION_MENU -> {
                 val menu = _config.value.actionMenus.firstOrNull { it.id == spec.menuId }
-                    ?: _config.value.actionMenus.firstOrNull()
-                if (menu == null) Triple(false, "未找到目标动作菜单", null)
+                    ?: _config.value.actionMenus.firstOrNull().takeIf { spec.menuId.isBlank() }
+                if (menu == null) Triple(false, "快捷面板不可用，请重新选择", null)
                 else {
-                    _activeActionMenu.value = menu
-                    Triple(true, "已呼出动作菜单「${menu.name}」", null)
+                    withContext(Dispatchers.Main.immediate) {
+                        try {
+                            com.omniquest.app.ui.openToolWindow(context, "keymapper")
+                            _activeActionMenu.value = menu
+                            Triple(true, "已呼出动作菜单「${menu.name}」", null)
+                        } catch (e: IllegalStateException) {
+                            Triple(false, e.message ?: "无法打开快捷面板", null)
+                        }
+                    }
                 }
             }
             KeyActionType.SEND_INTENT -> {
@@ -1073,6 +1738,7 @@ internal class KeyMapperController(
                 }
             }
             KeyActionType.BLOCK_KEY -> Triple(true, "已拦截原按键", null)
+            KeyActionType.UNAVAILABLE -> Triple(false, "未知动作 ${spec.unknownActionId}，请重新配置", null)
         }
     }
 
@@ -1155,6 +1821,8 @@ internal class KeyMapperController(
     // endregion
 
     companion object {
+        const val VOLUME_OVERLAY_HOTKEY_RULE_ID = "appvolume_global_overlay_hotkey"
+
         internal fun mergeAccessibilityServices(
             existing: String,
             fullComponent: String,

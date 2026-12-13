@@ -6,25 +6,32 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -176,82 +183,117 @@ fun DeviceStatusScreen(vm: OmniQuestViewModel) {
  */
 @Composable
 fun UsageStatsScreen(vm: OmniQuestViewModel) {
-    val tokens = LocalSpatialTokens.current
     val usage by vm.usageSummary.collectAsState()
+    val apps by vm.apps.collectAsState()
     val perms by vm.permissions.collectAsState()
     val usageGranted = perms.firstOrNull { it.key == "usage_stats" }?.granted ?: false
-    var period by remember { mutableStateOf(7) }
+    val periods = remember { listOf(1 to "今日", 7 to "近 7 天", 30 to "近 30 天", 365 to "近一年") }
+    var periodIdx by remember { mutableIntStateOf(1) }
 
-    CategoryList {
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1 to "今日", 7 to "近 7 天", 30 to "近 30 天", 365 to "近一年").forEach { (days, label) ->
-                    SpatialActionButton(
-                        text = label,
-                        compact = true,
-                        onClick = {
-                            period = days
-                            vm.loadUsageStats(days, label)
+    val totalMin = usage.totalDurationMs / 60_000
+    val totalLabel = if (totalMin >= 60) "${totalMin / 60} 小时 ${totalMin % 60} 分钟" else "$totalMin 分钟"
+    val localLaunchTotal = remember(apps) { apps.sumOf { it.launchCount } }
+    val topEntry = usage.appUsageRanking.firstOrNull()
+
+    com.omniquest.app.ui.VisionContentList {
+        item(key = "usage_hero") {
+            com.omniquest.app.ui.VisionHeroStatusCard(
+                icon = Icons.Rounded.BarChart,
+                accent = if (usageGranted) com.omniquest.app.ui.VisionTokens.Blue else com.omniquest.app.ui.VisionTokens.Amber,
+                title = "${usage.periodLabel} · $totalLabel",
+                badgeText = if (usageGranted) "${usage.appUsageRanking.size} 个应用" else "未授权",
+                subtitle = buildString {
+                    append("本地累计启动 $localLaunchTotal 次")
+                    topEntry?.let {
+                        val m = it.durationMs / 60_000
+                        append(" · 最常使用 ${it.label.ifBlank { it.packageName }} (${m}m)")
+                    }
+                },
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        com.omniquest.app.ui.VisionGlassActionButton(
+                            label = if (usageGranted) "权限管理" else "前往授权",
+                            style = if (usageGranted) com.omniquest.app.ui.VisionButtonStyle.Secondary else com.omniquest.app.ui.VisionButtonStyle.Primary,
+                            onClick = { vm.openPermission("usage_stats") }
+                        )
+                        com.omniquest.app.ui.VisionCircleGlassButton(
+                            contentDescription = "重新查询",
+                            onClick = {
+                                val (days, label) = periods[periodIdx]
+                                vm.loadUsageStats(days, label)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = com.omniquest.app.ui.VisionTokens.TextPrimary, modifier = Modifier.size(19.dp))
                         }
-                    )
+                    }
                 }
-            }
+            )
+        }
+
+        item(key = "usage_period") {
+            dev.questui.QuestSegmentedControl(
+                labels = periods.map { it.second },
+                selected = periodIdx,
+                onSelect = { idx ->
+                    periodIdx = idx
+                    val (days, label) = periods[idx]
+                    vm.loadUsageStats(days, label)
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         if (!usageGranted) {
-            item {
-                SectionCard(title = "应用使用情况访问权限", subtitle = "Android 要求用户手动授予该权限后才能读取真实使用时长") {
-                    Text(
-                        "授予后可以统计每个应用的前台使用时长、启动次数与最近使用时间。未授予时下方不会显示任何伪造数据。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary
+            item(key = "usage_perm") {
+                com.omniquest.app.ui.VisionGroup(title = "需要「使用情况访问权限」") {
+                    com.omniquest.app.ui.VisionRow(
+                        title = "授予系统使用情况访问权限",
+                        subtitle = "Android 要求手动授权后才能读取各应用的前台使用时长与最近使用时间；未授权时不会显示伪造数据。",
+                        icon = Icons.Rounded.Security,
+                        iconTint = com.omniquest.app.ui.VisionTokens.Amber,
+                        onClick = { vm.openPermission("usage_stats") },
+                        trailing = { com.omniquest.app.ui.VisionChevronTrailing("前往授权") }
                     )
-                    Row(modifier = Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
-                        SpatialActionButton("前往授权", compact = true, onClick = { vm.openPermission("usage_stats") })
-                    }
                 }
             }
         }
 
-        item {
-            SectionCard(title = "总使用时长 · ${usage.periodLabel}") {
-                Text(
-                    text = buildString {
-                        val totalMin = usage.totalDurationMs / 60_000
-                        append("${totalMin / 60} 小时 ${totalMin % 60} 分钟")
-                    },
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = tokens.textPrimary
-                )
-                Text(
-                    "共 ${usage.appUsageRanking.size} 个应用有记录",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.textTertiary
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = "应用排行", subtitle = "按前台时长降序") {
+        item(key = "usage_ranking") {
+            com.omniquest.app.ui.VisionGroup(title = "应用使用排行 · ${usage.periodLabel}") {
                 if (usage.appUsageRanking.isEmpty()) {
-                    Text(
-                        if (usageGranted) "该时段没有使用记录。" else "尚未授予使用情况访问权限。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary
+                    com.omniquest.app.ui.VisionRow(
+                        title = if (usageGranted) "该周期没有使用记录" else "尚未授予使用情况访问权限",
+                        subtitle = if (usageGranted) "可切换统计周期或点击右上角刷新" else "授权后这里将展示真实的应用使用时长与明细",
+                        icon = Icons.Rounded.BarChart,
+                        iconTint = com.omniquest.app.ui.VisionTokens.TextSecondary
                     )
                 } else {
-                    usage.appUsageRanking.take(40).forEachIndexed { index, entry ->
-                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${index + 1}", style = MaterialTheme.typography.labelMedium, color = tokens.textTertiary, modifier = Modifier.padding(end = 12.dp))
-                            Text(
-                                entry.label.ifBlank { entry.packageName },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            val mins = entry.durationMs / 60_000
-                            StatusChip("${mins / 60}h ${mins % 60}m · ${entry.launchCount} 次", tokens.textSecondary)
-                        }
+                    val ranking = usage.appUsageRanking.take(40)
+                    ranking.forEachIndexed { index, entry ->
+                        val installed = apps.firstOrNull { it.packageName == entry.packageName }
+                        val mins = entry.durationMs / 60_000
+                        val durText = if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins} 分钟"
+                        val lastUsedText = if (entry.lastUsedMs > 0L) {
+                            java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+                                .format(java.util.Date(entry.lastUsedMs))
+                        } else "—"
+                        val localLaunches = installed?.launchCount ?: entry.launchCount
+                        com.omniquest.app.ui.VisionRow(
+                            title = "${index + 1}. ${entry.label.ifBlank { entry.packageName }}",
+                            subtitle = "$durText · 最近 $lastUsedText" + if (localLaunches > 0) " · 启动 $localLaunches 次" else "",
+                            showDivider = index < ranking.lastIndex,
+                            onClick = if (installed != null) ({ vm.launchApp(installed) }) else null,
+                            trailing = if (installed != null) {
+                                {
+                                    com.omniquest.app.ui.VisionCircleGlassButton(
+                                        contentDescription = "启动 ${entry.label}",
+                                        onClick = { vm.launchApp(installed) }
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = com.omniquest.app.ui.VisionTokens.TextPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            } else null
+                        )
                     }
                 }
             }

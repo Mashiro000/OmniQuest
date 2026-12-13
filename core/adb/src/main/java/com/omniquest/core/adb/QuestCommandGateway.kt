@@ -166,7 +166,11 @@ class QuestCommandGateway(private val adbClient: PrivilegedShellBackend) {
             "debug.oculus.gpuLevel",
             "debug.oculus.adrenoboost",
             "debug.oculus.foveation.level",
-            "debug.oculus.foveation.dynamic"
+            "debug.oculus.foveation.dynamic",
+            "debug.oculus.layerFilter",
+            "debug.oculus.dynResScaler",
+            "debug.oculus.forceSpaceWarp",
+            "debug.oculus.adaptiveSpaceWarp"
         )
         return runShell(keys.joinToString(" && ") { "setprop $it \"\"" }, "OPTIMIZER")
     }

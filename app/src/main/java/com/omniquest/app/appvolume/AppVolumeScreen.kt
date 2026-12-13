@@ -1,5 +1,8 @@
 package com.omniquest.app.appvolume
 
+import com.omniquest.core.designsystem.OmniVisionMenuDivider
+import com.omniquest.core.designsystem.OmniVisionMenuRow
+import com.omniquest.core.designsystem.SpatialDropdownMenu
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -94,6 +97,7 @@ internal enum class AppVolumeNavTab(val id: String, val label: String, val icon:
 
 @Composable
 fun AppVolumeScreen(vm: OmniQuestViewModel) {
+    val context = LocalContext.current
     val controller = vm.container.appVolume
     val config by controller.config.collectAsState()
     val runtime by controller.runtime.collectAsState()
@@ -162,7 +166,9 @@ fun AppVolumeScreen(vm: OmniQuestViewModel) {
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    VisionCircleGlassButton(contentDescription = "快捷音量面板", onClick = { showQuickPanel = true }) {
+                    VisionCircleGlassButton(contentDescription = "独立音量弹窗", onClick = {
+                        AppVolumePopupWindowActivity.toggle(context)
+                    }) {
                         Icon(Icons.Rounded.Tune, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(20.dp))
                     }
                     VisionCircleGlassButton(contentDescription = "刷新", onClick = { controller.refreshAllOnce() }) {
@@ -517,9 +523,16 @@ private fun CleanMixerAppRow(
                         modifier = Modifier.size(22.dp).clickable(onClick = onToggleSelect)
                     )
                 }
+                AppMuteIconButton(
+                    packageName = item.packageName,
+                    appLabel = appLabel,
+                    muted = item.effectiveMuted,
+                    onClick = onToggleMute,
+                    size = 42.dp
+                )
                 Column(Modifier.weight(1f).clickable(onClick = onOpenDetail), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(appLabel, color = VisionTokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(appLabel, color = if (item.effectiveMuted) VisionTokens.TextSecondary else VisionTokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         VisionStatusBadge(item.applyStatus.label, statusColor)
                     }
                     Text(subLine, color = VisionTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -530,14 +543,6 @@ private fun CleanMixerAppRow(
                         color = if (item.effectiveMuted) VisionTokens.Red else VisionTokens.TextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
-                    )
-                }
-                VisionCircleGlassButton(contentDescription = "静音切换", onClick = onToggleMute) {
-                    Icon(
-                        imageVector = if (item.effectiveMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = null,
-                        tint = if (item.effectiveMuted) VisionTokens.Red else VisionTokens.TextPrimary,
-                        modifier = Modifier.size(18.dp)
                     )
                 }
                 Box(
@@ -630,12 +635,39 @@ private fun AppsVolumeTab(
                     val visible = filtered.take(60)
                     visible.forEachIndexed { idx, app ->
                         val eff = effectiveMap[app.packageName] ?: controller.resolveEffectiveVolume(app.packageName)
-                        VisionRow(
-                            title = app.label,
-                            subtitle = "${eff.applyStatus.label} · ${eff.sourceDetail}",
-                            showDivider = idx < visible.lastIndex,
-                            onClick = { onOpenAppDetail(app.packageName) },
-                            trailing = {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenAppDetail(app.packageName) }
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AppMuteIconButton(
+                                    packageName = app.packageName,
+                                    appLabel = app.label,
+                                    muted = eff.effectiveMuted,
+                                    onClick = { controller.toggleAppMute(app.packageName, app.label) },
+                                    size = 38.dp
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = app.label,
+                                        color = if (eff.effectiveMuted) VisionTokens.TextSecondary else VisionTokens.TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${eff.applyStatus.label} · ${eff.sourceDetail}",
+                                        color = VisionTokens.TextSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     if (eff.pinned) {
                                         Icon(Icons.Rounded.PushPin, contentDescription = null, tint = VisionTokens.Blue, modifier = Modifier.size(16.dp))
@@ -643,7 +675,10 @@ private fun AppsVolumeTab(
                                     VisionChevronTrailing(if (eff.effectiveMuted) "静音" else "${eff.effectiveVolume}%")
                                 }
                             }
-                        )
+                            if (idx < visible.lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = VisionTokens.Divider)
+                            }
+                        }
                     }
                 }
             }
@@ -797,6 +832,7 @@ private fun QuickVolumePanelModal(
         .filter { it.isPlaying || it.pinned }
         .sortedByDescending { it.isPlaying }
         .take(config.maxPinnedInQuickPanel.coerceIn(3, 8))
+    var sceneMenuOpen by remember { mutableStateOf(false) }
     val activeScene = config.scenes.firstOrNull { it.id == (config.tempScene?.sceneId ?: config.activeSceneId) }
 
     Box(
@@ -825,35 +861,65 @@ private fun QuickVolumePanelModal(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    dev.questui.QuestDropdownButton(
-                        label = activeScene?.name ?: "切换场景",
-                        size = dev.questui.QuestDropdownSize.Small,
-                        onClick = onSwitchScene
-                    )
+                    Box {
+                        dev.questui.QuestDropdownButton(
+                            label = activeScene?.name ?: "切换场景",
+                            size = dev.questui.QuestDropdownSize.Small,
+                            onClick = { sceneMenuOpen = true }
+                        )
+                        SpatialDropdownMenu(sceneMenuOpen, { sceneMenuOpen = false }) {
+                            config.scenes.forEach { scene ->
+                                OmniVisionMenuRow(
+                                    label = scene.name,
+                                    checkmarkSlot = true,
+                                    checked = scene.id == activeScene?.id,
+                                    onClick = {
+                                        sceneMenuOpen = false
+                                        controller.activateScene(scene.id)
+                                    }
+                                )
+                            }
+                            if (config.scenes.isNotEmpty()) OmniVisionMenuDivider()
+                            OmniVisionMenuRow(label = "管理场景", showChevron = true, onClick = {
+                                sceneMenuOpen = false
+                                onSwitchScene()
+                            })
+                        }
+                    }
                     VisionCircleGlassButton("关闭", onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(18.dp))
                     }
                 }
             }
-            VisionGroup {
-                VisionSliderTableRow(
-                    title = "系统媒体音量",
-                    valueLabel = "${runtime.systemMediaVolumePercent}%",
-                    value = runtime.systemMediaVolumePercent.toFloat(),
-                    valueRange = 0f..100f,
-                    showDivider = items.isNotEmpty(),
-                    onValueChange = { controller.setSystemMediaVolume(it.roundToInt()) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactVolumeOverlayRow(
+                    packageName = null,
+                    label = "系统媒体",
+                    volumePercent = runtime.systemMediaVolumePercent,
+                    muted = runtime.systemMediaVolumePercent <= 0,
+                    isPlaying = false,
+                    highlighted = false,
+                    sliderStep = config.sliderStep,
+                    fallbackIcon = Icons.Rounded.Speaker,
+                    fallbackTint = VisionTokens.TextPrimary,
+                    onVolumeChange = { controller.setSystemMediaVolume(it) },
+                    onToggleMute = {
+                        val cur = runtime.systemMediaVolumePercent
+                        controller.setSystemMediaVolume(if (cur > 0) 0 else 50)
+                    }
                 )
-                items.forEachIndexed { idx, eff ->
+                items.forEach { eff ->
                     val label = appLabelMap[eff.packageName] ?: eff.packageName
-                    VisionSliderTableRow(
-                        title = label,
-                        subtitle = eff.applyStatus.label,
-                        valueLabel = "${eff.displayVolume}%",
-                        value = eff.displayVolume.toFloat(),
-                        valueRange = 0f..100f,
-                        showDivider = idx < items.lastIndex,
-                        onValueChange = { controller.setAppVolume(eff.packageName, label, it.roundToInt()) }
+                    CompactVolumeOverlayRow(
+                        packageName = eff.packageName,
+                        label = label,
+                        volumePercent = eff.effectiveVolume,
+                        muted = eff.effectiveMuted,
+                        isPlaying = eff.isPlaying,
+                        highlighted = false,
+                        sliderStep = config.sliderStep,
+                        onVolumeChange = { controller.setAppVolume(eff.packageName, label, it) },
+                        onToggleMute = { controller.toggleAppMute(eff.packageName, label) }
                     )
                 }
             }

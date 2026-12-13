@@ -88,7 +88,14 @@ class ShizukuPairingService : Service() {
                 val controller = (application as OmniQuestApplication).container.shizuku
                 val targetPort = port.takeIf { it in 1..65535 } ?: controller.discoverPort(pairing = true)
                 controller.pairWireless(targetPort, code)
-                "配对完成，可回到 Shizuku 专区启动服务。"
+                try {
+                    controller.startAfterPairing(targetPort)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ShizukuPairingService", "Paired but service launch failed", e)
+                    "无线调试已配对，启动未完成。 ${e.message.orEmpty()}"
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LinkageError) {

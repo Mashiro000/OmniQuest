@@ -86,6 +86,10 @@ class PhoneCastController(
 
     private val sessions = ConcurrentHashMap<String, ScrcpySession>()
     @Volatile private var audioOwnerId: String? = null
+    private val singleAppCompatLock = Mutex()
+    private data class SavedGlobalSettings(val forceResizable: String?, val enableFreeform: String?)
+    @Volatile private var singleAppCompatApplied: Boolean = false
+    @Volatile private var savedSingleAppCompat: SavedGlobalSettings? = null
     private val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     @Volatile private var lastSyncedClipboardText: String = ""
     @Volatile private var manualDisconnectRequested: Boolean = false
@@ -106,6 +110,12 @@ class PhoneCastController(
                         val wasConnected = _runtime.value.connected
                         if (wasConnected) {
                             closeAllSessions(silent = true)
+                            scope.launch {
+                                singleAppCompatLock.withLock {
+                                    singleAppCompatApplied = false
+                                    savedSingleAppCompat = null
+                                }
+                            }
                             _runtime.update {
                                 it.copy(
                                     connected = false,
@@ -600,10 +610,14 @@ class PhoneCastController(
         manualDisconnectRequested = true
         autoReconnectJob?.cancel()
         monitorJob?.cancel()
-        if (_config.value.lockPhoneOnDisconnect && adbClient.isConnected) {
+        val wasConnected = adbClient.isConnected
+        if (wasConnected && (_config.value.lockPhoneOnDisconnect || singleAppCompatApplied)) {
             scope.launch {
-                runCatching { adbClient.execShell("input keyevent 223") }
+                if (_config.value.lockPhoneOnDisconnect) {
+                    runCatching { adbClient.execShell("input keyevent 223") }
+                }
                 closeAllSessions(silent = true)
+                restoreSingleAppCompatSettings()
                 adbClient.disconnect()
             }
         } else {
@@ -965,6 +979,20 @@ class PhoneCastController(
             launchWindowActivity(launcherContext, existing.sessionId)
             return
         }
+        launchWindowActivity(launcherContext, createPhoneAppSession(app).sessionId)
+    }
+
+    @Synchronized
+    internal fun openSpatialPhoneSession(packageName: String, mirror: Boolean): ScrcpySession {
+        check(adbClient.isConnected) { "请先连接手机" }
+        return if (mirror) createMirrorSession() else {
+            val app = _runtime.value.remoteApps.firstOrNull { it.packageName == packageName }
+                ?: error("手机应用已不在当前设备的应用列表中")
+            createPhoneAppSession(app)
+        }
+    }
+
+    private fun createPhoneAppSession(app: PhoneAppInfo): ScrcpySession {
         enforceMaxSessions()
         val cfg = _config.value
         val profile = cfg.appProfiles[app.packageName]
@@ -978,7 +1006,8 @@ class PhoneCastController(
             configProvider = { _config.value },
             ownsPhoneAudio = { it == audioOwnerId },
             onRemoteClipboard = ::handleRemoteClipboard,
-            onSessionError = ::handleSessionError
+            onSessionError = ::handleSessionError,
+            beforeSingleAppStart = ::ensureSingleAppCompatSettings
         )
         sessions[session.sessionId] = session
         if (audioOwnerId == null && session.mode != PhoneSessionMode.CAMERA_PIP) {
@@ -990,7 +1019,7 @@ class PhoneCastController(
             initialMuted = profile?.muted ?: false
         )
         publishSessionSummaries()
-        launchWindowActivity(launcherContext, session.sessionId)
+        return session
     }
 
     @Synchronized
@@ -1005,6 +1034,11 @@ class PhoneCastController(
             launchMirrorWindowActivity(launcherContext, existing.sessionId)
             return
         }
+        launchMirrorWindowActivity(launcherContext, createMirrorSession().sessionId)
+    }
+
+    private fun createMirrorSession(): ScrcpySession {
+        enforceMaxSessions()
         val deviceName = _runtime.value.activeDevice?.model ?: "手机主屏"
         val session = ScrcpySession(
             packageName = "",
@@ -1023,7 +1057,7 @@ class PhoneCastController(
         }
         session.start()
         publishSessionSummaries()
-        launchMirrorWindowActivity(launcherContext, session.sessionId)
+        return session
     }
 
     @Synchronized
@@ -1123,6 +1157,9 @@ class PhoneCastController(
             audioOwnerId = successor?.sessionId
             if (_config.value.audioEnabled) successor?.restartStream()
         }
+        if (sessions.values.none { it.mode == PhoneSessionMode.SINGLE_APP }) {
+            scope.launch { restoreSingleAppCompatSettings() }
+        }
         publishSessionSummaries()
     }
 
@@ -1132,8 +1169,61 @@ class PhoneCastController(
         sessions.clear()
         audioOwnerId = null
         all.forEach { it.close() }
+        scope.launch { restoreSingleAppCompatSettings() }
         publishSessionSummaries()
         if (!silent) showToast("已关闭全部手机应用窗口")
+    }
+
+    private fun parseGlobalSettingValue(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+        return trimmed.takeIf { it.matches(Regex("""[A-Za-z0-9_.-]+""")) }
+    }
+
+    private suspend fun ensureSingleAppCompatSettings() {
+        singleAppCompatLock.withLock {
+            if (singleAppCompatApplied || !adbClient.isConnected) return
+            val origResizable = parseGlobalSettingValue(
+                adbClient.execShell("settings get global force_resizable_activities", 4_000L).getOrNull()
+            )
+            val origFreeform = parseGlobalSettingValue(
+                adbClient.execShell("settings get global enable_freeform_support", 4_000L).getOrNull()
+            )
+            savedSingleAppCompat = SavedGlobalSettings(origResizable, origFreeform)
+            singleAppCompatApplied = true
+            if (origResizable != "1") {
+                adbClient.execShell("settings put global force_resizable_activities 1", 4_000L)
+                    .onFailure { Log.w(TAG, "Failed to set force_resizable_activities=1: ${it.message}") }
+            }
+            if (origFreeform != "1") {
+                adbClient.execShell("settings put global enable_freeform_support 1", 4_000L)
+                    .onFailure { Log.w(TAG, "Failed to set enable_freeform_support=1: ${it.message}") }
+            }
+        }
+    }
+
+    private suspend fun restoreSingleAppCompatSettings() {
+        singleAppCompatLock.withLock {
+            if (!singleAppCompatApplied) return
+            if (sessions.values.any { it.mode == PhoneSessionMode.SINGLE_APP }) return
+            val saved = savedSingleAppCompat
+            singleAppCompatApplied = false
+            savedSingleAppCompat = null
+            if (!adbClient.isConnected) return
+            restoreGlobalSetting("force_resizable_activities", saved?.forceResizable)
+            restoreGlobalSetting("enable_freeform_support", saved?.enableFreeform)
+        }
+    }
+
+    private suspend fun restoreGlobalSetting(key: String, originalValue: String?) {
+        if (originalValue == "1") return
+        val cmd = if (originalValue == null) {
+            "settings delete global $key"
+        } else {
+            "settings put global $key $originalValue"
+        }
+        adbClient.execShell(cmd, 4_000L)
+            .onFailure { Log.w(TAG, "Failed to restore global setting $key: ${it.message}") }
     }
 
     private fun handleSessionError(error: String) {

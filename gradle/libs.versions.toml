@@ -70,6 +70,7 @@ haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
 metavrx-bom = { module = "com.meta.metavrx:metavrx-bom", version.ref = "metavrxBom" }
 metavrx-layout-compose = { module = "com.meta.metavrx.layout:layout-compose-compat" }
 metavrx-layout-window-compose = { module = "com.meta.metavrx.layout:layout-window-compose-compat" }
+metavrx-uiset-compose = { module = "com.meta.metavrx.uiset:uiset-compose-compat" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

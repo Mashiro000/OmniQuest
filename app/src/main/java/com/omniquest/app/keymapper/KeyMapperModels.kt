@@ -49,6 +49,18 @@ enum class KeyActionType(
     val category: ActionCategory,
     val requiredPermissionHint: String = "无障碍服务"
 ) {
+    OPEN_HOME("打开 OmniQuest 主屏幕", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_LINK("打开 OmniLink", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_BOOST("打开 OmniBoost", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_TOOL("打开指定工具", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_SETTINGS("打开设置中心", ActionCategory.AUTOMATION, "基础能力"),
+    STOP_CAST("停止当前投屏", ActionCategory.AUTOMATION, "基础能力"),
+    START_MONITOR("开启性能监控 HUD", ActionCategory.AUTOMATION, "基础能力"),
+    STOP_MONITOR("关闭性能监控 HUD", ActionCategory.AUTOMATION, "基础能力"),
+    SWITCH_SCENE("切换配置", ActionCategory.AUTOMATION, "基础能力"),
+    APP_SHORTCUT("启动应用快捷方式", ActionCategory.APP, "快捷方式宿主权限"),
+    ACTIVITY_INTENT("打开公开 Intent", ActionCategory.AUTOMATION, "基础能力"),
+
     // 系统
     GLOBAL_BACK("返回", ActionCategory.SYSTEM, "无障碍服务"),
     GLOBAL_HOME("主页", ActionCategory.SYSTEM, "无障碍服务"),
@@ -67,6 +79,7 @@ enum class KeyActionType(
     VOLUME_UP("增大音量", ActionCategory.MEDIA, "基础能力"),
     VOLUME_DOWN("减小音量", ActionCategory.MEDIA, "基础能力"),
     VOLUME_MUTE_TOGGLE("静音切换", ActionCategory.MEDIA, "基础能力"),
+    TOGGLE_VOLUME_PANEL("切换独立音量面板", ActionCategory.MEDIA, "基础能力"),
 
     // 设备
     TOGGLE_FLASHLIGHT("手电筒", ActionCategory.DEVICE, "闪光灯硬件"),
@@ -84,10 +97,11 @@ enum class KeyActionType(
     // 自动化
     DELAY("延时等待", ActionCategory.AUTOMATION, "基础能力"),
     RUN_MACRO("调用宏", ActionCategory.AUTOMATION, "基础能力"),
-    OPEN_ACTION_MENU("打开动作菜单", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_ACTION_MENU("打开快捷面板", ActionCategory.AUTOMATION, "基础能力"),
     SEND_INTENT("发送 Intent 广播", ActionCategory.AUTOMATION, "Shizuku / 基础能力"),
     SHELL_COMMAND("执行 Shell 命令", ActionCategory.AUTOMATION, "Shizuku"),
-    BLOCK_KEY("屏蔽原按键（无操作）", ActionCategory.AUTOMATION, "无障碍服务")
+    BLOCK_KEY("屏蔽原按键（无操作）", ActionCategory.AUTOMATION, "无障碍服务"),
+    UNAVAILABLE("未知动作", ActionCategory.AUTOMATION, "目标不可用")
 }
 
 /** 单步执行动作配置（支持规则动作列表、我的动作库、宏步骤、动作菜单复用）。 */
@@ -105,19 +119,25 @@ data class KeyActionSpec(
     val brightnessDelta: Int = 25,
     val macroId: String = "",
     val menuId: String = "",
-    val continueOnError: Boolean = true
+    val continueOnError: Boolean = true,
+    val sceneTargetId: String = "",
+    val intentExtras: String = "",
+    val shortcutId: String = "",
+    val unknownActionId: String = ""
 ) {
     fun summary(): String = when (actionType) {
         KeyActionType.SIMULATE_KEY -> "发送 ${KeyCodeCatalog.formatTriggerKeys(targetKeyCodes)}"
         KeyActionType.LAUNCH_APP -> "打开 ${targetAppLabel.ifBlank { targetPackage.ifBlank { "未选应用" } }}"
+        KeyActionType.APP_SHORTCUT -> "快捷方式 · $targetPackage / $shortcutId"
         KeyActionType.OPEN_URL -> "打开链接 ${textOrUrl.take(24).ifBlank { "未填写" }}"
         KeyActionType.INPUT_TEXT -> "输入文本「${textOrUrl.take(18)}」"
         KeyActionType.DELAY -> "延时 ${delayMs}ms"
         KeyActionType.RUN_MACRO -> "调用宏"
-        KeyActionType.OPEN_ACTION_MENU -> "呼出动作菜单"
+        KeyActionType.OPEN_ACTION_MENU -> "打开快捷面板"
         KeyActionType.SEND_INTENT -> "Intent ${intentAction.take(24).ifBlank { "未填写" }}"
         KeyActionType.SHELL_COMMAND -> "Shell: ${shellCommand.take(22).ifBlank { "未填写" }}"
         KeyActionType.ADJUST_BRIGHTNESS -> if (brightnessDelta >= 0) "亮度 +${brightnessDelta}" else "亮度 ${brightnessDelta}"
+        KeyActionType.UNAVAILABLE -> "未知动作 · $unknownActionId"
         else -> actionType.label
     }
 }
@@ -129,12 +149,21 @@ enum class ConditionMatchMode(val label: String) {
     ANY("任一满足")
 }
 
+/** 全局应用过滤模式。 */
+@Serializable
+enum class GlobalAppFilterMode(val label: String) {
+    ALL("全部应用"),
+    BLACKLIST("黑名单"),
+    WHITELIST("白名单")
+}
+
 /** 规则生效范围。 */
 @Serializable
 enum class KeyScopeMode(val label: String) {
     GLOBAL("不限应用"),
-    ONLY_APPS("仅指定应用"),
-    EXCLUDE_APPS("排除指定应用")
+    ONLY_APPS("白名单（仅所选应用）"),
+    EXCLUDE_APPS("黑名单（排除所选应用）"),
+    OMNIQUEST_ONLY("仅 OmniQuest")
 }
 
 @Serializable
@@ -171,6 +200,7 @@ data class RuleConditions(
     val matchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val scopeMode: KeyScopeMode = KeyScopeMode.GLOBAL,
     val scopePackages: List<String> = emptyList(),
+    val includeSystemHome: Boolean = true,
     val inputDeviceIds: List<String> = emptyList(),
     val screenState: ScreenCondition = ScreenCondition.ANY,
     val lockState: LockCondition = LockCondition.ANY,
@@ -186,6 +216,7 @@ data class RuleConditions(
             KeyScopeMode.GLOBAL -> Unit
             KeyScopeMode.ONLY_APPS -> parts += "仅 ${scopePackages.size} 个应用"
             KeyScopeMode.EXCLUDE_APPS -> parts += "排除 ${scopePackages.size} 个应用"
+            KeyScopeMode.OMNIQUEST_ONLY -> parts += scopeMode.label
         }
         if (inputDeviceIds.isNotEmpty()) parts += "指定 ${inputDeviceIds.size} 台设备"
         if (screenState != ScreenCondition.ANY) parts += screenState.label
@@ -218,6 +249,7 @@ data class KeyMappingRule(
     val customDoublePressMs: Long? = null,
     val priority: Int = 50,
     val stopPropagation: Boolean = true,
+    val forceEnabled: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis()
 ) {
     fun displayTitle(): String {
@@ -259,7 +291,9 @@ data class KeyScene(
     val autoTimeEnabled: Boolean = false,
     val autoStartHour: Int = 9,
     val autoEndHour: Int = 22,
-    val isBuiltIn: Boolean = false
+    val isBuiltIn: Boolean = false,
+    val enabled: Boolean = true,
+    val holdLayerKeyCode: Int? = null
 )
 
 /** 动作库：我的动作（3.1）。 */
@@ -343,7 +377,7 @@ data class InputDeviceRecord(
 /** 按键映射全局持久化配置。 */
 @Serializable
 data class KeyMapperConfig(
-    val masterEnabled: Boolean = false,
+    val masterEnabled: Boolean = true,
     val paused: Boolean = false,
     val activeSceneId: String = KeyMappingRule.SCENE_GLOBAL_ID,
     val manualSceneOverride: Boolean = false,
@@ -352,7 +386,10 @@ data class KeyMapperConfig(
     val doublePressDelayMs: Long = 280L,
     val repeatIntervalMs: Long = 160L,
     val defaultKeyBehavior: KeyBehaviorMode = KeyBehaviorMode.INTERCEPT_ON_MATCH,
+    val appFilterMode: GlobalAppFilterMode = GlobalAppFilterMode.ALL,
     val globalExcludedPackages: List<String> = emptyList(),
+    val globalIncludedPackages: List<String> = emptyList(),
+    val allowTriggerOnSystemHome: Boolean = true,
     val hapticFeedback: Boolean = true,
     val showTriggerToast: Boolean = false,
     val compactListDensity: Boolean = false,
@@ -365,7 +402,9 @@ data class KeyMapperConfig(
     val macros: List<KeyMacro> = defaultMacros(),
     val actionMenus: List<KeyActionMenu> = defaultActionMenus(),
     val devices: List<InputDeviceRecord> = emptyList(),
-    val recentActionTypes: List<KeyActionType> = emptyList()
+    val recentActionTypes: List<KeyActionType> = emptyList(),
+    val formatVersion: Int = 1,
+    val preferredSceneId: String = KeyMappingRule.SCENE_GLOBAL_ID
 ) {
     companion object {
         fun defaultScenes(): List<KeyScene> = listOf(
@@ -463,7 +502,10 @@ data class DetectedKeyEvent(
     val actionLabel: String,
     val isRepeat: Boolean,
     val deviceId: String,
-    val deviceName: String
+    val deviceName: String,
+    val source: Int = 0,
+    val scanCode: Int = 0,
+    val eventSource: String = "Accessibility"
 )
 
 /** 实时测试链路追踪（5.1 实时测试）。 */
@@ -498,7 +540,13 @@ data class BackupImportPreview(
     val menusCount: Int,
     val savedActionsCount: Int,
     val duplicateRuleNames: List<String>,
-    val rawJson: String
+    val rawJson: String,
+    val newRuleCount: Int,
+    val conflicts: List<String>,
+    val unknownActions: List<String>,
+    val missingPackages: List<String>,
+    val profiles: List<KeyScene>,
+    val protectedBindings: List<String> = emptyList()
 )
 
 /** 运行时服务状态。 */
@@ -515,7 +563,9 @@ data class KeyMapperRuntimeState(
     val dryRunEnabled: Boolean = false,
     val dryRunExecuteActions: Boolean = false,
     val dryRunTargetRuleId: String? = null,
-    val lastAuthMessage: String? = null
+    val lastAuthMessage: String? = null,
+    val layerSceneId: String? = null,
+    val privilegedGamepadMonitorActive: Boolean = false
 ) {
     val fullyActive: Boolean
         get() = accessibilityEnabled && serviceConnected

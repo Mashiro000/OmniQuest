@@ -8,7 +8,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 
+internal const val HomeUsageWindowDays = 30
+
+internal enum class HomeIconOrder(val en: String, val zh: String) {
+    MANUAL("Manual", "手动排列"),
+    NAME_ASCENDING("Name (A–Z)", "名称升序"),
+    NAME_DESCENDING("Name (Z–A)", "名称降序"),
+    FOLDERS_FIRST("Folders first", "文件夹优先"),
+    USAGE("By usage", "使用情况"),
+}
+
 internal enum class HomeMenuOption(val key: String, val default: Int, val range: IntRange) {
+    ICON_ORDER("home_icon_order", 0, HomeIconOrder.entries.indices),
+    SHOW_DROP_GUIDES("home_show_drop_guides", 0, 0..1),
+    LOCK_LAYOUT("home_lock_layout", 0, 0..1),
+    FOLDER_DRAG_MARGIN("home_folder_drag_margin_dp", 48, 24..96),
+    DRAG_REBOUND("home_drag_rebound_percent", 55, 0..100),
     SYSTEM_APPS("show_system_apps", 0, 0..1),
     QUICK_TUNING("show_quick_debug", 0, 0..1),
     RAIL_OPACITY("home_rail_opacity_percent", 100, 0..100),

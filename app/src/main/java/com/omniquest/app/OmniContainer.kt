@@ -54,12 +54,31 @@ class OmniContainer(private val appContext: Context) {
     val commandGateway: QuestCommandGateway = QuestCommandGateway(shellBackend)
     internal val installerX = com.omniquest.app.installerx.InstallerXController(appContext, shizuku, commandGateway)
     internal val keyMapper = com.omniquest.app.keymapper.KeyMapperController(appContext, appScope, shizuku, commandGateway)
+    internal val accessibilityManager = com.omniquest.app.accessibility.AccessibilityManagerController(
+        context = appContext,
+        scope = appScope,
+        shizuku = shizuku,
+        commandGateway = commandGateway
+    )
+    internal val omniGuard = com.omniquest.app.omniguard.OmniGuardController(
+        context = appContext,
+        scope = appScope,
+        shizuku = shizuku,
+        commandGateway = commandGateway
+    )
+
+    // AppVolumeController polls this state from its initializer.
+    private val _foregroundPackage = MutableStateFlow("")
+    val foregroundPackage: StateFlow<String> = _foregroundPackage.asStateFlow()
+
     internal val appVolume = com.omniquest.app.appvolume.AppVolumeController(
         context = appContext,
         scope = appScope,
         shizuku = shizuku,
         commandGateway = commandGateway,
-        foregroundPackageProvider = { keyMapper.runtimeState.value.foregroundPackage }
+        foregroundPackageProvider = {
+            _foregroundPackage.value.ifBlank { keyMapper.runtimeState.value.foregroundPackage }
+        }
     )
     val capabilityService: DeviceCapabilityAndPermissionService =
         DeviceCapabilityAndPermissionService(appContext, commandGateway)
@@ -91,6 +110,16 @@ class OmniContainer(private val appContext: Context) {
 
     private val _latestTelemetry = MutableStateFlow(DeviceTelemetry())
     val latestTelemetry: StateFlow<DeviceTelemetry> = _latestTelemetry.asStateFlow()
+
+    fun publishForegroundPackage(packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isBlank()) return
+        _foregroundPackage.value = pkg
+        keyMapper.onForegroundPackageChanged(pkg)
+        qgo.onForegroundPackageChanged(pkg)
+        accessibilityManager.onForegroundPackageChanged(pkg)
+        omniGuard.onForegroundPackageChanged(pkg)
+    }
 
     val castActive = MutableStateFlow(false)
     val castError = MutableStateFlow<String?>(null)
@@ -130,6 +159,7 @@ class OmniContainer(private val appContext: Context) {
             OmniSeedData.seedIfEmpty(database, staticInfo.questModel)
             refreshTelemetryOnce()
         }
+        appScope.launch { shizuku.observeLocalAdbAutoStart() }
         appScope.launch {
             shizuku.status.collect { status ->
                 if (status.connected) {
@@ -230,5 +260,11 @@ class OmniQuestApplication : dev.izumi.appopsnext.AppOpsNextApplication() {
         // 外部导航窗口的 XR 能力判定需要 Context（system feature 查询），
         // 它跑在另一个 Activity 里拿不到 ViewModel，只能从这里注入。
         QuestNavState.appContext = applicationContext
+        val selectedIme = android.provider.Settings.Secure.getString(
+            contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD
+        )
+        if (selectedIme?.substringBefore('/') == packageName) {
+            container.appScope.launch { dev.questui.QuestInputMethodService.warmUpChineseInput(applicationContext) }
+        }
     }
 }

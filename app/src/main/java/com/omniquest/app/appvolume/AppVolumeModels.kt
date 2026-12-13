@@ -203,6 +203,7 @@ data class AppVolumeConfig(
     val logRetentionHours: Int = 24,
     val maxPinnedInQuickPanel: Int = 6,
     val enableQuickPanelHint: Boolean = true,
+    val overlayAutoHideSeconds: Int = 6,
     val channelBalance: Float = 0f,
     val eqPreset: String = "标准",
     val profiles: Map<String, AppAudioProfile> = emptyMap(),

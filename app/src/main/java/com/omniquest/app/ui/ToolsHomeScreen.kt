@@ -1,5 +1,6 @@
 package com.omniquest.app.ui
 
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -23,6 +24,7 @@ import android.view.MotionEvent
 import android.view.SurfaceControl
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -30,6 +32,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -52,9 +56,15 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -114,6 +124,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.omniquest.app.homescreen.HomeAppCatalog
 import com.omniquest.app.homescreen.LayeredIcon
 import com.omniquest.app.homescreen.rememberIconLift
 import com.omniquest.app.MainActivity
@@ -159,6 +170,7 @@ private data class ToolHomeEntry(
     val adaptivePalette: ToolPalette? = null,
     val foregroundVector: ImageVector? = null,
     val opensMainSection: Boolean = false,
+    val externalIcon: ImageBitmap? = null,
     val onOpen: (Context) -> Unit
 )
 
@@ -167,21 +179,10 @@ private val toolPalettes: Map<String, ToolPalette> = mapOf(
     "qgo" to ToolPalette(Color(0xFFFF9F0A), Color(0xFFFF5E3A), Color(0xFF9C1F0E)),
     "phonecast" to ToolPalette(Color(0xFF38BDF8), Color(0xFF2563EB), Color(0xFF1E3A8A)),
     "keymapper" to ToolPalette(Color(0xFFAF52DE), Color(0xFF7B2CBF), Color(0xFF3C096C)),
+    "accessibility" to ToolPalette(Color(0xFF34D399), Color(0xFF059669), Color(0xFF064E3B)),
+    "omniguard" to ToolPalette(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFF0C4A6E)),
     "appvolume" to ToolPalette(Color(0xFF00C7BE), Color(0xFF0A84FF), Color(0xFF004080)),
-    "toolbox" to ToolPalette(Color(0xFF4A90E2), Color(0xFF2B6CB0), Color(0xFF1A365D)),
-    "terminal" to ToolPalette(Color(0xFF3E4C59), Color(0xFF27323A), Color(0xFF141A1F)),
-    "automation" to ToolPalette(Color(0xFFFFB340), Color(0xFFE07A18), Color(0xFF9C4706)),
-    "controlcenter" to ToolPalette(Color(0xFF64D2FF), Color(0xFF0A84FF), Color(0xFF004999)),
-    "widgets" to ToolPalette(Color(0xFFBF5AF2), Color(0xFF8944AB), Color(0xFF4D1E6B)),
-    "ai" to ToolPalette(Color(0xFF5E5CE6), Color(0xFF3634A3), Color(0xFF1E1C6B)),
-    "devices" to ToolPalette(Color(0xFF34C759), Color(0xFF248A3D), Color(0xFF125222)),
-    "cast" to ToolPalette(Color(0xFFFF6482), Color(0xFFD7264D), Color(0xFF8A102B)),
-    "remote" to ToolPalette(Color(0xFF5AC8FA), Color(0xFF1C7ED6), Color(0xFF0F4C81)),
-    "pair" to ToolPalette(Color(0xFF30B0C7), Color(0xFF197A8C), Color(0xFF0C4854)),
-    "transfer" to ToolPalette(Color(0xFF32D74B), Color(0xFF1E9E36), Color(0xFF0E5E1E)),
-    "clipboard" to ToolPalette(Color(0xFFFF9F0A), Color(0xFFD97706), Color(0xFF8F4700)),
-    "input" to ToolPalette(Color(0xFF7D7AFF), Color(0xFF4E4BD6), Color(0xFF2C298C)),
-    "desktop" to ToolPalette(Color(0xFF66D4CF), Color(0xFF2A9D8F), Color(0xFF165B53))
+    "omnifiles" to ToolPalette(Color(0xFF72D2FF), Color(0xFF289DF2), Color(0xFF0E68B5))
 )
 
 private fun Drawable.rasterAdaptiveLayer(inset: Int): ImageBitmap {
@@ -312,32 +313,38 @@ internal fun rememberHomeShortcutIcon(toolId: String, vector: ImageVector): AppI
 
 @Composable
 private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEntry>> {
+    val keyMapperLabel = androidx.compose.ui.res.stringResource(com.omniquest.app.R.string.omnikey_name)
     val sections = remember { TopLevelCategory.Tools.subNav.associateBy(SubNav::id) }
 
-    val primaryEntries = remember(sections, includeLauncher) {
+    val primaryEntries = remember(sections, includeLauncher, keyMapperLabel) {
         listOf(
-            // 1. Shizuku (original repo 2-layer icon)
+            // 第一排（4）：系统与权限核心
             ToolHomeEntry(
                 id = "shizuku",
                 label = "Shizuku",
                 drawableLayers = R.drawable.ic_tool_shizuku_background to R.drawable.ic_tool_shizuku_foreground,
                 onOpen = { openToolWindow(it, "shizuku") }
             ),
-            // 2. InstallerX (original repo 2-layer icon)
             ToolHomeEntry(
                 id = "installerx",
                 label = "InstallerX",
                 drawableLayers = R.drawable.ic_tool_installerx_background to R.drawable.ic_tool_installerx,
                 onOpen = { openToolWindow(it, "installerx") }
             ),
-            // 3. AppOpsNext (original repo 2-layer icon)
             ToolHomeEntry(
                 id = "appops",
                 label = "AppOpsNext",
                 drawableLayers = R.drawable.ic_tool_appops_background to R.drawable.ic_tool_appops_foreground,
                 onOpen = { openToolWindow(it, "appops") }
             ),
-            // 4. OmniBoost 智擎（独立工具窗口）
+            ToolHomeEntry(
+                id = "accessibility",
+                label = "无障碍管理",
+                adaptivePalette = toolPalettes["accessibility"] ?: ToolPalette(Color(0xFF34D399), Color(0xFF059669), Color(0xFF064E3B)),
+                foregroundVector = sections["accessibility"]?.icon ?: Icons.Rounded.AccessibilityNew,
+                onOpen = { openToolWindow(it, "accessibility") }
+            ),
+            // 第二排（5）：性能与日常工具
             ToolHomeEntry(
                 id = "qgo",
                 label = "OmniBoost",
@@ -345,7 +352,6 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
                 foregroundVector = sections["qgo"]?.icon,
                 onOpen = { openToolWindow(it, "qgo") }
             ),
-            // 5. OmniLink 手机投屏（独立工具窗口）
             ToolHomeEntry(
                 id = "phonecast",
                 label = "OmniLink",
@@ -353,15 +359,13 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
                 foregroundVector = sections["phonecast"]?.icon,
                 onOpen = { openToolWindow(it, "phonecast") }
             ),
-            // 5. 按键映射（独立工具窗口）
             ToolHomeEntry(
-                id = "keymapper",
-                label = "按键映射",
-                adaptivePalette = toolPalettes["keymapper"] ?: ToolPalette(Color(0xFFAF52DE), Color(0xFF7B2CBF), Color(0xFF3C096C)),
-                foregroundVector = sections["keymapper"]?.icon,
-                onOpen = { openToolWindow(it, "keymapper") }
+                id = "omnifiles",
+                label = "文件管理",
+                adaptivePalette = toolPalettes["omnifiles"] ?: ToolPalette(Color(0xFF72D2FF), Color(0xFF289DF2), Color(0xFF0E68B5)),
+                foregroundVector = Icons.Rounded.Folder,
+                onOpen = { openToolWindow(it, "omnifiles") }
             ),
-            // 5. 应用音量（独立工具窗口）
             ToolHomeEntry(
                 id = "appvolume",
                 label = "应用音量",
@@ -369,38 +373,53 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
                 foregroundVector = sections["appvolume"]?.icon,
                 onOpen = { openToolWindow(it, "appvolume") }
             ),
-            // 6. Omni启动器（visionOS 空间主屏幕独立窗口）
+            ToolHomeEntry(
+                id = "keymapper",
+                label = keyMapperLabel,
+                adaptivePalette = toolPalettes["keymapper"] ?: ToolPalette(Color(0xFFAF52DE), Color(0xFF7B2CBF), Color(0xFF3C096C)),
+                foregroundVector = sections["keymapper"]?.icon,
+                onOpen = { openToolWindow(it, "keymapper") }
+            ),
+            // 第三排（3+）：守护、空间扩展与外部工具
+            ToolHomeEntry(
+                id = "omniguard",
+                label = "智域守护",
+                adaptivePalette = toolPalettes["omniguard"] ?: ToolPalette(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFF0C4A6E)),
+                foregroundVector = sections["omniguard"]?.icon ?: Icons.Rounded.Shield,
+                onOpen = { openToolWindow(it, "omniguard") }
+            ),
             ToolHomeEntry(
                 id = "homescreen",
                 label = "Omni启动器",
                 adaptivePalette = toolPalettes["homescreen"] ?: ToolPalette(Color(0xFF5AC8FA), Color(0xFF0A84FF), Color(0xFF1D3B8B)),
                 foregroundVector = sections["homescreen"]?.icon,
                 onOpen = { openToolWindow(it, "homescreen") }
+            ),
+            ToolHomeEntry(
+                id = "omnispace",
+                label = "OmniSpace HUD",
+                adaptivePalette = ToolPalette(Color(0xFF7DD3FC), Color(0xFF2563EB), Color(0xFF172554)),
+                foregroundVector = Icons.Rounded.AutoAwesome,
+                onOpen = ::openOmniSpaceHud,
             )
         ).filterNot { !includeLauncher && it.id == "homescreen" }
     }
 
-    val otherEntries = remember(sections) {
-        val orderedIds = listOf(
-            "toolbox", "terminal", "automation", "controlcenter", "widgets", "ai",
-            "devices", "cast", "remote", "pair", "transfer", "clipboard", "input", "desktop"
-        )
-        orderedIds.mapNotNull { id ->
-            val item = sections[id] ?: return@mapNotNull null
-            ToolHomeEntry(
-                id = id,
-                label = item.label,
-                adaptivePalette = toolPalettes[id] ?: ToolPalette(Color(0xFF4A90E2), Color(0xFF2B6CB0), Color(0xFF1A365D)),
-                foregroundVector = item.icon,
-                opensMainSection = true,
-                onOpen = { QuestNavState.navigate(TopLevelCategory.Tools, id) }
-            )
-        }
+    return remember(primaryEntries) {
+        primaryEntries.chunked(13)
     }
+}
 
-    // 第一页放独立移植/自研工具，其余系统工具从第二页起展示
-    return remember(primaryEntries, otherEntries) {
-        primaryEntries.chunked(13) + otherEntries.chunked(13)
+private fun openOmniSpaceHud(context: Context) {
+    val intent = Intent(Intent.ACTION_MAIN)
+        .setClassName("com.mashiro.omniquest.omnispace", "com.omniquest.omnispace.OmniSpaceHudActivity")
+        .addCategory("com.oculus.intent.category.VR")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        .putExtra("com.omniquest.omnispace.RETURN_PACKAGE", context.packageName)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, R.string.omnispace_install_required, Toast.LENGTH_LONG).show()
     }
 }
 
@@ -414,7 +433,10 @@ internal fun rememberHomeToolPages(): List<List<LaunchableApp>> {
             key(entry.id) {
                 val layers = entry.drawableLayers?.let { rememberDrawableAdaptiveLayers(it) }
                     ?: entry.foregroundVector?.let {
-                        rememberVectorAdaptiveLayers(entry.adaptivePalette ?: toolPalettes.getValue("toolbox"), it)
+                        rememberVectorAdaptiveLayers(
+                            entry.adaptivePalette ?: ToolPalette(Color(0xFF4A90E2), Color(0xFF2B6CB0), Color(0xFF1A365D)),
+                            it
+                        )
                     }
                 val iconLayers = layers?.let {
                     AppIconLayers(it.background, it.foreground)
@@ -496,18 +518,44 @@ internal fun ToolsHomeScreen() {
         }
     }
 
-    val pages = rememberToolCatalog(includeLauncher = true)
+    val builtInPages = rememberToolCatalog(includeLauncher = true)
+    val installed by HomeAppCatalog.apps.collectAsState()
+    val pages = remember(builtInPages, installed) {
+        val externalTools = installed.orEmpty().filter { it.isExternalTool }.map { app ->
+            ToolHomeEntry(
+                id = app.component.flattenToString(),
+                label = app.label,
+                shortLabel = app.shortLabel,
+                externalIcon = app.icon,
+                onOpen = { launcher ->
+                    try {
+                        app.launch(launcher)
+                    } catch (_: ActivityNotFoundException) {
+                        HomeAppCatalog.refresh()
+                        Toast.makeText(launcher, R.string.omni_external_tool_unavailable, Toast.LENGTH_SHORT).show()
+                    } catch (_: SecurityException) {
+                        HomeAppCatalog.refresh()
+                        Toast.makeText(launcher, R.string.omni_external_tool_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+        }
+        (builtInPages.flatten() + externalTools).chunked(13)
+    }
     val pager = rememberPagerState { pages.size.coerceAtLeast(1) }
     val scope = rememberCoroutineScope()
     val iconShape = remember { RoundedCornerShape(percent = ICON_CORNER_PERCENT) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val showStatusPill = mainActivity != null
+        val topStatusInset = if (showStatusPill) 46.dp else 0.dp
+        val contentHeight = (maxHeight - topStatusInset).coerceAtLeast(1.dp)
         val reserved = 32.dp
         val gridViewport = maxWidth.coerceAtMost(1280.dp)
         val width = (gridViewport - reserved * 2).coerceIn(150.dp, 1200.dp)
         val baseCell = width / 5
-        val baseRowHeight = (maxHeight * 0.285f).coerceIn(82.dp, 208.dp)
-        val pagerHeight = (maxHeight - if (pages.size > 1) 36.dp else 0.dp).coerceAtLeast(1.dp)
+        val baseRowHeight = (contentHeight * 0.285f).coerceIn(82.dp, 208.dp)
+        val pagerHeight = (contentHeight - if (pages.size > 1) 36.dp else 0.dp).coerceAtLeast(1.dp)
         val cell = baseCell
         val rowHeight = baseRowHeight.coerceAtMost(pagerHeight / 3)
         val maxIconSize = (baseCell * 0.68f).coerceIn(24.dp, 136.dp).coerceAtMost(baseRowHeight - 42.dp)
@@ -615,11 +663,20 @@ internal fun ToolsHomeScreen() {
             return floatArrayOf(opacity, scale, blurPx, tx, ty)
         }
 
+        if (showStatusPill) {
+            ToolsHomeStatusPill(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            )
+        }
+
         Column(
             Modifier
                 .align(Alignment.Center)
+                .padding(top = topStatusInset)
                 .fillMaxWidth()
-                .heightIn(max = maxHeight),
+                .heightIn(max = contentHeight),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val pagerModifier = Modifier
@@ -732,7 +789,14 @@ internal fun ToolsHomeScreen() {
                                                     lift = lift.progress,
                                                     lifted = lift.lifted,
                                                     allowSpatialLift = !pager.isScrollInProgress && page == pager.currentPage && !entranceActive
-                                                )
+                                                ) else if (entry.externalIcon != null) {
+                                                    Image(
+                                                        entry.externalIcon,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.fillMaxSize().clip(iconShape),
+                                                        filterQuality = FilterQuality.High,
+                                                    )
+                                                }
                                             }
                                             Box(
                                                 Modifier
@@ -1046,4 +1110,73 @@ private fun ToolHomeLabel(
         overflow = TextOverflow.Clip,
         onTextLayout = { if (!scrolling) overflows = it.didOverflowWidth }
     )
+}
+
+@Composable
+private fun ToolsHomeStatusPill(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val container = remember(context) { com.omniquest.app.OmniContainer.get(context) }
+    val shizukuStatus by container.shizuku.status.collectAsState()
+    val adbState by container.commandGateway.connectionState.collectAsState()
+    val telemetry by container.latestTelemetry.collectAsState()
+
+    val isPrivileged = shizukuStatus.connected || adbState == com.omniquest.core.model.AdbConnectionState.CONNECTED
+    val statusLabel = when {
+        shizukuStatus.connected -> "Shizuku 已连接"
+        adbState == com.omniquest.core.model.AdbConnectionState.CONNECTED -> "ADB 已连接"
+        else -> "特权未连接"
+    }
+    val dotColor = if (isPrivileged) Color(0xFF34D399) else Color(0xFFFBBF24)
+    val batteryText = if (telemetry.batteryPercent > 0) {
+        val bolt = if (telemetry.isCharging) "⚡" else ""
+        "$bolt${telemetry.batteryPercent}%"
+    } else "--"
+    val tempText = if (telemetry.batteryTempC > 0f) "%.1f°C".format(telemetry.batteryTempC) else "--"
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.White.copy(alpha = 0.10f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+            .clickable {
+                if (!isPrivileged) {
+                    openToolWindow(context, "shizuku")
+                } else {
+                    QuestNavState.select(TopLevelCategory.Overview)
+                }
+            }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = statusLabel,
+                color = Color.White.copy(alpha = 0.92f),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Text("·", color = Color.White.copy(alpha = 0.35f), style = MaterialTheme.typography.labelMedium)
+        Text(
+            text = "电量 $batteryText",
+            color = Color.White.copy(alpha = 0.80f),
+            style = MaterialTheme.typography.labelMedium
+        )
+        Text("·", color = Color.White.copy(alpha = 0.35f), style = MaterialTheme.typography.labelMedium)
+        Text(
+            text = tempText,
+            color = Color.White.copy(alpha = 0.80f),
+            style = MaterialTheme.typography.labelMedium
+        )
+    }
 }
