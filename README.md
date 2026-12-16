@@ -1,5 +1,11 @@
 # OmniQuest
 
+## OmniQuest 安装卸载助手
+
+**[下载 Windows 版](https://github.com/Mashiro000/OmniQuest/raw/refs/heads/main/tools/quest-helper/downloads/OmniQuest-Helper-Windows.zip)　·　[下载 macOS 版](https://github.com/Mashiro000/OmniQuest/raw/refs/heads/main/tools/quest-helper/downloads/OmniQuest-Helper-macOS.zip)**　·　[使用说明与连接排查](tools/quest-helper/README.md)
+
+**头显点不动？** 用数据线连接电脑，打开助手，先点「强制停止」保留数据。两个版本均内置 ADB，可离线卸载。首次连接需开启开发者模式并在头显内允许 USB 调试。
+
 [English](README.en.md) · 简体中文
 
 OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空间启动器。在一个界面里查看设备状态、管理游戏与应用、整理文件和下载、监控性能，也能打开专门为 Quest 适配的工具，把 Android 手机带进头显，或把 Quest 画面投到浏览器。

@@ -1,5 +1,11 @@
 # OmniQuest
 
+## OmniQuest USB installer & uninstaller
+
+**[Download for Windows](https://github.com/Mashiro000/OmniQuest/raw/refs/heads/main/tools/quest-helper/downloads/OmniQuest-Helper-Windows.zip)　·　[Download for macOS](https://github.com/Mashiro000/OmniQuest/raw/refs/heads/main/tools/quest-helper/downloads/OmniQuest-Helper-macOS.zip)**　·　[Guide (中文)](tools/quest-helper/README.md)
+
+**Quest clicks stopped working?** Connect over USB and choose **强制停止** to stop OmniQuest without deleting data. Both downloads include ADB. Developer mode and USB debugging authorization are required.
+
 English · [简体中文](README.md)
 
 OmniQuest is a headset management app and spatial launcher for **Meta Quest and Horizon OS**. Check device status, manage games and apps, organize files and downloads, and monitor performance from one interface. Quest-specific tools also let you use an Android phone from inside the headset or cast your Quest view to a browser.
