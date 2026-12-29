@@ -1,0 +1,34 @@
+{
+  "id": "omnilink",
+  "name": "OmniLink 传输与安装规则",
+  "version": "v1.3.0",
+  "updatedAt": "2026-12-18",
+  "changelog": "v2：保留已完成导入副本规则，继续要求传输完成与无活动引用证据。",
+  "minSchemaVersion": 2,
+  "rules": [
+    {
+      "id": "omnilink_completed_import",
+      "name": "OmniLink 已完成导入副本",
+      "version": 1,
+      "category": "TRANSFER_RESIDUE",
+      "root": "OMNILINK_IMPORTED_APPS",
+      "match": {
+        "extensions": [
+          "apk",
+          "apks",
+          "xapk",
+          "apkm"
+        ],
+        "minAgeHours": 24
+      },
+      "requires": [
+        "TRANSFER_COMPLETED",
+        "NO_ACTIVE_REFERENCE"
+      ],
+      "risk": "SAFE",
+      "description": "已完成手机导入的历史安装包副本",
+      "impact": "删除后如需再次安装可重新从手机端传输",
+      "enabled": true
+    }
+  ]
+}

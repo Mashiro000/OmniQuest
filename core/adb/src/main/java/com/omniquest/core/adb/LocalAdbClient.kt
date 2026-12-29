@@ -2,12 +2,22 @@ package com.omniquest.core.adb
 
 import com.omniquest.core.model.AdbConnectionState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -23,6 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * Connects directly to Quest's adbd TCP socket (e.g., 127.0.0.1:5555).
  */
 class LocalAdbClient(keyDir: File) : PrivilegedShellBackend {
+    private class AuthorizationRequiredException : IllegalStateException("本机 ADB 需重新授权")
+
     companion object {
         private const val A_CNXN = 0x4e584e43
         private const val A_AUTH = 0x48545541
@@ -59,57 +71,81 @@ class LocalAdbClient(keyDir: File) : PrivilegedShellBackend {
         get() = _connectionState.value == AdbConnectionState.CONNECTED && socket?.isConnected == true && socket?.isClosed == false
 
     override suspend fun connect(host: String, port: Int, timeoutMs: Int): Result<String> =
+        connectInternal(host, port, timeoutMs, allowPrompt = true)
+
+    suspend fun restoreLocal(port: Int): Result<String> =
+        connectInternal("127.0.0.1", port, 2500, allowPrompt = false)
+
+    val localPort: Int? get() = connectedPort.takeIf { isLocalConnection }
+
+    private suspend fun connectInternal(host: String, port: Int, timeoutMs: Int, allowPrompt: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             ioMutex.withLock {
+                if (!allowPrompt && isConnected) return@withLock if (isLocalConnection)
+                    Result.success("connected") else Result.failure(IllegalStateException("正在使用其他 ADB 连接"))
                 disconnectInternal()
                 connectedHost = host
                 connectedPort = port
                 _connectionState.value = AdbConnectionState.CONNECTING
                 _lastError.value = null
                 try {
-                    val s = Socket()
-                    socket = s
-                    s.tcpNoDelay = true
-                    s.connect(InetSocketAddress(host, port), timeoutMs)
-                    s.soTimeout = 15000
-                    input = DataInputStream(s.getInputStream())
-                    output = DataOutputStream(s.getOutputStream())
+                    closingConnectionOnCancellation {
+                        val s = Socket()
+                        socket = s
+                        s.tcpNoDelay = true
+                        s.connect(InetSocketAddress(host, port), timeoutMs)
+                        s.soTimeout = if (allowPrompt) 15000 else timeoutMs
+                        input = DataInputStream(s.getInputStream())
+                        output = DataOutputStream(s.getOutputStream())
 
-                    sendPacket(A_CNXN, A_VERSION, MAX_DATA, "host::features=shell_v2,cmd\u0000".toByteArray())
+                        sendPacket(A_CNXN, A_VERSION, MAX_DATA, "host::features=shell_v2,cmd\u0000".toByteArray())
 
-                    var sentSignature = false
-                    while (true) {
-                        val pkt = readPacket()
-                        when (pkt.command) {
-                            A_CNXN -> {
-                                _connectionState.value = AdbConnectionState.CONNECTED
-                                return@withLock Result.success(String(pkt.data, Charsets.UTF_8).trimEnd('\u0000'))
-                            }
-                            A_AUTH -> {
-                                if (pkt.arg0 == AUTH_TOKEN) {
-                                    if (!sentSignature) {
-                                        sentSignature = true
-                                        val sig = crypto.signToken(pkt.data)
-                                        sendPacket(A_AUTH, AUTH_SIGNATURE, 0, sig)
-                                    } else {
-                                        _connectionState.value = AdbConnectionState.UNAUTHORIZED
-                                        val pubPayload = crypto.getAdbPublicKeyPayload()
-                                        sendPacket(A_AUTH, AUTH_RSAPUBLICKEY, 0, pubPayload)
+                        var sentSignature = false
+                        while (true) {
+                            val pkt = readPacket()
+                            when (pkt.command) {
+                                A_CNXN -> {
+                                    _connectionState.value = AdbConnectionState.CONNECTED
+                                    return@closingConnectionOnCancellation Result.success(String(pkt.data, Charsets.UTF_8).trimEnd('\u0000'))
+                                }
+                                A_AUTH -> {
+                                    if (pkt.arg0 == AUTH_TOKEN) {
+                                        if (!sentSignature) {
+                                            sentSignature = true
+                                            val sig = crypto.signToken(pkt.data)
+                                            sendPacket(A_AUTH, AUTH_SIGNATURE, 0, sig)
+                                        } else {
+                                            _connectionState.value = AdbConnectionState.UNAUTHORIZED
+                                            if (!allowPrompt) throw AuthorizationRequiredException()
+                                            val pubPayload = crypto.getAdbPublicKeyPayload()
+                                            sendPacket(A_AUTH, AUTH_RSAPUBLICKEY, 0, pubPayload)
+                                        }
                                     }
                                 }
-                            }
-                            else -> {
-                                throw IllegalStateException("Unexpected ADB handshake packet: 0x${pkt.command.toString(16)}")
+                                else -> {
+                                    throw IllegalStateException("Unexpected ADB handshake packet: 0x${pkt.command.toString(16)}")
+                                }
                             }
                         }
+                        @Suppress("UNREACHABLE_CODE")
+                        Result.failure(IllegalStateException("Handshake exited"))
                     }
-                    @Suppress("UNREACHABLE_CODE")
-                    Result.failure(IllegalStateException("Handshake exited"))
+                } catch (e: CancellationException) {
+                    disconnectInternal()
+                    _lastError.value = "ADB 连接已取消"
+                    _connectionState.value = AdbConnectionState.DISCONNECTED
+                    throw e
                 } catch (e: Exception) {
                     disconnectInternal()
+                    if (!currentCoroutineContext().isActive) {
+                        _lastError.value = "ADB 连接已取消"
+                        _connectionState.value = AdbConnectionState.DISCONNECTED
+                        throw CancellationException("ADB 连接已取消", e)
+                    }
                     val msg = e.message ?: e.javaClass.simpleName
                     _lastError.value = msg
-                    _connectionState.value = if (msg.contains("timed out", true)) {
+                    // A connect/handshake timeout is not an authorization decision.
+                    _connectionState.value = if (e is AuthorizationRequiredException) {
                         AdbConnectionState.UNAUTHORIZED
                     } else {
                         AdbConnectionState.ERROR
@@ -126,6 +162,7 @@ class LocalAdbClient(keyDir: File) : PrivilegedShellBackend {
         }
     }
 
+    @Synchronized
     private fun disconnectInternal() {
         runCatching { input?.close() }
         runCatching { output?.close() }
@@ -151,44 +188,55 @@ class LocalAdbClient(keyDir: File) : PrivilegedShellBackend {
                     return@withLock Result.failure(IllegalStateException("该操作需要已授权的本机 ADB 连接"))
                 }
                 try {
-                    socket?.soTimeout = timeoutMs
-                    val localId = localIdGen.getAndIncrement()
-                    val dest = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
-                    sendPacket(A_OPEN, localId, 0, dest)
+                    closingConnectionOnCancellation {
+                        socket?.soTimeout = timeoutMs
+                        val localId = localIdGen.getAndIncrement()
+                        val dest = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
+                        sendPacket(A_OPEN, localId, 0, dest)
 
-                    var remoteId = 0
-                    val outBuf = ByteArrayOutputStream()
-                    while (true) {
-                        val pkt = readPacket()
-                        when (pkt.command) {
-                            A_OKAY -> {
-                                if (pkt.arg1 == localId) {
-                                    remoteId = pkt.arg0
-                                }
-                            }
-                            A_WRTE -> {
-                                if (pkt.arg1 == localId) {
-                                    remoteId = pkt.arg0
-                                    if (pkt.data.isNotEmpty()) {
-                                        outBuf.write(pkt.data)
+                        var remoteId = 0
+                        val outBuf = ByteArrayOutputStream()
+                        while (true) {
+                            val pkt = readPacket()
+                            when (pkt.command) {
+                                A_OKAY -> {
+                                    if (pkt.arg1 == localId) {
+                                        remoteId = pkt.arg0
                                     }
-                                    sendPacket(A_OKAY, localId, remoteId, ByteArray(0))
                                 }
-                            }
-                            A_CLSE -> {
-                                if (pkt.arg1 == localId || (remoteId != 0 && pkt.arg0 == remoteId)) {
-                                    if (remoteId != 0) {
-                                        runCatching { sendPacket(A_CLSE, localId, remoteId, ByteArray(0)) }
+                                A_WRTE -> {
+                                    if (pkt.arg1 == localId) {
+                                        remoteId = pkt.arg0
+                                        if (pkt.data.isNotEmpty()) {
+                                            outBuf.write(pkt.data)
+                                        }
+                                        sendPacket(A_OKAY, localId, remoteId, ByteArray(0))
                                     }
-                                    break
+                                }
+                                A_CLSE -> {
+                                    if (pkt.arg1 == localId || (remoteId != 0 && pkt.arg0 == remoteId)) {
+                                        if (remoteId != 0) {
+                                            runCatching { sendPacket(A_CLSE, localId, remoteId, ByteArray(0)) }
+                                        }
+                                        break
+                                    }
                                 }
                             }
                         }
+                        Result.success(outBuf.toString(Charsets.UTF_8.name()))
                     }
-                    Result.success(outBuf.toString(Charsets.UTF_8.name()))
+                } catch (e: CancellationException) {
+                    disconnectInternal()
+                    _connectionState.value = AdbConnectionState.DISCONNECTED
+                    _lastError.value = "ADB 操作已取消"
+                    throw e
                 } catch (e: Exception) {
                     disconnectInternal()
                     _connectionState.value = AdbConnectionState.DISCONNECTED
+                    if (!currentCoroutineContext().isActive) {
+                        _lastError.value = "ADB 操作已取消"
+                        throw CancellationException("ADB 操作已取消", e)
+                    }
                     _lastError.value = e.message
                     Result.failure(e)
                 }
@@ -237,12 +285,36 @@ class LocalAdbClient(keyDir: File) : PrivilegedShellBackend {
         val dataLen = header.int
         header.int // checksum
         header.int // magic
+        check(dataLen in 0..MAX_DATA) { "ADB 数据包长度无效: $dataLen" }
         val data = if (dataLen > 0) {
             ByteArray(dataLen).also { inp.readFully(it) }
         } else {
             ByteArray(0)
         }
         return AdbPacket(cmd, arg0, arg1, data)
+    }
+
+    /**
+     * Socket reads cannot observe coroutine cancellation on their own. A sibling watcher closes
+     * the socket when the caller is cancelled; normal completion only stops the watcher.
+     */
+    private suspend fun <T> closingConnectionOnCancellation(block: () -> T): T = coroutineScope {
+        var cleanup = false
+        val parent = currentCoroutineContext()[Job]
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!cleanup && parent?.isCancelled == true) disconnectInternal()
+            }
+        }
+        try {
+            block()
+        } finally {
+            cleanup = true
+            withContext(NonCancellable) { watcher.cancelAndJoin() }
+            if (parent?.isCancelled == true) disconnectInternal()
+        }
     }
 
     private fun checksum(data: ByteArray): Int {

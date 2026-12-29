@@ -439,6 +439,44 @@ class KeyMapperEngineTest {
         assertTrue(KeyMapperEngine.matchesConditions(onlyGameNoHome, KeyEnvironmentSnapshot(foregroundPackage = "com.beatgames.beatsaber")))
     }
 
+    @Test
+    fun omniFeatureRegistryExposesControlCenterAndSearchMatches() {
+        assertTrue(OmniFeatureRegistry.findById("open_control_center") != null)
+        assertTrue(OmniFeatureRegistry.findById("toggle_screen_record") != null)
+        assertTrue(OmniFeatureRegistry.search("控制中心").any { it.id == "open_control_center" })
+        val spec = KeyActionSpec(actionType = KeyActionType.OMNI_FEATURE, textOrUrl = "open_control_center")
+        assertEquals("打开控制中心", spec.summary())
+    }
+
+    @Test
+    fun appActionDiscoveryParsesDumpsysShortcutsAndDeepLinks() {
+        val shortcutDump = """
+            ShortcutInfo {id=sc_search, flags=0x1 [Dyn], packageName=com.example.demo, shortLabel=搜索视频, intent=Intent { act=android.intent.action.VIEW dat=demo://search }}
+            ShortcutInfo {id=sc_profile, flags=0x2 [Man], packageName=com.example.demo, shortLabel=个人主页, intent=Intent { cmp=com.example.demo/.ProfileActivity }}
+        """.trimIndent()
+        val parsed = AppActionDiscovery.parseDumpsysShortcuts(shortcutDump, "com.example.demo", "Demo")
+        assertEquals(2, parsed.size)
+        assertEquals("搜索视频", parsed[0].title)
+        assertEquals(KeyActionType.ACTIVITY_INTENT, parsed[0].spec.actionType)
+        assertEquals("demo://search", parsed[0].spec.textOrUrl)
+        assertEquals("个人主页", parsed[1].title)
+        assertEquals(KeyActionType.LAUNCH_ACTIVITY, parsed[1].spec.actionType)
+        assertEquals("com.example.demo.ProfileActivity", parsed[1].spec.textOrUrl)
+
+        val pkgDump = """
+            Schemes:
+              demo:
+                Scheme: "demo"
+                Authority: "watch": -1
+              https:
+                Scheme: "https"
+                Authority: "example.com": -1
+            Non-Data Actions:
+        """.trimIndent()
+        val links = AppActionDiscovery.parseSchemesFromDumpsysPackage(pkgDump, "com.example.demo")
+        assertEquals(listOf("demo://watch"), links)
+    }
+
     private class Fixture(scope: CoroutineScope, rules: List<KeyMappingRule>, observeOnly: Boolean = false) {
         val executed = mutableListOf<String>()
         val traces = mutableListOf<DryRunTrace>()

@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Visibility
@@ -420,6 +421,7 @@ internal fun OmniFileContextMenuOverlay(
     activeTags: Set<String>,
     onDismiss: () -> Unit,
     onQuickLook: (OmniFileEntry) -> Unit,
+    onOpenWith: (OmniFileEntry) -> Unit,
     onInstallApk: (OmniFileEntry) -> Unit,
     onExtractZip: (OmniFileEntry) -> Unit,
     onCopy: (OmniFileEntry) -> Unit,
@@ -646,6 +648,11 @@ internal fun OmniFileContextMenuOverlay(
                                 leadingIcon = Icons.Rounded.Visibility,
                                 onClick = { onQuickLook(current) }
                             )
+                            OmniVisionMenuRow(
+                                label = "打开方式",
+                                leadingIcon = Icons.Rounded.OpenInNew,
+                                onClick = { onOpenWith(current) }
+                            )
                             if (current.isApkPackage) {
                                 OmniVisionMenuRow(
                                     label = "用 InstallerX 安装",
@@ -711,7 +718,7 @@ internal fun OmniFileContextMenuOverlay(
                                 onClick = { showingTagsSubmenu = true }
                             )
                             OmniVisionMenuRow(
-                                label = "移到最近删除",
+                                label = if (current.path.onPhone()) "从手机永久删除" else "移到最近删除",
                                 leadingIcon = Icons.Rounded.DeleteOutline,
                                 destructive = true,
                                 onClick = { onMoveToTrash(current) }

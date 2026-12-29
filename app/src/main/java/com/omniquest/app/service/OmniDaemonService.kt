@@ -33,6 +33,7 @@ class OmniDaemonService : Service() {
     companion object {
         private const val CHANNEL_ID = "omniquest_daemon"
         private const val NOTIFICATION_ID = 1001
+        const val EXTRA_BOOT_WAKE = "extra_boot_wake"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,7 +49,24 @@ class OmniDaemonService : Service() {
         startDaemonLoop()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra(EXTRA_BOOT_WAKE, false) == true) {
+            warmUpBackgroundSubsystems()
+        }
+        return START_STICKY
+    }
+
+    /**
+     * 后台唤醒（静默开机）预热：无需先打开 MainActivity，直接初始化按键映射与后台守护控制器，
+     * 保证冷开机后按下映射按键即可唤醒主屏幕或清理后台。
+     */
+    private fun warmUpBackgroundSubsystems() {
+        val container = (application as OmniQuestApplication).container
+        scope.launch {
+            runCatching { container.keyMapper }
+            runCatching { container.omniGuard.refreshMemoryNow() }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -62,13 +80,8 @@ class OmniDaemonService : Service() {
         val container = (application as OmniQuestApplication).container
         loopJob?.cancel()
         loopJob = scope.launch {
-            // Initial auto-connect ADB if enabled
-            val initSettings = container.settingsRepository.settingsFlow.first()
-            if (initSettings.autoConnectAdb && !container.adbClient.isConnected) {
-                container.commandGateway.connect(initSettings.adbHost, initSettings.adbPort)
-            }
-
             while (isActive) {
+                container.shizuku.activating.first { !it }
                 val settings = container.settingsRepository.settingsFlow.first()
                 val telemetry = runCatching { container.refreshTelemetryOnce() }.getOrNull()
 

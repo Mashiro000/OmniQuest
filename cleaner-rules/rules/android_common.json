@@ -1,0 +1,243 @@
+{
+  "id": "android_common",
+  "name": "Android 通用临时与日志规则",
+  "version": "v2.4.0",
+  "updatedAt": "2026-12-18",
+  "changelog": "v2：新增标准应用缓存、目录式日志、系统垃圾、缩略图、UE/Unity 日志、WebView 与 shader 缓存；.part/.bak 等继续强制保护。",
+  "minSchemaVersion": 2,
+  "rules": [
+    {
+      "id": "app_ext_cache",
+      "name": "标准应用外部缓存",
+      "version": 1,
+      "category": "APP_CACHE",
+      "root": "APP_DATA",
+      "match": {
+        "pathGlob": "Android/data/*/cache/**|Android/data/*/code_cache/**",
+        "ownership": "INSTALLED"
+      },
+      "risk": "SAFE",
+      "description": "标准应用外部缓存（Android/data/<包>/cache 与 code_cache），10 分钟写入保护之外可清理",
+      "impact": "删除后应用会按需重新生成缓存，首次加载可能变慢",
+      "enabled": true
+    },
+    {
+      "id": "common_expired_temp",
+      "name": "过期临时文件",
+      "version": 1,
+      "category": "TEMP_FILES",
+      "root": "SHARED",
+      "match": {
+        "extensions": [
+          "tmp",
+          "temp"
+        ],
+        "excludeGlobs": [
+          "Download/**"
+        ],
+        "minAgeHours": 24
+      },
+      "risk": "SAFE",
+      "description": "超过 24 小时未修改且不在 Download 下的 .tmp/.temp 临时文件",
+      "impact": "清理已中断任务残留，不影响正在下载的文件",
+      "defaultSelected": true,
+      "enabled": true
+    },
+    {
+      "id": "common_expired_logs",
+      "name": "过期运行与崩溃日志",
+      "version": 1,
+      "category": "LOG_JUNK",
+      "root": "SHARED",
+      "match": {
+        "extensions": [
+          "log",
+          "dmp",
+          "trace",
+          "tombstone"
+        ],
+        "excludeGlobs": [
+          "**/*.db",
+          "**/*.sqlite",
+          "**/*.sqlite3"
+        ]
+      },
+      "risk": "SAFE",
+      "description": "共享存储中的历史运行与崩溃日志，是否过期由日志保留策略决定",
+      "impact": "保留近期日志用于排障，仅清理历史归档日志",
+      "enabled": true
+    },
+    {
+      "id": "app_expired_logs",
+      "name": "应用外部日志",
+      "version": 1,
+      "category": "LOG_JUNK",
+      "root": "APP_DATA",
+      "match": {
+        "pathGlob": "Android/data/*/files/**",
+        "extensions": [
+          "log",
+          "dmp",
+          "trace",
+          "tombstone"
+        ],
+        "excludeGlobs": [
+          "**/*.db",
+          "**/*.sqlite",
+          "**/*.sqlite3"
+        ]
+      },
+      "risk": "SAFE",
+      "description": "Android/data/<包>/files 下的历史运行与崩溃日志",
+      "impact": "保留近期日志用于排障，仅清理历史归档日志",
+      "enabled": true
+    },
+    {
+      "id": "sys_os_junk",
+      "name": "系统垃圾文件",
+      "version": 1,
+      "category": "SYSTEM_JUNK",
+      "root": "SHARED",
+      "match": {
+        "namePatterns": [
+          ".DS_Store",
+          "Thumbs.db",
+          "desktop.ini",
+          "._*"
+        ],
+        "maxSizeBytes": 8192,
+        "minAgeHours": 1
+      },
+      "risk": "SAFE",
+      "description": "系统生成的小体积元数据文件（.DS_Store / Thumbs.db / desktop.ini / AppleDouble）",
+      "impact": "可安全重建的目录元数据，不影响个人文件内容",
+      "enabled": true
+    },
+    {
+      "id": "sys_lost_dir",
+      "name": "LOST.DIR 崩溃残留",
+      "version": 1,
+      "category": "SYSTEM_JUNK",
+      "root": "SHARED",
+      "match": {
+        "pathGlob": "LOST.DIR/**"
+      },
+      "risk": "REVIEW",
+      "description": "Android LOST.DIR 中的崩溃恢复碎片，请确认无需找回",
+      "impact": "删除后无法从 LOST.DIR 恢复对应文件",
+      "enabled": true
+    },
+    {
+      "id": "sys_trash_dirs",
+      "name": "废弃回收站目录",
+      "version": 1,
+      "category": "SYSTEM_JUNK",
+      "root": "SHARED",
+      "match": {
+        "pathGlob": "**/.Trash-*/**|**/.Trashes/**"
+      },
+      "risk": "REVIEW",
+      "description": "文件管理器/外置盘留下的 .Trash 目录内容",
+      "impact": "删除后这些已移入回收站的文件不可恢复",
+      "enabled": true
+    },
+    {
+      "id": "media_trashed",
+      "name": "Android 已标记删除的媒体",
+      "version": 1,
+      "category": "TEMP_FILES",
+      "root": "SHARED",
+      "match": {
+        "pathGlob": "**/.trashed-*"
+      },
+      "risk": "REVIEW",
+      "description": "Android 媒体库标记为待删除的 .trashed-* 文件",
+      "impact": "请确认不是相册中仍可见的媒体文件",
+      "enabled": true
+    },
+    {
+      "id": "thumb_media_store",
+      "name": "相册缩略图缓存",
+      "version": 1,
+      "category": "THUMBNAIL_CACHE",
+      "root": "SHARED",
+      "match": {
+        "pathGlob": "DCIM/.thumbnails/**|Pictures/.thumbnails/**|Movies/.thumbnails/**",
+        "extensions": [
+          "jpg",
+          "png",
+          ""
+        ],
+        "minAgeHours": 24
+      },
+      "risk": "REVIEW",
+      "description": "DCIM/Pictures/Movies 的 .thumbnails 缩略图索引，不影响原始照片",
+      "impact": "删除后相册/文件选择器会重新生成缩略图，首次浏览可能变慢",
+      "defaultSelected": false,
+      "enabled": true
+    },
+    {
+      "id": "unreal_saved_logs",
+      "name": "Unreal 引擎 Saved 日志与崩溃报告",
+      "version": 1,
+      "category": "LOG_JUNK",
+      "root": "APP_DATA",
+      "match": {
+        "pathGlob": "Android/data/*/files/UE4Game/*/*/Saved/Logs/**|Android/data/*/files/UE4Game/*/*/Saved/Crashes/**|Android/data/*/files/UnrealGame/*/*/Saved/Logs/**|Android/data/*/files/UnrealGame/*/*/Saved/Crashes/**",
+        "excludeGlobs": [
+          "**/SaveGames/**",
+          "**/Saved/SaveGames/**"
+        ]
+      },
+      "risk": "SAFE",
+      "description": "Unreal 引擎 Saved/Logs 与 Saved/Crashes 下的历史日志（真机路径待确认）",
+      "impact": "移除历史日志与崩溃报告，不影响存档（SaveGames 已排除）",
+      "verified": false,
+      "enabled": true
+    },
+    {
+      "id": "unity_analytics",
+      "name": "Unity Analytics 记录",
+      "version": 1,
+      "category": "LOG_JUNK",
+      "root": "APP_DATA",
+      "match": {
+        "pathGlob": "Android/data/*/files/Unity/*/Analytics/**"
+      },
+      "risk": "REVIEW",
+      "description": "Unity 引擎 Analytics 本地记录（真机路径待确认）",
+      "impact": "可能清理本地分析缓存，不影响游戏进度",
+      "verified": false,
+      "enabled": true
+    },
+    {
+      "id": "webview_cache",
+      "name": "WebView 缓存（Cache / GPUCache / Code Cache）",
+      "version": 1,
+      "category": "APP_CACHE",
+      "root": "APP_DATA",
+      "match": {
+        "pathGlob": "Android/data/*/**/WebView/**/Cache/**|Android/data/*/**/WebView/**/GPUCache/**|Android/data/*/**/WebView/**/Code Cache/**|Android/data/*/**/webview/**/Cache/**|Android/data/*/**/webview/**/GPUCache/**|Android/data/*/**/webview/**/Code Cache/**"
+      },
+      "risk": "SAFE",
+      "description": "WebView 的网页资源缓存（祖先目录含 WebView 且位于 Cache/GPUCache/Code Cache 下）",
+      "impact": "下次加载网页重新下载资源，不影响登录数据",
+      "enabled": true
+    },
+    {
+      "id": "shader_cache",
+      "name": "着色器与图形管线缓存",
+      "version": 1,
+      "category": "APP_CACHE",
+      "root": "APP_DATA",
+      "match": {
+        "pathGlob": "**/shadercache/**|**/ShaderCache/**|**/UnityShaderCache/**|**/vulkan_pipeline_cache/**"
+      },
+      "risk": "REVIEW",
+      "description": "游戏/引擎着色器缓存，删除后首次启动可能重新编译并卡顿",
+      "impact": "首次启动可能变慢或短暂卡顿，随后可重新生成",
+      "defaultSelected": false,
+      "enabled": true
+    }
+  ]
+}

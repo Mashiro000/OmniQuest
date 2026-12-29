@@ -250,6 +250,7 @@ class DeviceCapabilityAndPermissionService(
     }
 
     suspend fun autoGrantAllSelfPermissions(
+        includeOverlay: Boolean,
         shizukuRunner: (suspend (String) -> Result<String>)? = null
     ): Boolean {
         val pkg = context.packageName
@@ -257,7 +258,7 @@ class DeviceCapabilityAndPermissionService(
         val cmds = buildList {
             if (!hasAllFilesAccess()) add("appops set $pkg MANAGE_EXTERNAL_STORAGE allow")
             if (!hasUsageStatsPermission()) add("appops set $pkg GET_USAGE_STATS allow")
-            if (!hasOverlayPermission()) add("appops set $pkg SYSTEM_ALERT_WINDOW allow")
+            if (includeOverlay && !hasOverlayPermission()) add("appops set $pkg SYSTEM_ALERT_WINDOW allow")
             if (!hasInstallPackagesPermission()) add("appops set $pkg REQUEST_INSTALL_PACKAGES allow")
             if (!hasWriteSettingsPermission()) add("appops set $pkg WRITE_SETTINGS allow")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

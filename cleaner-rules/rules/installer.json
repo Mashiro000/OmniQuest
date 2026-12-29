@@ -1,0 +1,32 @@
+{
+  "id": "installer",
+  "name": "安装包状态识别规则",
+  "version": "v1.9.0",
+  "updatedAt": "2026-12-18",
+  "changelog": "v2：共享存储安装包一律需要确认；OmniLink 副本由专属规则处理。",
+  "minSchemaVersion": 2,
+  "rules": [
+    {
+      "id": "installer_archive_scan",
+      "name": "APK / APKS / XAPK 安装包分析",
+      "version": 1,
+      "category": "INSTALLER_JUNK",
+      "root": "SHARED",
+      "match": {
+        "extensions": [
+          "apk",
+          "apks",
+          "apkm",
+          "xapk"
+        ],
+        "excludeGlobs": [
+          "Download/OmniLink/**"
+        ]
+      },
+      "risk": "REVIEW",
+      "description": "按当前安装状态和版本关系细分安装包",
+      "impact": "删除安装包不影响已安装应用，历史版本请确认非降级备份",
+      "enabled": true
+    }
+  ]
+}

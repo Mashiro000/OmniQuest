@@ -59,7 +59,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -182,7 +184,8 @@ private val toolPalettes: Map<String, ToolPalette> = mapOf(
     "accessibility" to ToolPalette(Color(0xFF34D399), Color(0xFF059669), Color(0xFF064E3B)),
     "omniguard" to ToolPalette(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFF0C4A6E)),
     "appvolume" to ToolPalette(Color(0xFF00C7BE), Color(0xFF0A84FF), Color(0xFF004080)),
-    "omnifiles" to ToolPalette(Color(0xFF72D2FF), Color(0xFF289DF2), Color(0xFF0E68B5))
+    "omnifiles" to ToolPalette(Color(0xFF72D2FF), Color(0xFF289DF2), Color(0xFF0E68B5)),
+    "keyboard" to ToolPalette(Color(0xFF60A5FA), Color(0xFF3B82F6), Color(0xFF1E3A8A))
 )
 
 private fun Drawable.rasterAdaptiveLayer(inset: Int): ImageBitmap {
@@ -303,7 +306,7 @@ private fun rememberVectorAdaptiveLayers(
 @Composable
 internal fun rememberHomeShortcutIcon(toolId: String, vector: ImageVector): AppIconLayers {
     val layers = rememberVectorAdaptiveLayers(
-        palette = toolPalettes.getValue(toolId),
+        palette = toolPalettes[toolId] ?: toolPalettes["phonecast"] ?: toolPalettes.values.first(),
         vector = vector
     )
     return remember(layers) {
@@ -318,40 +321,7 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
 
     val primaryEntries = remember(sections, includeLauncher, keyMapperLabel) {
         listOf(
-            // 第一排（4）：系统与权限核心
-            ToolHomeEntry(
-                id = "shizuku",
-                label = "Shizuku",
-                drawableLayers = R.drawable.ic_tool_shizuku_background to R.drawable.ic_tool_shizuku_foreground,
-                onOpen = { openToolWindow(it, "shizuku") }
-            ),
-            ToolHomeEntry(
-                id = "installerx",
-                label = "InstallerX",
-                drawableLayers = R.drawable.ic_tool_installerx_background to R.drawable.ic_tool_installerx,
-                onOpen = { openToolWindow(it, "installerx") }
-            ),
-            ToolHomeEntry(
-                id = "appops",
-                label = "AppOpsNext",
-                drawableLayers = R.drawable.ic_tool_appops_background to R.drawable.ic_tool_appops_foreground,
-                onOpen = { openToolWindow(it, "appops") }
-            ),
-            ToolHomeEntry(
-                id = "accessibility",
-                label = "无障碍管理",
-                adaptivePalette = toolPalettes["accessibility"] ?: ToolPalette(Color(0xFF34D399), Color(0xFF059669), Color(0xFF064E3B)),
-                foregroundVector = sections["accessibility"]?.icon ?: Icons.Rounded.AccessibilityNew,
-                onOpen = { openToolWindow(it, "accessibility") }
-            ),
-            // 第二排（5）：性能与日常工具
-            ToolHomeEntry(
-                id = "qgo",
-                label = "OmniBoost",
-                adaptivePalette = toolPalettes["qgo"] ?: ToolPalette(Color(0xFFFF9F0A), Color(0xFFFF5E3A), Color(0xFF9C1F0E)),
-                foregroundVector = sections["qgo"]?.icon,
-                onOpen = { openToolWindow(it, "qgo") }
-            ),
+            // 第一排（4）：互联、文件与交互工具
             ToolHomeEntry(
                 id = "phonecast",
                 label = "OmniLink",
@@ -380,14 +350,7 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
                 foregroundVector = sections["keymapper"]?.icon,
                 onOpen = { openToolWindow(it, "keymapper") }
             ),
-            // 第三排（3+）：守护、空间扩展与外部工具
-            ToolHomeEntry(
-                id = "omniguard",
-                label = "智域守护",
-                adaptivePalette = toolPalettes["omniguard"] ?: ToolPalette(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFF0C4A6E)),
-                foregroundVector = sections["omniguard"]?.icon ?: Icons.Rounded.Shield,
-                onOpen = { openToolWindow(it, "omniguard") }
-            ),
+            // 第二排（4）：空间扩展与外部工具
             ToolHomeEntry(
                 id = "homescreen",
                 label = "Omni启动器",
@@ -401,6 +364,20 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
                 adaptivePalette = ToolPalette(Color(0xFF7DD3FC), Color(0xFF2563EB), Color(0xFF172554)),
                 foregroundVector = Icons.Rounded.AutoAwesome,
                 onOpen = ::openOmniSpaceHud,
+            ),
+            ToolHomeEntry(
+                id = "controlcenter",
+                label = "控制中心",
+                adaptivePalette = ToolPalette(Color(0xFF94A3B8), Color(0xFF475569), Color(0xFF1E293B)),
+                foregroundVector = Icons.Rounded.Tune,
+                onOpen = { openToolWindow(it, "controlcenter") }
+            ),
+            ToolHomeEntry(
+                id = "keyboard",
+                label = "输入法",
+                adaptivePalette = toolPalettes["keyboard"] ?: ToolPalette(Color(0xFF60A5FA), Color(0xFF3B82F6), Color(0xFF1E3A8A)),
+                foregroundVector = Icons.Rounded.Keyboard,
+                onOpen = { openToolWindow(it, "keyboard") }
             )
         ).filterNot { !includeLauncher && it.id == "homescreen" }
     }
@@ -519,9 +496,10 @@ internal fun ToolsHomeScreen() {
     }
 
     val builtInPages = rememberToolCatalog(includeLauncher = true)
-    val installed by HomeAppCatalog.apps.collectAsState()
+    LaunchedEffect(context) { HomeAppCatalog.start(context, toolsOnly = true) }
+    val installed by HomeAppCatalog.tools.collectAsState()
     val pages = remember(builtInPages, installed) {
-        val externalTools = installed.orEmpty().filter { it.isExternalTool }.map { app ->
+        val externalTools = installed.map { app ->
             ToolHomeEntry(
                 id = app.component.flattenToString(),
                 label = app.label,

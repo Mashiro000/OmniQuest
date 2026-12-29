@@ -29,10 +29,18 @@ internal class OmniGuardStore(context: Context) {
                     }
                 }
             }
+            val originals = o.optJSONObject("originalModes")
             OmniGuardConfig(
+                originalModes = originals?.keys()?.asSequence()?.associateWith { pkg ->
+                    val modes = originals.getJSONObject(pkg)
+                    modes.keys().asSequence().associateWith { key -> modes.getString(key) }
+                }.orEmpty(),
                 autoEnabled = o.optBoolean("autoEnabled", false),
                 dryRunOnly = o.optBoolean("dryRunOnly", true),
                 autoEnrollNewApps = o.optBoolean("autoEnrollNewApps", true),
+                closeWindowHibernateEnabled = o.optBoolean("closeWindowHibernateEnabled", true),
+                closeWindowDelaySeconds = o.optInt("closeWindowDelaySeconds", 4).coerceIn(2, 30),
+                killAllOnHibernate = false,
                 autoStandbyMinutes = o.optInt("autoStandbyMinutes", 10).coerceIn(1, 180),
                 autoHibernateEnabled = o.optBoolean("autoHibernateEnabled", false),
                 autoHibernateMinutes = o.optInt("autoHibernateMinutes", 30).coerceIn(5, 360),
@@ -42,10 +50,15 @@ internal class OmniGuardStore(context: Context) {
                 lowMemThresholdMb = o.optInt("lowMemThresholdMb", 1800).coerceIn(600, 4096),
                 lowMemCooldownMinutes = o.optInt("lowMemCooldownMinutes", 5).coerceIn(1, 60),
                 defaultPolicyLevel = GuardPolicyLevel.fromCode(o.optString("defaultPolicyLevel")),
+                systemOptIns = o.optJSONArray("systemOptIns").toStringSet(),
                 managedPackages = o.optJSONArray("managedPackages").toStringSet(),
                 perAppPolicy = perAppMap,
                 userProtectedPackages = o.optJSONArray("userProtectedPackages").toStringSet(),
                 ignoredStaticVpnPackages = o.optJSONArray("ignoredStaticVpnPackages").toStringSet(),
+                frozenPackages = o.optJSONArray("frozenPackages").toStringSet(),
+                standbyPackages = o.optJSONArray("standbyPackages").toStringSet(),
+                pendingRefreeze = o.optJSONArray("pendingRefreeze").toStringSet(),
+                gamingSweep = o.optBoolean("gamingSweep", false),
                 restrictedBgTrackedPackages = o.optJSONArray("restrictedBgTrackedPackages").toStringSet()
             )
         }.getOrDefault(OmniGuardConfig())
@@ -59,6 +72,9 @@ internal class OmniGuardStore(context: Context) {
             put("autoEnabled", config.autoEnabled)
             put("dryRunOnly", config.dryRunOnly)
             put("autoEnrollNewApps", config.autoEnrollNewApps)
+            put("closeWindowHibernateEnabled", config.closeWindowHibernateEnabled)
+            put("closeWindowDelaySeconds", config.closeWindowDelaySeconds)
+            put("killAllOnHibernate", config.killAllOnHibernate)
             put("autoStandbyMinutes", config.autoStandbyMinutes)
             put("autoHibernateEnabled", config.autoHibernateEnabled)
             put("autoHibernateMinutes", config.autoHibernateMinutes)
@@ -68,10 +84,18 @@ internal class OmniGuardStore(context: Context) {
             put("lowMemThresholdMb", config.lowMemThresholdMb)
             put("lowMemCooldownMinutes", config.lowMemCooldownMinutes)
             put("defaultPolicyLevel", config.defaultPolicyLevel.code)
+            put("systemOptIns", JSONArray(config.systemOptIns.sorted()))
             put("managedPackages", JSONArray(config.managedPackages.sorted()))
             put("perAppPolicy", perAppObj)
             put("userProtectedPackages", JSONArray(config.userProtectedPackages.sorted()))
             put("ignoredStaticVpnPackages", JSONArray(config.ignoredStaticVpnPackages.sorted()))
+            put("frozenPackages", JSONArray(config.frozenPackages.sorted()))
+            put("standbyPackages", JSONArray(config.standbyPackages.sorted()))
+            put("pendingRefreeze", JSONArray(config.pendingRefreeze.sorted()))
+            put("gamingSweep", config.gamingSweep)
+            put("originalModes", JSONObject().apply {
+                config.originalModes.forEach { (pkg, modes) -> put(pkg, JSONObject(modes)) }
+            })
             put("restrictedBgTrackedPackages", JSONArray(config.restrictedBgTrackedPackages.sorted()))
         }
         prefs.edit().putString(KEY_CONFIG, o.toString()).apply()

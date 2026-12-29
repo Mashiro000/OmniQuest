@@ -63,7 +63,9 @@ data class QgoGameProfile(
     val linkedKeyMapperSceneId: String? = null,
     val notes: String = "",
     val source: String = "USER", // USER / BUILTIN / CLOUD
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val cleanOnLaunch: Boolean? = null,
+    val capture: QgoCaptureSettings? = null
 ) {
     fun resolvedWidth(model: QuestModel): Int =
         customWidth ?: (((model.nativeEyeWidth * (resolutionPercent / 100f)).toInt() / 16) * 16).coerceIn(512, 4096)
@@ -158,7 +160,9 @@ data class QgoSessionReport(
     val maxSocTempC: Float,
     val avgPowerWatts: Float,
     val startBatteryPercent: Int,
-    val endBatteryPercent: Int
+    val endBatteryPercent: Int,
+    val targetHz: Int? = null,
+    val adopted: Boolean = false
 ) {
     val durationSeconds: Long get() = ((endTimeMs - startTimeMs) / 1000L).coerceAtLeast(1L)
 }
@@ -187,6 +191,8 @@ data class QgoConfig(
     val favoritePackages: Set<String> = emptySet(),
     val hiddenPackages: Set<String> = emptySet(),
     val gameProfiles: Map<String, QgoGameProfile> = emptyMap(),
+    val savedPlans: Map<String, Map<String, QgoGameProfile>> = emptyMap(),
+    val activePlans: Map<String, String> = emptyMap(),
     val homeProfile: QgoGameProfile = QgoGameProfile(
         packageName = PACKAGE_HOME,
         tier = QgoTier.ORIGINAL,
@@ -213,6 +219,8 @@ data class QgoConfig(
 
 /** 运行时状态。 */
 data class QgoRuntimeState(
+    val detectionChannel: String = "等待前台事件",
+    val verification: String = "尚未回读",
     val privilegedReady: Boolean = false,
     val accessibilityAutoDetectReady: Boolean = false,
     val currentForegroundPackage: String = "",

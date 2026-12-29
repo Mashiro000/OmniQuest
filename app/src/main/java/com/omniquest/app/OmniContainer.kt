@@ -102,21 +102,40 @@ class OmniContainer(private val appContext: Context) {
         questModel = staticInfo.questModel,
         appVolume = appVolume,
         keyMapper = keyMapper,
-        telemetryProvider = { refreshTelemetryOnce() }
+        telemetryProvider = { refreshTelemetryOnce() },
+        windowProbe = {
+            val query = com.omniquest.app.qgo.QgoForeground.QUERY
+            if (shizuku.status.value.connected) shizuku.runShell(query).getOrNull()
+            else commandGateway.runShell(query, "QGO_WINDOW", timeoutMs = 1500, localOnly = true).getOrNull()
+        },
+        omniGuardCleaner = { targetPkg -> omniGuard.hibernateForLaunch(targetPkg) }
     )
 
     val phoneCast: com.omniquest.app.phonecast.PhoneCastController =
-        com.omniquest.app.phonecast.PhoneCastController(appContext)
+        com.omniquest.app.phonecast.PhoneCastController(appContext) { !shizuku.activating.value }
+
+    val protocolHub by lazy {
+        com.omniquest.app.phonecast.protocol.ProtocolHubManager(
+            context = appContext,
+            adapterFactories = listOf(
+                { ctx -> com.omniquest.app.phonecast.protocol.adapters.OmniCarPlayAdapter(ctx) },
+                { ctx -> com.omniquest.app.phonecast.protocol.adapters.OmniAndroidAutoAdapter(ctx) },
+                { ctx -> com.omniquest.app.phonecast.protocol.adapters.OmniHiCarAdapter(ctx) },
+                { ctx -> com.omniquest.app.phonecast.protocol.adapters.OmniCarLinkAdapter(ctx) },
+                { ctx -> com.omniquest.app.phonecast.protocol.adapters.OmniCarLifeAdapter(ctx) }
+            )
+        )
+    }
 
     private val _latestTelemetry = MutableStateFlow(DeviceTelemetry())
     val latestTelemetry: StateFlow<DeviceTelemetry> = _latestTelemetry.asStateFlow()
 
-    fun publishForegroundPackage(packageName: String) {
+    fun publishForegroundPackage(packageName: String, fromAccessibility: Boolean = false) {
         val pkg = packageName.trim()
         if (pkg.isBlank()) return
         _foregroundPackage.value = pkg
         keyMapper.onForegroundPackageChanged(pkg)
-        qgo.onForegroundPackageChanged(pkg)
+        if (fromAccessibility) qgo.onForegroundPackageChanged(pkg)
         accessibilityManager.onForegroundPackageChanged(pkg)
         omniGuard.onForegroundPackageChanged(pkg)
     }
@@ -150,6 +169,36 @@ class OmniContainer(private val appContext: Context) {
         appLauncher = { appService.launchApp(it) }
     )
 
+    // Loading rule packs and history reads storage and serializes the rule manifest.
+    internal val cleaner by lazy {
+        com.omniquest.app.cleaner.CleanerManager(
+            context = appContext,
+            scope = appScope,
+            shizuku = shizuku,
+            httpClient = httpClient,
+            settingsRepository = settingsRepository,
+            completedTransfers = {
+                downloadService.tasks.value.filter { it.status == com.omniquest.core.model.DownloadStatus.COMPLETED }
+                    .map { it.destinationPath }.toSet()
+            },
+            activePaths = {
+                buildSet {
+                    val live = omniGuard.dynamicSnapshot.value
+                    (live.visiblePackages + live.activeCastOrRecordPackages + omniGuard.foregroundPackage.value)
+                        .filter { it.isNotBlank() }.forEach { add("/sdcard/Android/data/$it") }
+                    downloadService.tasks.value.filter { it.status.name in setOf("RUNNING","QUEUED","PAUSED") }
+                        .forEach { add(it.destinationPath) }
+                    appService.installQueue.value.filter { it.status.name !in setOf("FAILED","CANCELLED","SUCCEEDED") }
+                        .forEach { add(it.sourcePath) }
+                    if (com.omniquest.app.phonecast.hasActivePhoneTransfer() ||
+                        installerX.backgroundJobs.value > 0 || installerX.sessions.value.isNotEmpty()) {
+                        add("/sdcard/Download")
+                    }
+                }
+            }
+        )
+    }
+
     private val telemetryLock = Mutex()
     private var lastCollectionMs: Long? = null
 
@@ -160,12 +209,15 @@ class OmniContainer(private val appContext: Context) {
             refreshTelemetryOnce()
         }
         appScope.launch { shizuku.observeLocalAdbAutoStart() }
+        // Keep scheduled maintenance initialized even for a service-only process.
+        appScope.launch { cleaner }
         appScope.launch {
             shizuku.status.collect { status ->
                 if (status.connected) {
                     runCatching {
-                        capabilityService.autoGrantAllSelfPermissions { shizuku.runShell(it) }
+                        grantConnectionPermissions()
                     }
+                    phoneCast.ensureAutoConnect()
                 }
                 (appContext as? dev.izumi.appopsnext.AppOpsNextApplication)
                     ?.privilegedServiceClient?.syncEmbeddedBridgeState()
@@ -175,7 +227,7 @@ class OmniContainer(private val appContext: Context) {
             commandGateway.connectionState.collect { state ->
                 if (state == com.omniquest.core.model.AdbConnectionState.CONNECTED) {
                     runCatching {
-                        capabilityService.autoGrantAllSelfPermissions { shizuku.runShell(it) }
+                        grantConnectionPermissions()
                     }
                 }
                 (appContext as? dev.izumi.appopsnext.AppOpsNextApplication)
@@ -194,9 +246,19 @@ class OmniContainer(private val appContext: Context) {
             ?.privilegedServiceClient?.syncEmbeddedBridgeState()
     }
 
-    suspend fun refreshTelemetryOnce(): DeviceTelemetry = telemetryLock.withLock {
+    // Quest renders the HUD inside the app. Connecting ADB never needs an overlay.
+    suspend fun grantConnectionPermissions() {
+        if (com.omniquest.app.shizuku.OmniShizukuProvider.externalSession) return
+        // Desktop activation grants only DUMP and WRITE_SECURE_SETTINGS through the authorized USB host.
+        if (com.omniquest.app.shizuku.OmniShizukuProvider.desktopSession && shizuku.status.value.connected) return
+        capabilityService.autoGrantAllSelfPermissions(
+            includeOverlay = !com.omniquest.app.nav.QuestNavState.isXrHeadset()
+        ) { shizuku.runShell(it) }
+    }
+
+    suspend fun refreshTelemetryOnce(forceFresh: Boolean = false): DeviceTelemetry = telemetryLock.withLock {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (lastCollectionMs?.let { now - it < 750 } == true) return@withLock _latestTelemetry.value
+        if (!forceFresh && lastCollectionMs?.let { now - it < 750 } == true) return@withLock _latestTelemetry.value
         val t = telemetryCollector.collect()
         lastCollectionMs = android.os.SystemClock.elapsedRealtime()
         _latestTelemetry.value = t

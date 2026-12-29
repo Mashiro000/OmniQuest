@@ -10,7 +10,15 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
 
     <!-- App Management & Usage Stats -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -97,7 +105,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:resizeableActivity="true"
+            android:resizeableActivity="false"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:theme="@style/Theme.OmniQuest.SpatialGlass">
             <meta-data
@@ -110,13 +118,12 @@
             <property
                 android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
                 android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_MANAGED" />
-            <!-- 规则 1 / m01174-三：主窗口默认 16:9 横向，1280x720 作为参考逻辑设计尺寸。
-                 这是逻辑设计尺寸，不是固定渲染分辨率；窗口仍可被系统缩放。 -->
+            <!-- 主窗口锁定 16:9 默认逻辑尺寸 1280x720，禁止任意拖拽调整比例。 -->
             <layout
                 android:defaultWidth="1280dp"
                 android:defaultHeight="720dp"
-                android:minWidth="720dp"
-                android:minHeight="450dp" />
+                android:minWidth="1280dp"
+                android:minHeight="720dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -211,6 +218,25 @@
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
 
+        <!-- OmniFiles 独立 visionOS 风格「打开方式 / 分享面板」悬浮窗 -->
+        <activity
+            android:name=".omnifiles.OmniFileShareWindowActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.omnifiles.share"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="420dp"
+                android:defaultHeight="620dp"
+                android:minWidth="420dp"
+                android:minHeight="620dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
         <!-- OmniFiles 独立图片查看窗口（按图片实际宽高比启动，无边框无高光） -->
         <activity
             android:name=".omnifiles.OmniImageViewerWindowActivity"
@@ -252,6 +278,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 
@@ -262,6 +289,9 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <service android:name=".cleaner.CleanerMaintenanceJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service
             android:name=".shizuku.ShizukuRecoveryJob"
             android:exported="true"
@@ -396,21 +426,6 @@
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
 
-        <activity
-            android:name=".ui.OmniGuardMainWindow"
-            android:label="智域守护"
-            android:exported="true"
-            android:resizeableActivity="true"
-            android:launchMode="singleTask"
-            android:taskAffinity="${applicationId}.omniguard.main"
-            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
-            android:theme="@style/Theme.OmniQuest.SpatialGlass">
-            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
-                android:minWidth="640dp" android:minHeight="480dp" />
-            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
-            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
-        </activity>
-
         <service
             android:name=".accessibility.AccessibilityKeepAliveService"
             android:exported="false"
@@ -451,6 +466,28 @@
             android:taskAffinity="${applicationId}.embeddedHomeScreen" />
 
         <activity
+            android:name=".homescreen.ControlCenterWindow"
+            android:label="Omni 控制中心"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:theme="@style/QuestTransparentWindow"
+            android:taskAffinity="${applicationId}.controlCenter">
+            <layout android:defaultWidth="1000dp" android:defaultHeight="720dp"
+                android:minWidth="740dp" android:minHeight="600dp" />
+        </activity>
+
+        <service
+            android:name=".homescreen.ControlCenterNotificationService"
+            android:label="Omni 控制中心通知"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <activity
             android:name=".homescreen.HomeMenuSettingsWindow"
             android:label="Omni启动器设置"
             android:exported="false"
@@ -484,16 +521,20 @@
         </activity>
 
         <activity
-            android:name=".ui.OptimizerMainWindow"
-            android:label="OmniBoost"
+            android:name=".ui.KeyboardMainWindow"
+            android:label="OmniQuest 键盘"
             android:exported="false"
             android:resizeableActivity="true"
             android:launchMode="singleTask"
-            android:taskAffinity="${applicationId}.qgo.main"
+            android:taskAffinity="${applicationId}.keyboard.main"
+            android:windowSoftInputMode="adjustNothing"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:theme="@style/Theme.OmniQuest.SpatialGlass">
-            <layout android:defaultWidth="1120dp" android:defaultHeight="690dp"
-                android:minWidth="640dp" android:minHeight="480dp" />
+            <layout
+                android:defaultWidth="1040dp"
+                android:defaultHeight="680dp"
+                android:minWidth="680dp"
+                android:minHeight="500dp" />
             <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
             <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
@@ -526,6 +567,136 @@
         </activity>
 
         <activity
+            android:name=".homescreen.VirtualAppWindowActivity"
+            android:label="虚拟屏视差窗口"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1120dp" android:defaultHeight="660dp"
+                android:minWidth="480dp" android:minHeight="320dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity android:name=".phonecast.receive.CastWaiting" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.waiting" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="440dp" android:defaultHeight="240dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastPhone" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.phone" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="468dp" android:defaultHeight="832dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastTall" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.tall" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="392dp" android:defaultHeight="848dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastLong" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.long" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="378dp" android:defaultHeight="840dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastTablet" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.tablet" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="600dp" android:defaultHeight="800dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastBook" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.book" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="512dp" android:defaultHeight="820dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastSquare" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.square" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="700dp" android:defaultHeight="700dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastLandscape" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.landscape" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="1024dp" android:defaultHeight="576dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastWide" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.wide" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="1040dp" android:defaultHeight="480dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastCinema" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.cinema" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="1080dp" android:defaultHeight="486dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastMonitor" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.monitor" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="960dp" android:defaultHeight="720dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastLaptop" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.laptop" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="1008dp" android:defaultHeight="630dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastClassic" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.classic" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="960dp" android:defaultHeight="640dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastWidePhone" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.widephone" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="1000dp" android:defaultHeight="500dp" />
+        </activity>
+        <activity android:name=".phonecast.receive.CastSlim" android:exported="false"
+            android:label="投屏到 Quest" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:taskAffinity="${applicationId}.cast.slim" android:resizeableActivity="false"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="420dp" android:defaultHeight="840dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.protocol.ProtocolProjectionWindowActivity"
+            android:label="OmniLink 协议互联"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1080dp" android:defaultHeight="620dp"
+                android:minWidth="420dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.protocol.CarPlayClusterHudWindowActivity"
+            android:label="CarPlay 空间副屏 HUD"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="intoExisting"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="640dp" android:defaultHeight="380dp"
+                android:minWidth="320dp" android:minHeight="220dp" />
+        </activity>
+
+        <activity
             android:name=".phonecast.PhoneMirrorWindowActivity"
             android:label="OmniLink 手机镜像"
             android:exported="false"
@@ -534,10 +705,120 @@
             android:taskAffinity="${applicationId}.phonecast.mirror"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:theme="@style/QuestTransparentWindow">
-            <layout android:defaultWidth="374dp" android:defaultHeight="840dp"
-                android:minWidth="320dp" android:minHeight="640dp" />
+            <layout android:defaultWidth="378dp" android:defaultHeight="840dp"
+                android:minWidth="300dp" android:minHeight="320dp" />
         </activity>
 
+        <activity
+            android:name=".phonecast.PhoneMirrorPortrait21x9WindowActivity"
+            android:label="OmniLink 手机镜像"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="360dp" android:defaultHeight="840dp"
+                android:minWidth="300dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorPortrait19x9WindowActivity"
+            android:label="OmniLink 手机镜像"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="400dp" android:defaultHeight="840dp"
+                android:minWidth="300dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorPortrait16x9WindowActivity"
+            android:label="OmniLink 手机镜像"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="456dp" android:defaultHeight="840dp"
+                android:minWidth="300dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorLandscapeWindowActivity"
+            android:label="OmniLink 手机镜像（横屏）"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror.landscape"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="840dp" android:defaultHeight="420dp"
+                android:minWidth="320dp" android:minHeight="300dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorFoldableWindowActivity"
+            android:label="OmniLink 手机镜像（展开屏）"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror.foldable"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="800dp" android:defaultHeight="800dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorFoldableSlimWindowActivity"
+            android:label="OmniLink 手机镜像（展开屏）"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror.foldable"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="684dp" android:defaultHeight="820dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorFoldablePortraitWindowActivity"
+            android:label="OmniLink 手机镜像（展开屏）"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror.foldable"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="738dp" android:defaultHeight="820dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.PhoneMirrorFoldableWideWindowActivity"
+            android:label="OmniLink 手机镜像（展开屏）"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.phonecast.mirror.foldable"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="860dp" android:defaultHeight="760dp"
+                android:minWidth="320dp" android:minHeight="320dp" />
+        </activity>
+
+        <service android:name=".phonecast.TransferService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <activity android:name=".phonecast.PhoneImportActivity" android:exported="false"
+            android:taskAffinity="${applicationId}.phonecast.import" android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <layout android:defaultWidth="620dp" android:defaultHeight="560dp" />
+        </activity>
         <activity
             android:name=".phonecast.PhoneFileManagerActivity"
             android:label="手机文件管理"
@@ -572,6 +853,25 @@
         <activity
             android:name=".phonecast.PhonePairWindowActivity"
             android:label="OmniLink 无线调试配对"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:taskAffinity="${applicationId}.phonecast.prompt"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultWidth="320dp"
+                android:defaultHeight="448dp"
+                android:minWidth="320dp"
+                android:minHeight="448dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.DesktopPairWindowActivity"
+            android:label="OmniLink 电脑配对"
             android:documentLaunchMode="always"
             android:excludeFromRecents="true"
             android:exported="false"
@@ -868,6 +1168,146 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_key_mapper" />
         </service>
+
+        <activity
+            android:name=".phonecast.DesktopCastWindowActivity"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1280dp" android:defaultHeight="720dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastUltrawide32x9"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1280dp" android:defaultHeight="360dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastUltrawide21x9"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1260dp" android:defaultHeight="540dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastWide16x9"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1280dp" android:defaultHeight="720dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastLaptop16x10"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1184dp" android:defaultHeight="740dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastClassic3x2"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="1080dp" android:defaultHeight="720dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastStandard4x3"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="960dp" android:defaultHeight="720dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastSquare"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="760dp" android:defaultHeight="760dp" />
+        </activity>
+        <activity
+            android:name=".phonecast.DesktopCastPortrait"
+            android:exported="false"
+            android:resizeableActivity="false"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity="${applicationId}.desktopcast"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:theme="@style/QuestTransparentWindow">
+            <layout android:defaultWidth="480dp" android:defaultHeight="854dp" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.DesktopExtensionOneActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.desktopcast.slot1"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="720dp"
+                android:minWidth="640dp"
+                android:minHeight="400dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.DesktopExtensionTwoActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.desktopcast.slot2"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="720dp"
+                android:minWidth="640dp"
+                android:minHeight="400dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
+            android:name=".phonecast.DesktopKeyboardWindowActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.desktopkeyboard"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.OmniQuest.SpatialGlass">
+            <layout
+                android:defaultWidth="980dp"
+                android:defaultHeight="480dp"
+                android:minWidth="620dp"
+                android:minHeight="280dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
 
         <!-- FileProvider for APK Install & Export -->
         <provider

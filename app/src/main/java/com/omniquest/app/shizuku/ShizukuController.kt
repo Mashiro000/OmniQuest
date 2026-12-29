@@ -26,7 +26,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import android.content.pm.PackageManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,18 +51,92 @@ class OmniShizukuProvider : ShizukuProvider() {
 
     @android.annotation.SuppressLint("RestrictedApi")
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method !in setOf("sendEmbeddedBinder", "sendUserService")) return null
         val sender = Binder.getCallingUid()
-        if ((sender != 2000 && sender != 0) || extras == null) return null
+        if (sender != 2000 && sender != 0) return null
+        if (method == METHOD_SEND_BINDER && extras != null) {
+            // The manager channel is independent of the standard client permission.
+            if (Shizuku.pingBinder()) return Bundle()
+            extras.classLoader = BinderContainer::class.java.classLoader
+            @Suppress("DEPRECATION")
+            val incoming = extras.getParcelable<BinderContainer>(BINDER_EXTRA)?.binder ?: return null
+            if (!incoming.pingBinder()) return null
+            externalBinder = incoming
+            return super.call(method, arg, extras)
+        }
+        if (method == "pauseKeyMappings") {
+            val app = context?.applicationContext as? com.omniquest.app.OmniQuestApplication ?: return null
+            val identity = Binder.clearCallingIdentity()
+            try {
+                val saved = kotlinx.coroutines.runBlocking(Dispatchers.Main.immediate) {
+                    app.container.keyMapper.emergencyPause()
+                }
+                return Bundle().apply { putBoolean("omniquestMappingsPaused", saved) }
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }
+        if (method == "webCastStatus" || method == "startWebCastAdb" || method == "stopWebCast") {
+            if (externalSession) return null
+            val appCtx = context?.applicationContext ?: return null
+            val identity = Binder.clearCallingIdentity()
+            try {
+                if (method == "startWebCastAdb") {
+                    com.omniquest.app.webcast.QuestWebCast.ensureLoaded(appCtx)
+                    if (!com.omniquest.app.webcast.QuestWebCast.state.value.running) {
+                        val intent = android.content.Intent(appCtx, com.omniquest.app.service.QuestWebCastService::class.java)
+                            .setAction(com.omniquest.app.service.QuestWebCastService.ACTION_ADB)
+                        appCtx.startForegroundService(intent)
+                    }
+                } else if (method == "stopWebCast") {
+                    com.omniquest.app.webcast.QuestWebCast.stop(appCtx)
+                }
+                val st = com.omniquest.app.webcast.QuestWebCast.state.value
+                return Bundle().apply {
+                    putBoolean("webCastRunning", st.running)
+                    putInt("webCastPort", st.port)
+                    putString("webCastCode", st.accessCode ?: "")
+                    putString("webCastUrl", st.baseUrl ?: "")
+                }
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }
+        // Only the authorized shell can query this app's own binder. Never return the binder.
+        if (method == "companionStatus" || method == "companionStop") {
+            if (externalSession) return null
+            val identity = Binder.clearCallingIdentity()
+            try {
+                val uid = runCatching { if (Shizuku.pingBinder()) Shizuku.getUid() else -1 }.getOrDefault(-1)
+                if (method == "companionStop" && uid == 2000) {
+                    val binder = Shizuku.getBinder() ?: return null
+                    try {
+                        IShizukuService.Stub.asInterface(binder).exit()
+                    } catch (_: android.os.DeadObjectException) {
+                        // Shutdown can close the channel before returning the reply.
+                    }
+                }
+                return Bundle().apply { putInt("omniquestShellUid", uid) }
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }
+        if (method !in setOf("sendEmbeddedBinder", "sendUserService") || extras == null) return null
         extras.classLoader = BinderContainer::class.java.classLoader
         @Suppress("DEPRECATION")
         val container = extras.getParcelable<BinderContainer>(BINDER_EXTRA) ?: return null
         val binder = container.binder ?: return null
         val owner = context ?: return null
         if (method == "sendEmbeddedBinder") {
-            Handler(Looper.getMainLooper()).post { Shizuku.onBinderReceived(binder, owner.packageName) }
+            desktopSession = extras.getBoolean("omniquest.desktop")
+            externalBinder = null
+            embeddedBinder = binder
+            embeddedPackage = owner.packageName
+            Handler(Looper.getMainLooper()).post {
+                registerEmbeddedBinderIfNeeded()
+            }
             return Bundle()
         }
+        if (externalSession) return null
         val serverBinder = Shizuku.getBinder() ?: return null
         val service = IShizukuService.Stub.asInterface(serverBinder)
         val identity = Binder.clearCallingIdentity()
@@ -70,6 +149,29 @@ class OmniShizukuProvider : ShizukuProvider() {
     }
 
     companion object {
+        @Volatile private var externalBinder: android.os.IBinder? = null
+        // Keep the embedded binder while an external manager is active so it can be restored
+        // when that external service dies. Dropping it here loses the only way back.
+        @Volatile private var embeddedBinder: android.os.IBinder? = null
+        @Volatile private var embeddedPackage: String? = null
+        internal val externalSession: Boolean
+            get() = externalBinder?.let { it == Shizuku.getBinder() && it.pingBinder() } == true
+
+        internal fun registerEmbeddedBinderIfNeeded() {
+            if (externalSession) return
+            val binder = embeddedBinder ?: return
+            if (!binder.pingBinder()) {
+                if (embeddedBinder === binder) embeddedBinder = null
+                return
+            }
+            val pkg = embeddedPackage ?: return
+            if (Shizuku.getBinder() === binder && Shizuku.pingBinder()) return
+            Shizuku.onBinderReceived(binder, pkg)
+        }
+
+        @Volatile
+        internal var desktopSession = false
+            private set
         private const val BINDER_EXTRA = "moe.shizuku.privileged.api.intent.extra.BINDER"
     }
 }
@@ -77,6 +179,7 @@ class OmniShizukuProvider : ShizukuProvider() {
 internal data class ShizukuStatus(
     val connected: Boolean = false,
     val uid: Int? = null,
+    val external: Boolean = false,
     val api: Int? = null
 )
 
@@ -98,28 +201,41 @@ internal class ShizukuController(
     private val autoStarting = MutableStateFlow(false)
     val localAdbAutoStarting = autoStarting.asStateFlow()
 
+    @Volatile private var manuallyStopped = false
+    // Binder liveness alone is not proof that a shell can be forked (for example after
+    // the embedded service lost its app_process or while an external grant was revoked).
+    @Volatile private var shellUnavailableBinder: android.os.IBinder? = null
+    private val permissionPending = java.util.concurrent.atomic.AtomicBoolean()
+    private val activation = MutableStateFlow(false)
+    val activating = activation.asStateFlow()
+
+    suspend fun activateLocal(port: Int) {
+        if (!activation.compareAndSet(false, true)) return
+        try {
+            refresh()
+            if (status.value.connected) return
+            com.omniquest.app.service.SpatialOverlayService.dismissForActivation()
+            if (!adb.isLocalConnection) adb.connect("127.0.0.1", port, 5000).getOrThrow()
+            startManagerService()
+        } finally {
+            activation.value = false
+        }
+    }
+
     fun setStartOnLocalAdb(enabled: Boolean) {
+        if (enabled) manuallyStopped = false
         preferences.edit().putBoolean("start_on_local_adb", enabled).apply()
         autoStart.value = enabled
     }
 
     suspend fun observeLocalAdbAutoStart() {
-        combine(autoStart, adb.connectionState) { enabled, connection ->
-            enabled && connection == AdbConnectionState.CONNECTED && adb.isLocalConnection
-        }.distinctUntilChanged().collect { ready ->
-            autoStartError.value = null
-            if (!ready || Shizuku.pingBinder()) return@collect
-            autoStarting.value = true
-            try {
-                startManagerService()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Automatic start over local ADB failed", e)
-                autoStartError.value = e.message ?: "本机 ADB 自动启动失败"
-            } finally {
-                autoStarting.value = false
-            }
+        combine(autoStart, adb.connectionState, status) { enabled, connection, service ->
+            val local = connection == AdbConnectionState.CONNECTED && adb.isLocalConnection
+            val canRestore = connection == AdbConnectionState.DISCONNECTED &&
+                preferences.getInt("authorized_local_port", 0) in 1..65535
+            (enabled && !service.external && !service.connected && (local || canRestore)) to local
+        }.distinctUntilChanged().collect { (ready, _) ->
+            if (ready && !manuallyStopped) probeStorage()
         }
     }
 
@@ -127,7 +243,7 @@ internal class ShizukuController(
 
     suspend fun startRoot(): String = withContext(Dispatchers.IO) {
         wirelessLock.withLock {
-            check(!Shizuku.pingBinder()) { "请先停止当前 Shizuku 服务" }
+            check(OmniShizukuProvider.externalSession || !Shizuku.pingBinder()) { "请先停止当前 Shizuku 服务" }
             val su = ROOT_LOCATIONS.firstOrNull { java.io.File(it).canExecute() }
                 ?: error("当前设备没有可用的 su 启动器")
             val process = ProcessBuilder(su, "-c", "test \"\$(id -u)\" = 0 || exit 1; " + managerStarterCommand())
@@ -139,7 +255,7 @@ internal class ShizukuController(
             } finally {
                 process.destroy()
             }
-            awaitBinder().also {
+            awaitBinder(expectEmbedded = true).also {
                 if (status.value.uid == 0) preferences.edit().putBoolean("restore_with_root", true).apply()
             }
         }
@@ -155,81 +271,174 @@ internal class ShizukuController(
         context.getSystemService(android.app.job.JobScheduler::class.java)?.cancel(SHIZUKU_RECOVERY_JOB)
     }
 
-    private val onBinder = Shizuku.OnBinderReceivedListener { refresh() }
-    private val onDisconnect = Shizuku.OnBinderDeadListener { refresh() }
+    private val onBinder = Shizuku.OnBinderReceivedListener { manuallyStopped = false; refresh() }
+    private val onDisconnect = Shizuku.OnBinderDeadListener {
+        permissionPending.set(false)
+        refresh()
+        // External services take priority; once they die, fall back to the embedded service
+        // if it is still alive and was previously suppressed by the external session.
+        Handler(Looper.getMainLooper()).post {
+            OmniShizukuProvider.registerEmbeddedBinderIfNeeded()
+            refresh()
+        }
+    }
     init {
+        refresh()
         Shizuku.addBinderReceivedListenerSticky(onBinder)
         Shizuku.addBinderDeadListener(onDisconnect)
+        Shizuku.addRequestPermissionResultListener { code, _ -> if (code == 4821) { permissionPending.set(false); refresh() } }
+    }
+
+    suspend fun probeStorage(): Boolean = withContext(Dispatchers.IO) {
+        refresh()
+        if (!manuallyStopped && !status.value.connected && !status.value.external && autoStart.value && !activating.value &&
+            autoStarting.compareAndSet(false, true)) {
+            try {
+                val port = preferences.getInt("authorized_local_port", 0)
+                if (!adb.isConnected && port in 1..65535) adb.restoreLocal(port).getOrThrow()
+                if (adb.isLocalConnection && autoStart.value) {
+                    startManagerService()
+                    autoStartError.value = null
+                }
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                autoStartError.value = e.message
+            } finally {
+                autoStarting.value = false
+            }
+        }
+        val verified = canAccessBinder() && probeShellUid()
+        if (verified) {
+            if (shellUnavailableBinder != null) {
+                shellUnavailableBinder = null
+                refresh()
+            }
+        } else if (status.value.connected) {
+            // Keep status.connected honest when the binder is alive but shell access is not.
+            shellUnavailableBinder = Shizuku.getBinder()
+            refresh()
+        }
+        verified
+    }
+
+    fun requestExternalAccess(): Result<Unit> = runCatching {
+        refresh()
+        check(state.value.external) { "外部服务未连接" }
+        if (!state.value.connected && permissionPending.compareAndSet(false, true)) {
+            try {
+                check(!Shizuku.shouldShowRequestPermissionRationale()) { "请在外部管理器中允许访问" }
+                Shizuku.requestPermission(4821)
+            } catch (e: Exception) {
+                permissionPending.set(false)
+                throw e
+            }
+        }
     }
 
     fun refresh() {
-        val connected = Shizuku.pingBinder()
+        val external = OmniShizukuProvider.externalSession
+        val binder = Shizuku.getBinder()
+        val unavailable = binder != null && binder == shellUnavailableBinder
+        val connected = canAccessBinder(external) && !unavailable
         state.value = ShizukuStatus(
             connected = connected,
+            external = external,
             uid = if (connected) runCatching { Shizuku.getUid() }.getOrNull()?.takeIf { it >= 0 } else null,
             api = if (connected) runCatching { Shizuku.getVersion() }.getOrNull()?.takeIf { it > 0 } else null
         )
     }
 
+    private fun canAccessBinder(external: Boolean = OmniShizukuProvider.externalSession): Boolean =
+        Shizuku.pingBinder() && (!external || runCatching {
+            !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false))
+
+    private suspend fun probeShellUid(): Boolean =
+        runShell("id -u").getOrNull()?.trim()?.toIntOrNull() in setOf(0, 2000)
+
     fun stopService(): Result<Unit> = runCatching {
+        check(!OmniShizukuProvider.externalSession) { "请在外部管理器中停止服务" }
         cancelRecovery()
         try {
             val binder = Shizuku.getBinder() ?: error("内置服务未连接")
+            manuallyStopped = true
             IShizukuService.Stub.asInterface(binder).exit()
         } catch (_: android.os.DeadObjectException) {
             refresh()
+        } catch (e: Exception) {
+            manuallyStopped = false
+            throw e
         }
     }
 
-    suspend fun runShell(command: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun <T> streamProcess(command: String, block: suspend (java.io.InputStream, java.io.OutputStream) -> T): T =
+        withContext(Dispatchers.IO) {
             val binder = Shizuku.getBinder()?.takeIf { it.pingBinder() } ?: error("Shizuku 服务未连接")
-            val service = IShizukuService.Stub.asInterface(binder)
-            val proc = service.newProcess(arrayOf("sh", "-c", command), null, null)
-            try {
-                val out = android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.inputStream)
-                    .bufferedReader().use { it.readText() }
-                val err = android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.errorStream)
-                    .bufferedReader().use { it.readText() }
-                val exitCode = proc.waitFor()
-                if (exitCode != 0) {
-                    error(err.ifBlank { out.ifBlank { "Shizuku shell exit code $exitCode" } })
+            val proc = IShizukuService.Stub.asInterface(binder).newProcess(arrayOf("sh","-c",command), null, null)
+            // The reader may be blocked in a native pipe read when the caller cancels.
+            val cleanup = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    runCatching { proc.destroy() }
                 }
-                out
+            }
+            try {
+                val errors = async {
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.errorStream)
+                        .bufferedReader().use { drainProcessErrors(it) }
+                }
+                val result = android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.inputStream).use { input ->
+                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(proc.outputStream).use { out -> block(input,out) }
+                }
+                val errorText = errors.await()
+                check(proc.waitFor() == 0) { errorText.ifBlank { "Shizuku 文件操作失败" } }
+                result
             } finally {
-                runCatching { proc.outputStream?.close() }
-                runCatching { proc.destroy() }
+                // Do not return (or surface a failure) while the remote process is still alive.
+                withContext(NonCancellable) { cleanup.cancelAndJoin() }
             }
         }
+
+    suspend fun runShell(command: String): Result<String> = try {
+        Result.success(streamProcess(command) { input, output ->
+            output.close()
+            input.bufferedReader().readText()
+        })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     /** 持续按行读取 Shizuku 特权 Shell 输出，用于 `getevent -l` 等长驻监听。 */
-    suspend fun streamShellLines(command: String, onLine: (String) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val binder = Shizuku.getBinder()?.takeIf { it.pingBinder() } ?: error("Shizuku 服务未连接")
-            val service = IShizukuService.Stub.asInterface(binder)
-            val proc = service.newProcess(arrayOf("sh", "-c", command), null, null)
-            try {
-                android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.inputStream)
-                    .bufferedReader().use { reader ->
-                        while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
-                            val line = reader.readLine() ?: break
-                            onLine(line)
-                        }
+    suspend fun streamShellLines(command: String, onLine: (String) -> Unit): Result<Unit> = try {
+        streamProcess(command) { input, output ->
+            output.close()
+            input.bufferedReader().use { reader ->
+                    while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != false) {
+                        val line = reader.readLine() ?: break
+                        onLine(line)
                     }
-            } finally {
-                runCatching { proc.outputStream?.close() }
-                runCatching { proc.destroy() }
+                }
             }
-        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     suspend fun grantedApps(): List<ShizukuApp> = withContext(Dispatchers.IO) {
+        if (OmniShizukuProvider.externalSession) return@withContext emptyList()
         val binder = Shizuku.getBinder()?.takeIf { it.pingBinder() } ?: return@withContext emptyList()
         val service = IShizukuService.Stub.asInterface(binder)
         context.packageManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)
             .filter { it.packageName != context.packageName && it.requestedPermissions?.contains(CLIENT_PERMISSION) == true }
             .mapNotNull { pkg ->
+                ensureActive()
                 val info = pkg.applicationInfo ?: return@mapNotNull null
                 val flags = service.getFlagsForUid(info.uid, MASK_PERMISSION)
                 ShizukuApp(pkg.packageName, info.loadLabel(context.packageManager).toString(), info.uid, flags)
@@ -238,6 +447,7 @@ internal class ShizukuController(
 
     suspend fun changeAuthorization(app: ShizukuApp, decision: ShizukuDecision) = withContext(Dispatchers.IO) {
         val binder = Shizuku.getBinder()?.takeIf { it.pingBinder() } ?: error("内置服务未连接")
+        check(!OmniShizukuProvider.externalSession) { "外部授权请在对应管理器中操作" }
         val uid = context.packageManager.getApplicationInfo(app.packageName, 0).uid
         check(uid == app.uid) { "应用身份已变化，请刷新列表" }
         val service = IShizukuService.Stub.asInterface(binder)
@@ -302,6 +512,8 @@ internal class ShizukuController(
         wirelessLock.withLock {
             val key = try {
                 wirelessKey()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "pairWireless: failed to initialize AdbKey", e)
                 throw IllegalStateException("初始化无线配对密钥失败（${e.javaClass.simpleName}）：${e.message ?: "请重试"}", e)
@@ -325,6 +537,8 @@ internal class ShizukuController(
                     Log.w(TAG, "pairWireless: connect failed on $targetHost:$port", e)
                     lastError = e
                     if (index < hostsToTry.lastIndex) continue
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     Log.e(TAG, "pairWireless: failed on $targetHost:$port", e)
                     throw mapPairingError(port, e)
@@ -358,7 +572,7 @@ internal class ShizukuController(
     private suspend fun startWireless(port: Int, host: String): String = withContext(Dispatchers.IO) {
         require(port in 1..65535) { "请输入无线调试首页的连接端口" }
         wirelessLock.withLock {
-            if (Shizuku.pingBinder()) return@withLock "Shizuku 服务已连接"
+            if (!OmniShizukuProvider.externalSession && Shizuku.pingBinder()) return@withLock verifyExistingService()
             val command = managerStarterCommand()
             try {
                 Log.i(TAG, "startWireless: connecting to $host:$port")
@@ -374,11 +588,13 @@ internal class ShizukuController(
             } catch (e: SSLException) {
                 Log.e(TAG, "startWireless: TLS failed on $host:$port", e)
                 throw IllegalStateException("无线调试未授权或密钥不匹配，请先完成无线配对（${e.message ?: e.javaClass.simpleName}）", e)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "startWireless: failed on $host:$port", e)
                 throw IllegalStateException("无线启动失败（${e.javaClass.simpleName}）：${e.message ?: "请检查无线调试状态"}", e)
             }
-            awaitBinder().also {
+            awaitBinder(expectEmbedded = true).also {
                 if (status.value.uid == 2000) preferences.edit().putBoolean("restore_with_root", false).apply()
             }
         }
@@ -391,11 +607,13 @@ internal class ShizukuController(
 
     suspend fun startManagerService(): String = withContext(Dispatchers.IO) {
         wirelessLock.withLock {
-            if (Shizuku.pingBinder()) return@withLock "Shizuku 服务已连接"
+            if (!OmniShizukuProvider.externalSession && Shizuku.pingBinder()) return@withLock verifyExistingService()
             check(adb.isLocalConnection) { "请先连接并授权头显本机 ADB" }
+            val port = adb.localPort
             val output = adb.executeLocalShell(managerStarterCommand(), timeoutMs = 15_000).getOrThrow()
             checkStarterOutput(output)
-            awaitBinder().also {
+            awaitBinder(expectEmbedded = true).also {
+                if (port != null && !status.value.external) preferences.edit().putInt("authorized_local_port", port).apply()
                 if (status.value.uid == 2000) preferences.edit().putBoolean("restore_with_root", false).apply()
             }
         }
@@ -424,11 +642,49 @@ internal class ShizukuController(
         }
     }
 
-    private suspend fun awaitBinder(): String {
+    private suspend fun verifyExistingService(): String {
+        refresh()
+        val external = OmniShizukuProvider.externalSession
+        // A prior failed shell probe sets status.connected=false; check the grant itself here.
+        check(!external || canAccessBinder(true)) {
+            "检测到外部 Shizuku 已运行，但 OmniQuest 尚未获得授权，请在外部管理器中授权后重试"
+        }
+        if (!probeShellUid()) {
+            shellUnavailableBinder = Shizuku.getBinder()
+            refresh()
+            error("Shizuku 服务已连接，但 Shell 不可用，请重启 Shizuku 服务后重试")
+        }
+        if (shellUnavailableBinder != null) {
+            shellUnavailableBinder = null
+            refresh()
+        }
+        return "Shizuku 服务已连接"
+    }
+
+    private suspend fun awaitBinder(expectEmbedded: Boolean = false): String {
         repeat(20) {
             if (Shizuku.pingBinder()) {
+                val external = OmniShizukuProvider.externalSession
+                if (expectEmbedded && external) {
+                    delay(250)
+                    return@repeat
+                }
                 refresh()
-                return "Shizuku 服务已连接"
+                check(!external || canAccessBinder(true)) {
+                    "检测到外部 Shizuku 已运行，但 OmniQuest 尚未获得授权，请在外部管理器中授权后重试"
+                }
+                if (probeShellUid()) {
+                    if (shellUnavailableBinder != null) {
+                        shellUnavailableBinder = null
+                        refresh()
+                    }
+                    return "Shizuku 服务已连接"
+                }
+                if (external) {
+                    shellUnavailableBinder = Shizuku.getBinder()
+                    refresh()
+                    error("Shizuku 服务已连接，但 Shell 不可用，请重启 Shizuku 服务后重试")
+                }
             }
             delay(250)
         }
@@ -451,4 +707,16 @@ internal data class ShizukuApp(val packageName: String, val label: String, val u
 
 internal enum class ShizukuDecision(val flags: Int, val label: String) {
     Allow(2, "始终允许"), Deny(4, "拒绝"), Clear(0, "清除决定")
+}
+
+
+// Keep only a short diagnostic, but always consume stderr to prevent pipe backpressure.
+internal fun drainProcessErrors(reader: java.io.Reader): String {
+    val message = StringBuilder()
+    val buffer = CharArray(2048)
+    while (true) {
+        val n = reader.read(buffer)
+        if (n < 0) return message.toString()
+        message.append(buffer, 0, minOf(n, 4096 - message.length))
+    }
 }

@@ -77,18 +77,22 @@ internal fun HomePhoneConnectionPane(
                 tint = Color(0xCCFFFFFF),
                 modifier = Modifier.size(44.dp)
             )
+            val lastSaved = config.savedDevices.firstOrNull()
             Text(
-                text = if (runtime.connecting) runtime.statusText else "连接手机，在空间中独立打开手机应用",
+                text = when {
+                    runtime.connecting -> runtime.statusText.ifBlank { "正在自动连接 ${lastSaved?.model.orEmpty()}…" }
+                    lastSaved != null -> "未连接到 ${lastSaved.model}"
+                    else -> "连接手机，在空间中独立打开手机应用"
+                },
                 color = Color.White,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val lastSaved = config.savedDevices.firstOrNull()
                 if (lastSaved != null && !runtime.connecting) {
                     PhoneHomePillButton(
                         icon = Icons.Rounded.Smartphone,
-                        label = "一键回连 ${lastSaved.model}",
+                        label = "立即回连 ${lastSaved.model}",
                         primary = true
                     ) {
                         controller.connectToPhone(lastSaved.host, lastSaved.port, lastSaved.mDnsServiceName)
@@ -159,4 +163,12 @@ internal fun buildPhoneFallbackIcon(label: String, packageName: String): android
     val y = size / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText(ch, size / 2f, y, textPaint)
     return bmp.asImageBitmap()
+}
+
+@Composable
+internal fun PhoneImportAction(pkg: String, modifier: Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Text("导入到 Quest", color = Color.White, fontSize = 12.sp,
+        modifier = modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xDD21598B))
+            .clickable { com.omniquest.app.phonecast.startImport(context,pkg) }.padding(8.dp))
 }

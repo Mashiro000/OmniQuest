@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -129,6 +130,7 @@ import com.omniquest.app.R
 import com.omniquest.app.homescreen.HomeMenuOption.*
 import dev.questui.QuestOrnamentToolbar
 import dev.questui.QuestSlider
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -171,7 +173,9 @@ private val horizonUtilities = setOf(
     "com.meta.handseducationmodule",
 )
 
-private const val PHONE_MIRROR_TILE = "OMNILINK_PHONE_MIRROR"
+internal const val PHONE_MIRROR_TILE = "OMNILINK_PHONE_MIRROR"
+internal const val MAC_DESKTOP_TILE = "OMNILINK_MAC_DESKTOP"
+internal const val MAC_APP_TILE = "OMNILINK_MAC_APP"
 
 internal data class LaunchableApp(
     val label: String,
@@ -617,14 +621,16 @@ private enum class HomeFilter(val icon: Int) {
     ANDROID(R.drawable.home_tab_android),
     QUEST(R.drawable.home_tab_system),
     PHONE(R.drawable.home_tab_phone),
+    MAC(R.drawable.home_tab_mac),
     TOOLS(0),
 }
 
 @Suppress("DEPRECATION")
-internal fun installedApps(context: Context): List<LaunchableApp> {
+internal fun installedApps(context: Context, toolsOnly: Boolean = false): List<LaunchableApp> {
     val manager = context.packageManager
     val entries = linkedMapOf<String, LaunchableApp>()
-    val launchers = listOf(OMNI_TOOL_CATEGORY, QUEST_VR_CATEGORY, Intent.CATEGORY_LAUNCHER)
+    val categories = if (toolsOnly) listOf(OMNI_TOOL_CATEGORY) else listOf(OMNI_TOOL_CATEGORY, QUEST_VR_CATEGORY, Intent.CATEGORY_LAUNCHER)
+    val launchers = categories
         .associateWith { category ->
             manager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
         }
@@ -736,9 +742,38 @@ internal fun HomeScreenContent(
 
     var filter by rememberSaveable { mutableStateOf(HomeFilter.ALL) }
     var displayedFilter by rememberSaveable { mutableStateOf(HomeFilter.ALL) }
-    LaunchedEffect(requestedTab, requestedTabNonce) {
+    val phoneCast = remember(context) { com.omniquest.app.OmniContainer.get(context).phoneCast }
+    val phoneRuntime by phoneCast.runtime.collectAsState()
+    val phoneConfig by phoneCast.config.collectAsState()
+    val desktopState by com.omniquest.app.phonecast.MacCompanionClient.state.collectAsState()
+    LaunchedEffect(Unit) {
+        com.omniquest.app.phonecast.MacCompanionClient.ensureInit(context)
+    }
+    LaunchedEffect(displayedFilter, desktopState.connected) {
+        if (displayedFilter == HomeFilter.MAC && desktopState.connected && desktopState.installedApps.isEmpty()) {
+            com.omniquest.app.phonecast.MacCompanionClient.requestInstalledApps()
+        }
+    }
+    val showPhoneTab = phoneRuntime.connected || phoneConfig.savedDevices.isNotEmpty()
+    val showMacTab = desktopState.connected || desktopState.savedHosts.isNotEmpty()
+    val visibleFilters = remember(showPhoneTab, showMacTab) {
+        HomeFilter.entries.filter { tab ->
+            (tab != HomeFilter.PHONE || showPhoneTab) && (tab != HomeFilter.MAC || showMacTab)
+        }
+    }
+    LaunchedEffect(showPhoneTab, showMacTab) {
+        if (!showPhoneTab) {
+            if (filter == HomeFilter.PHONE) filter = HomeFilter.ALL
+            if (displayedFilter == HomeFilter.PHONE) displayedFilter = HomeFilter.ALL
+        }
+        if (!showMacTab) {
+            if (filter == HomeFilter.MAC) filter = HomeFilter.ALL
+            if (displayedFilter == HomeFilter.MAC) displayedFilter = HomeFilter.ALL
+        }
+    }
+    LaunchedEffect(requestedTab, requestedTabNonce, showPhoneTab) {
         val requestedFilter = when (requestedTab) {
-            com.omniquest.app.phonecast.PhoneCastController.HOME_TAB_PHONE -> HomeFilter.PHONE
+            com.omniquest.app.phonecast.PhoneCastController.HOME_TAB_PHONE -> if (showPhoneTab) HomeFilter.PHONE else null
             HomeScreenWindow.TOOLS_TAB -> HomeFilter.TOOLS
             else -> null
         }
@@ -747,13 +782,17 @@ internal fun HomeScreenContent(
             displayedFilter = requestedFilter
         }
     }
-    val labels = listOf(
-        l("All apps", "全部应用"), l("VR apps", "VR 应用"),
-        l("2D apps", "2D 应用"), l("Quest apps", "Quest 应用"),
-        l("Phone apps", "手机应用"), l("Tools", "工具"), l("Settings", "设置"),
-    )
-    val phoneCast = remember(context) { com.omniquest.app.OmniContainer.get(context).phoneCast }
-    val phoneRuntime by phoneCast.runtime.collectAsState()
+    val labels = visibleFilters.map { tab ->
+        when (tab) {
+            HomeFilter.ALL -> l("All apps", "全部应用")
+            HomeFilter.IMMERSIVE -> l("VR apps", "VR 应用")
+            HomeFilter.ANDROID -> l("2D apps", "2D 应用")
+            HomeFilter.QUEST -> l("Quest apps", "Quest 应用")
+            HomeFilter.PHONE -> l("Phone apps", "手机应用")
+            HomeFilter.MAC -> l("Mac apps", "Mac 应用")
+            HomeFilter.TOOLS -> l("Tools", "工具")
+        }
+    } + l("Settings", "设置")
     val remoteApps = phoneRuntime.remoteApps
     val phoneLaunchableApps by produceState(emptyList<LaunchableApp>(), remoteApps) {
         value = withContext(Dispatchers.IO) {
@@ -788,13 +827,48 @@ internal fun HomeScreenContent(
             isSystem = false
         )
     }
+    val macRemoteApps = desktopState.installedApps
+    val macLaunchableApps by produceState(emptyList<LaunchableApp>(), macRemoteApps) {
+        value = withContext(Dispatchers.IO) {
+            macRemoteApps.map { app ->
+                val decoded = decodeMacAppIconBase64(app.iconBase64)
+                LaunchableApp(
+                    label = app.name,
+                    icon = decoded ?: buildPhoneFallbackIcon(app.name, app.bundleId),
+                    iconLayers = null,
+                    component = ComponentName(app.bundleId, MAC_APP_TILE),
+                    immersive = false,
+                    isSystem = false,
+                    onLaunch = {
+                        com.omniquest.app.phonecast.MacCompanionClient.launchRemoteApp(app.bundleId, app.path)
+                    }
+                )
+            }
+        }
+    }
+    val macDesktopLabel = l("Mac desktop", "Mac 桌面")
+    val macDesktopIcon = com.omniquest.app.ui.rememberHomeShortcutIcon("mac_desktop", Icons.Rounded.LaptopMac)
+    val macDesktopTile = remember(context, macDesktopLabel, macDesktopIcon) {
+        LaunchableApp(
+            label = macDesktopLabel,
+            icon = macDesktopIcon.background,
+            iconLayers = macDesktopIcon,
+            component = ComponentName(context.packageName, MAC_DESKTOP_TILE),
+            immersive = false,
+            isSystem = false,
+            onLaunch = {
+                com.omniquest.app.phonecast.MacCompanionClient.startDesktopCast(slot = 0, autoLaunchWindow = true)
+            }
+        )
+    }
     val toolsPages = com.omniquest.app.ui.rememberHomeToolPages()
     val layoutRevision by HomeLayoutStore.revision.collectAsState()
-    val itemsByFilter = remember(installed, showSystemApps, phoneLaunchableApps, mirrorTile, toolsPages, layoutRevision) {
+    val itemsByFilter = remember(installed, showSystemApps, phoneLaunchableApps, mirrorTile, macLaunchableApps, macDesktopTile, toolsPages, layoutRevision) {
         val all = installed.orEmpty().filterNot { it.isExternalTool }
         HomeFilter.entries.associateWith { category ->
             val raw = when (category) {
                 HomeFilter.PHONE -> listOf(mirrorTile) + phoneLaunchableApps
+                HomeFilter.MAC -> listOf(macDesktopTile) + macLaunchableApps
                 HomeFilter.TOOLS -> toolsPages.flatten() + installed.orEmpty().filter { it.isExternalTool }
                 HomeFilter.ALL -> all.filter { showSystemApps || !it.isSystem }
                 HomeFilter.QUEST -> all.filter { it.isSystem }
@@ -808,10 +882,11 @@ internal fun HomeScreenContent(
     var usageRefresh by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
         usageRefresh++
+        phoneCast.ensureAutoConnect()
         onPauseOrDispose {}
     }
     val useQuestUsage = iconOrder == HomeIconOrder.USAGE &&
-        displayedFilter != HomeFilter.PHONE && displayedFilter != HomeFilter.TOOLS
+        displayedFilter != HomeFilter.PHONE && displayedFilter != HomeFilter.MAC && displayedFilter != HomeFilter.TOOLS
     val usageDuration by produceState(emptyMap<String, Long>(), useQuestUsage, usageRefresh) {
         if (useQuestUsage) {
             value = com.omniquest.app.OmniContainer.get(context).appService
@@ -955,7 +1030,12 @@ internal fun HomeScreenContent(
         label = "RailAlpha",
     )
 
+    var actionMenuApp by remember { mutableStateOf<LaunchableApp?>(null) }
+    val homeHazeState = remember { dev.chrisbanes.haze.HazeState() }
     val uninstallApp: (LaunchableApp) -> Unit = { app ->
+        actionMenuApp = app
+    }
+    val performUninstallApp: (LaunchableApp) -> Unit = { app ->
         runCatching {
             context.startActivity(
                 Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.component.packageName}"))
@@ -965,14 +1045,44 @@ internal fun HomeScreenContent(
             scope.launch { snackbar.showSnackbar(l("Unable to uninstall app", "无法卸载该应用")) }
         }
     }
+    val forceStopApp: (LaunchableApp) -> Unit = { app ->
+        scope.launch {
+            val container = com.omniquest.app.OmniContainer.get(context)
+            val pkg = app.component.packageName
+            val ok = withContext(Dispatchers.IO) {
+                val res = if (container.shizuku.status.value.connected) {
+                    container.shizuku.runShell("am force-stop $pkg")
+                } else {
+                    container.commandGateway.runShell("am force-stop $pkg", "HOME_STOP", timeoutMs = 4000, localOnly = true)
+                }
+                res.isSuccess
+            }
+            snackbar.showSnackbar(
+                if (ok) "已关闭「${app.label}」" else "关闭失败，请确认 Shizuku 或 ADB 已连接"
+            )
+        }
+    }
 
-    val launchApp: (LaunchableApp) -> Unit = { app ->
+    val launchApp: (LaunchableApp) -> Unit = launchApp@{ app ->
         try {
+            val pkg = app.component.packageName
+            if (HomeAppPrefs.isVirtualStereoEnabled(context, pkg) &&
+                VirtualAppSessionManager.canHostInVirtualDisplay(context, app)
+            ) {
+                if (VirtualAppSessionManager.hasShellPrivilege(context)) {
+                    VirtualAppWindowActivity.launch(context, app)
+                } else {
+                    scope.launch {
+                        snackbar.showSnackbar("请先连接 Shizuku 或本地 ADB 后再使用虚拟屏视差窗口")
+                    }
+                }
+                return@launchApp
+            }
             val spatialWindow = window as? EmbeddedHomeScreenWindow
-            if (spatialWindow == null || app.isExternalTool || app.component.packageName == context.packageName &&
+            if (app.onLaunch != null || spatialWindow == null || app.isExternalTool || app.component.packageName == context.packageName &&
                 app.component.className == com.omniquest.app.MainActivity::class.java.name
             ) {
-                app.launch(context)
+                launchAppWithPreset(context, app)
             } else {
                 val kind = when (app.component.className) {
                     PHONE_MIRROR_TILE -> Spatial.MIRROR
@@ -1185,7 +1295,8 @@ internal fun HomeScreenContent(
         // 滑动翻页、分类切换，以及开启视差时打开文件夹的背景退远下沉，均由立体层接管双目景深视差。
         val isFolderBackdropActive = openFolder != null || folderBackdropProgress > 0.005f
         val showPhoneConnection = displayedFilter == HomeFilter.PHONE && !phoneRuntime.connected
-        val hasVisibleGrid = hasApps && !showPhoneConnection
+        val showMacConnection = displayedFilter == HomeFilter.MAC && !desktopState.connected
+        val hasVisibleGrid = hasApps && !showPhoneConnection && !showMacConnection
         val stereoFolderBackdrop = stereoEnabled && supportsHomeStereoRetreat && hasVisibleGrid &&
             !editMode && draggedItem == null && isFolderBackdropActive
         val overlayActive = stereoEnabled && supportsHomeStereoRetreat && hasVisibleGrid &&
@@ -1519,6 +1630,8 @@ internal fun HomeScreenContent(
         )
         if (showPhoneConnection) {
             HomePhoneConnectionPane(Modifier.fillMaxSize(), window as? EmbeddedHomeScreenWindow)
+        } else if (showMacConnection) {
+            HomeMacConnectionPane(Modifier.fillMaxSize(), window as? EmbeddedHomeScreenWindow)
         } else Column(
             Modifier
                 .align(Alignment.Center)
@@ -1800,7 +1913,7 @@ internal fun HomeScreenContent(
                             state = pager,
                             userScrollEnabled = draggedItem == null && returningIcon == null && openFolder == null,
                             beyondViewportPageCount = 1,
-                            modifier = pagerModifier,
+                            modifier = pagerModifier.hazeSource(homeHazeState),
                             pageSpacing = -verticalOverlap, pageContent = pageContent,
                         )
                     } else {
@@ -1808,7 +1921,7 @@ internal fun HomeScreenContent(
                             state = pager,
                             userScrollEnabled = draggedItem == null && returningIcon == null && openFolder == null,
                             beyondViewportPageCount = 1,
-                            modifier = pagerModifier,
+                            modifier = pagerModifier.hazeSource(homeHazeState),
                             pageSpacing = cell * (-pageOverlap / 100f), pageContent = pageContent,
                         )
                     }
@@ -2198,12 +2311,12 @@ internal fun HomeScreenContent(
                 Modifier.align(Alignment.CenterStart).graphicsLayer { alpha = railVisibleAlpha }, shadowPadding = 0.dp,
             ) {
                 AnimatedHomeRail(
-                    appearance, labels, filter.ordinal,
+                    appearance, labels, visibleFilters.indexOf(filter).coerceAtLeast(0),
                     shadowElevation = 0.dp,
                     backgroundOpacity = railOpacity.takeIf { it >= 0 }?.div(100f),
                     select = { index ->
                         if (editMode || openFolder != null) return@AnimatedHomeRail
-                        if (index == HomeFilter.entries.size) {
+                        if (index == visibleFilters.size) {
                             if (window is EmbeddedHomeScreenWindow) {
                                 scope.launch { snackbar.showSnackbar(l("Settings are available in 2D OmniQuest", "请在 2D OmniQuest 中打开启动器设置")) }
                                 return@AnimatedHomeRail
@@ -2214,11 +2327,11 @@ internal fun HomeScreenContent(
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT),
                             )
                         } else {
-                            filter = HomeFilter.entries[index]
+                            filter = visibleFilters[index]
                         }
                     },
                 ) { index ->
-                    val tab = HomeFilter.entries.getOrNull(index)
+                    val tab = visibleFilters.getOrNull(index)
                     if (tab == HomeFilter.TOOLS) {
                         Image(
                             Icons.Rounded.Build,
@@ -2231,6 +2344,55 @@ internal fun HomeScreenContent(
                     }
                 }
             }
+        }
+        actionMenuApp?.let { targetApp ->
+            val pkg = targetApp.component.packageName
+            val isSystemTarget = targetApp.isSystem
+            var isFav by remember(pkg) { mutableStateOf(HomeAppPrefs.isFavorite(context, pkg)) }
+            var isVirtualStereo by remember(pkg) { mutableStateOf(HomeAppPrefs.isVirtualStereoEnabled(context, pkg)) }
+            val canUseVirtualStereo = remember(targetApp.component) {
+                VirtualAppSessionManager.canHostInVirtualDisplay(context, targetApp)
+            }
+            var currentPreset by remember(pkg) { mutableStateOf(HomeAppPrefs.getWindowPreset(context, pkg)) }
+            HomeAppActionMenuOverlay(
+                app = targetApp,
+                hazeState = homeHazeState,
+                canUninstall = !isSystemTarget && pkg != context.packageName,
+                isFavorite = isFav,
+                canUseVirtualStereo = canUseVirtualStereo,
+                isVirtualStereoEnabled = isVirtualStereo,
+                currentPreset = currentPreset,
+                onCloseApp = { forceStopApp(targetApp) },
+                onOpenAppInfo = { openAppDetailsSettings(context, pkg) },
+                onToggleFavorite = {
+                    isFav = HomeAppPrefs.toggleFavorite(context, pkg)
+                    scope.launch {
+                        snackbar.showSnackbar(if (isFav) "已收藏「${targetApp.label}」" else "已取消收藏「${targetApp.label}」")
+                    }
+                },
+                onToggleVirtualStereo = {
+                    isVirtualStereo = HomeAppPrefs.toggleVirtualStereo(context, pkg)
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            if (isVirtualStereo) {
+                                "已为「${targetApp.label}」开启虚拟屏视差窗口，之后点击将默认以此方式打开"
+                            } else {
+                                "已关闭「${targetApp.label}」虚拟屏视差窗口"
+                            }
+                        )
+                    }
+                },
+                onSelectWindowPreset = { preset, launchNow ->
+                    currentPreset = preset
+                    HomeAppPrefs.setWindowPreset(context, pkg, preset)
+                    scope.launch { snackbar.showSnackbar("已设置「${targetApp.label}」窗口大小：${preset.label}") }
+                    if (launchNow) {
+                        launchAppWithPreset(context, targetApp, preset)
+                    }
+                },
+                onUninstall = { performUninstallApp(targetApp) },
+                onDismiss = { actionMenuApp = null },
+            )
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
@@ -2392,7 +2554,8 @@ private fun HomeGridItemTile(
         sin(editPhase + phaseOffset) * floatAmpPx
     } else 0f
     val editTiltDeg = if (editMode && !isDraggedSource && !isMergeTarget && folderDrop == null) {
-        cos((editPhase + phaseOffset) * 0.85f) * 1.35f
+        // Use integer harmonic (1x) of editPhase so wrap 2π -> 0 is 100% seamless with no jump/reset.
+        cos(editPhase + phaseOffset * 1.7f) * 1.35f
     } else 0f
 
     val canUninstall = appItem != null &&
@@ -2558,9 +2721,16 @@ private fun HomeGridItemTile(
                     .semantics { contentDescription = item.label }
             )
 
-            // 编辑模式下第三方应用左上角半透明「−」卸载徽章（合并预备态时自动隐藏）
-            if (editMode && canUninstall && mergeProgress < 0.05f && !isDraggedSource) {
-                HomeDeleteBadge(
+            if (editMode && appItem?.app?.component?.className == "OMNILINK_PHONE_APP" && !isDraggedSource) {
+                PhoneImportAction(appItem.app.component.packageName, Modifier.align(Alignment.BottomCenter))
+            }
+            // 编辑模式下应用左上角半透明「···」更多操作徽章（合并预备态时自动隐藏）
+            val canShowMore = appItem != null &&
+                appItem.app.component.className != "OMNILINK_PHONE_APP" &&
+                appItem.app.component.className != PHONE_MIRROR_TILE &&
+                !appItem.app.component.className.startsWith("OMNI_TOOL_")
+            if (editMode && canShowMore && mergeProgress < 0.05f && !isDraggedSource) {
+                HomeMoreBadge(
                     onClick = { onUninstallApp(appItem!!.app) },
                     modifier = Modifier
                         .align(Alignment.TopStart)

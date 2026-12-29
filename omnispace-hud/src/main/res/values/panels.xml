@@ -1,6 +1,7 @@
 <resources>
     <item name="phone_panel" type="id" />
     <item name="quest_panel" type="id" />
+    <item name="stereo_quest_panel" type="id" />
     <item name="left_controls" type="id" />
     <item name="right_controls" type="id" />
     <item name="left_more" type="id" />

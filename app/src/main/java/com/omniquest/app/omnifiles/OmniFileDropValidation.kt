@@ -13,6 +13,10 @@ internal fun canMoveIntoFileFolder(source: String, targetDirectory: String): Boo
     return origin != target && !target.startsWith(origin)
 }
 
+internal fun isCrossDeviceFileTransfer(source: String, targetDirectory: String): Boolean =
+    source.onPhone() != targetDirectory.onPhone() ||
+        (source.onPhone() && source.phoneId() != targetDirectory.phoneId())
+
 
 internal fun restoreLocalFileMoveWithoutReplacing(from: File, to: File): Boolean {
     val destination = to.toPath()

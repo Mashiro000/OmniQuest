@@ -969,6 +969,10 @@ internal fun KeyMapperLibraryTab(
                                 listOf(
                                     KeyActionType.OPEN_HOME,
                                     KeyActionType.OPEN_LINK,
+                                    KeyActionType.CLEAN_BACKGROUND,
+                                    KeyActionType.OPEN_GUARD,
+                                    KeyActionType.OPEN_CLEANER,
+                                    KeyActionType.OPEN_SPACE_LENS,
                                     KeyActionType.STOP_CAST,
                                     KeyActionType.TAKE_SCREENSHOT,
                                     KeyActionType.VOLUME_MUTE_TOGGLE,

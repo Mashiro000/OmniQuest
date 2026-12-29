@@ -20,14 +20,18 @@ fun CategoryContent(
 
     when (category) {
         TopLevelCategory.Overview -> when (subSection) {
-            "device" -> DashboardScreen(vm) { legacyId ->
-                // 兼容旧的一级 id 深链，映射到新的分类/小节或独立工具。
-                jumpLegacy(vm, context, jump, legacyId)
-            }
+            "device" -> UnfinishedFeatureGate("device", "智能优化") { SmartOverviewScreen(vm) }
+            "cleaner" -> UnfinishedFeatureGate("cleaner", "垃圾清理") { OmniCleanerScreen(vm) }
+            "cleaner_tools" -> UnfinishedFeatureGate("cleaner_tools", "清理工具") { OmniCleanerToolsScreen(vm) }
+            "spacelens" -> UnfinishedFeatureGate("spacelens", "空间透镜") { SpaceLensScreen(vm) }
+            "omniguard_hub" -> com.omniquest.app.omniguard.OmniGuardScreen(vm, embedded = true)
+            "accessibility" -> com.omniquest.app.accessibility.AccessibilityManagerScreen(vm, embedded = true)
+            "startup" -> AppManagerSection(vm)
+            "qgo_hub" -> com.omniquest.app.qgo.QgoScreen(vm, embedded = true)
             "status" -> DeviceStatusScreen(vm)
             "quick" -> QuickActionsScreen(vm, onNavigateSection = { section ->
                 when (section) {
-                    "global", "game" -> openToolWindow(context, "qgo")
+                    "global", "game" -> jump(TopLevelCategory.Overview, "qgo_hub")
                     "monitor" -> jump(TopLevelCategory.Overview, "monitor")
                     "all", "apps" -> jump(TopLevelCategory.Overview, "apps")
                     "storage", "local" -> openToolWindow(context, "omnifiles")
@@ -35,40 +39,24 @@ fun CategoryContent(
                 }
             })
             "apps", "all", "games" -> AppManagerSection(vm)
+            "permissions" -> PermissionsManagerScreen(vm)
             "usage", "appusage" -> UsageStatsScreen(vm)
-            "monitor" -> MonitorScreen(vm)
+            "monitor" -> DeviceStatusScreen(vm)
             "benchmark" -> BenchmarkScreen(vm)
             "report" -> PerfReportScreen(vm)
-            else -> DashboardScreen(vm) { legacyId -> jumpLegacy(vm, context, jump, legacyId) }
+            else -> UnfinishedFeatureGate("device", "智能优化") { SmartOverviewScreen(vm) }
         }
 
         TopLevelCategory.Tools -> when (subSection) {
             "home" -> ToolsHomeScreen()
-            "qgo" -> com.omniquest.app.qgo.QgoScreen(vm)
+            "qgo" -> com.omniquest.app.qgo.QgoScreen(vm, embedded = true)
             "keymapper" -> com.omniquest.app.keymapper.KeyMapperScreen(vm)
             "accessibility" -> com.omniquest.app.accessibility.AccessibilityManagerScreen(vm)
             "appvolume" -> com.omniquest.app.appvolume.AppVolumeScreen(vm)
+            "keyboard" -> com.omniquest.app.ime.OmniQuestKeyboardToolScreen()
             else -> ToolsHomeScreen()
         }
 
         TopLevelCategory.Settings -> SettingsScreen(vm, selectedCategory = settingsCategory)
-    }
-}
-
-/** 旧版一级 id → 新分类/小节或独立工具窗口。 */
-private fun jumpLegacy(
-    vm: OmniQuestViewModel,
-    context: android.content.Context,
-    jump: (TopLevelCategory, String) -> Unit,
-    legacyId: String
-) {
-    when (legacyId) {
-        "dashboard" -> jump(TopLevelCategory.Overview, "device")
-        "apps" -> jump(TopLevelCategory.Overview, "apps")
-        "optimizer" -> openToolWindow(context, "qgo")
-        "monitor" -> jump(TopLevelCategory.Overview, "monitor")
-        "files" -> openToolWindow(context, "omnifiles")
-        "media", "toolbox", "automation", "ai" -> jump(TopLevelCategory.Tools, "home")
-        "settings" -> jump(TopLevelCategory.Settings, "settings")
     }
 }

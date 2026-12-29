@@ -14,3 +14,15 @@
 
 | cast2-protocol | 系统 Quest Cast 的 XRSP／MGIK 协议参考 | [myers/quest-dev · MIT（包声明）](https://github.com/myers/quest-dev/tree/main/packages/cast2-protocol) |
 | AccessibilityManager | 工具内置的无障碍服务管理、保活、局部关闭与崩溃恢复参考 | [luqijun9/AccessibilityManager](https://github.com/luqijun9/AccessibilityManager) |
+| DiPlay | OmniLink 协议互联 `:core:carplay` 核心协议栈、副屏地图与空间导航 HUD 移植 | [shihabal3amri/DiPlay · GPL-3.0](https://github.com/shihabal3amri/DiPlay) |
+| CarPlay for Android | 动态窗口物理尺寸（`widthPhysicalMm`）与图标密度校准参考 | [Marshmellow31/CarPlay-for-Android · GPL-3.0](https://github.com/Marshmellow31/CarPlay-for-Android) |
+| CarLink / DiAuto | OmniLink 协议互联 `:core:androidauto` (AAP) 接收端参考 | [F-e-n-y-x/CarLink · AGPL-3.0](https://github.com/F-e-n-y-x/CarLink) |
+| OpenHC | OmniLink 协议互联 `:core:hicar` 华为 HiCar 协议核心与平台层移植 | [GGBondLab/OpenHC · GPL-3.0](https://github.com/GGBondLab/OpenHC) |
+| MiAuto | OmniLink 协议互联 `:core:carlink` ICCOA CarLink 窗口方向与适配参考 | [PiggyBackBayonet/MiAuto · AGPL-3.0](https://github.com/PiggyBackBayonet/MiAuto) |
+| carone | OmniLink 协议互联 `:core:carlife` 百度 CarLife 协议与音视频引擎移植 | [taksssss/carone · GPL-3.0](https://github.com/taksssss/carone) |
+| JmDNS | 协议互联局域网 mDNS 服务发现与广播 | [jmdns/jmdns · Apache-2.0](https://github.com/jmdns/jmdns) |
+| SpeexDSP | CarPlay 语音与通话回声消除（`arm64-v8a`） | [xiph/speexdsp · BSD-3-Clause](https://gitlab.xiph.org/xiph/speexdsp) |
+
+### Android TV AirPlay Receiver
+[exgota/android-tv-airplay-receiver](https://github.com/exgota/android-tv-airplay-receiver/tree/9fccd794e39c2b2caef2659c52df578949cccc82) (GPL-3.0, see LICENSE).
+Protocol library (with connection error handling), bundled Java resources in app/src/main/resources, network selection, receiver settings and Android audio/video renderers in app/src/main/java/io/github/airplayreceiver. Upstream notices retained. Used for ordinary screen mirroring, without support for protected content.

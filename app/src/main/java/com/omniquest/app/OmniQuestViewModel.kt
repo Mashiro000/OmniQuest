@@ -50,6 +50,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -93,12 +95,12 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
         .stateIn(viewModelScope, SharingStarted.Eagerly, container.settingsRepository.defaultWidgets())
 
     val repoSources: StateFlow<List<AppRepoSource>> = container.settingsRepository.repoSourcesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val profiles: StateFlow<List<OptimizationProfile>> = container.database.optimizationProfileDao()
         .observeAll()
         .map { list -> list.map { it.toModel() } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val telemetryHistory: StateFlow<List<TelemetrySample>> = container.database.telemetrySampleDao()
         .observeRecent(120)
@@ -112,7 +114,7 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val backupRecords: StateFlow<List<BackupRecord>> = container.database.backupRecordDao()
         .observeAll()
@@ -127,7 +129,7 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val automationRules: StateFlow<List<AutomationRule>> = container.database.automationRuleDao()
         .observeAll()
@@ -142,7 +144,7 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val networkBookmarks: StateFlow<List<NetworkStorageBookmark>> = container.database.networkBookmarkDao()
         .observeAll()
@@ -155,11 +157,11 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val savedCommands: StateFlow<List<SavedAdbCommandEntity>> = container.database.savedAdbCommandDao()
         .observeAll()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _apps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val apps: StateFlow<List<InstalledAppInfo>> = _apps.asStateFlow()
@@ -220,20 +222,37 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         startForegroundPolling()
-        refreshPermissionsAndCapabilities()
-        refreshApps()
-        loadDirectory(_currentPath.value)
-        refreshMediaLibrary()
-        loadUsageStats(7, "近 7 天")
+        // Each tool window owns a ViewModel. Only load datasets its UI observes.
+        onFirstSubscriber(_apps) { if (_apps.value.isEmpty() && !_appsLoading.value) refreshApps() }
+        onFirstSubscriber(_fileItems) { loadDirectory(_currentPath.value) }
+        onFirstSubscriber(_mediaFiles) { refreshMediaLibrary() }
+        onFirstSubscriber(_usageSummary) { loadUsageStats(7, "近 7 天") }
         startDaemonIfEnabled()
+    }
+
+    private fun onFirstSubscriber(flow: MutableStateFlow<*>, load: () -> Unit) {
+        viewModelScope.launch {
+            flow.subscriptionCount.first { it > 0 }
+            load()
+        }
     }
 
     private fun startForegroundPolling() {
         viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
+                container.shizuku.activating.first { !it }
                 runCatching { container.refreshTelemetryOnce() }
-                refreshPermissionsAndCapabilities()
                 delay(settings.value.telemetryIntervalMs.coerceIn(1200L, 5000L))
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(_permissions.subscriptionCount, _capabilities.subscriptionCount) { p, c ->
+                p + c > 0
+            }.distinctUntilChanged().collectLatest { visible ->
+                if (visible) while (isActive) {
+                    refreshPermissionsAndCapabilities()
+                    delay(settings.value.telemetryIntervalMs.coerceIn(1200L, 5000L))
+                }
             }
         }
     }
@@ -285,7 +304,7 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
             val res = container.commandGateway.connect(host, port)
             if (res.isSuccess) {
                 runCatching {
-                    container.capabilityService.autoGrantAllSelfPermissions { container.shizuku.runShell(it) }
+                    container.grantConnectionPermissions()
                 }
             }
             refreshPermissionsAndCapabilities()

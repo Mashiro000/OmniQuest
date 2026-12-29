@@ -137,6 +137,7 @@ fun AdbManagerScreen(vm: OmniQuestViewModel) {
                 subtitle = "本地 ADB 通道，供系统参数、录制参数、截图与应用管理使用",
                 trailing = { StatusChip(adbStateLabel(adb), statusColor) }
             ) {
+                com.omniquest.app.ui.ConnectionShortcuts(vm, settings)
                 InfoRow("当前状态", adbStateLabel(adb), valueColor = statusColor)
                 InfoRow("最近错误", adbError?.takeIf { it.isNotBlank() } ?: "无")
                 InfoRow("命令日志", "${logs.size} 条（滚动保留最近 200 条）")
@@ -212,12 +213,6 @@ fun AdbManagerScreen(vm: OmniQuestViewModel) {
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                SpatialToggleRow(
-                    title = "启动时自动连接 ADB",
-                    subtitle = "使用上面保存的主机与端口",
-                    checked = settings.autoConnectAdb,
-                    onCheckedChange = { v -> vm.updateSettings { it.copy(autoConnectAdb = v) } }
-                )
             }
         }
 

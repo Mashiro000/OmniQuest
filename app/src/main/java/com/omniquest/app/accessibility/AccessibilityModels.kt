@@ -23,6 +23,7 @@ data class AccessibilityServiceEntry(
     val isSelfService: Boolean,
     val inLocalDisable: Boolean,
     val localDisableApps: Set<String> = emptySet(),
+    val usesGestures: Boolean = false,
     val forceStopExcluded: Boolean = false
 )
 
@@ -69,6 +70,8 @@ data class AccessibilityManagerConfig(
     val localDisableAppRules: Map<String, Set<String>> = emptyMap(),
     val notifyTitle: String = "OmniQuest 无障碍守护",
     val notifyText: String = "正在守护已锁定的无障碍服务",
+    val windowCompatibility: Boolean = false,
+    val gestureSnapshot: Set<String> = emptySet(),
     val oneKeyPaused: Boolean = false,
     val oneKeySnapshot: List<String> = emptyList()
 )

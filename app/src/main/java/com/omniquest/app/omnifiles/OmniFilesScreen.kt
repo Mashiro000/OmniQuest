@@ -122,6 +122,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Usb
@@ -243,11 +244,22 @@ private class OmniDropPage(val locationId: String, val viewMode: OmniFileViewMod
  * 复刻 Apple visionOS Files 的侧边栏、路径下拉菜单、视图/排序浮层、图标/列表/分栏三视图与完整文件操作。
  */
 @Composable
-fun OmniFilesScreen(modifier: Modifier = Modifier) {
+fun OmniFilesScreen(modifier: Modifier = Modifier, phoneRequest: Int? = null, initialFolder: String? = null) {
     val context = LocalContext.current
     val container = remember(context) { OmniContainer.get(context) }
     val controller = remember(context, container) { OmniFilesController(context, container.shizuku) }
+    LaunchedEffect(initialFolder) {
+        val root = android.os.Environment.getExternalStorageDirectory().path
+        if (initialFolder != null && (initialFolder == root || initialFolder.startsWith("$root/")) &&
+            java.io.File(initialFolder).canonicalPath == initialFolder) controller.openFolder(initialFolder)
+    }
 
+    val runtime by container.phoneCast.runtime.collectAsState()
+    val device=runtime.activeDevice?.takeIf { runtime.connected }
+    LaunchedEffect(device?.id,phoneRequest) {
+        controller.deviceChanged(device?.id)
+        if (device!=null && phoneRequest!=null) controller.navigateTo(OmniFileLocation.PhoneDevice(device.id,device.model))
+    }
     val config by controller.config.collectAsState()
     val location by controller.location.collectAsState()
     val rawEntries by controller.entries.collectAsState()
@@ -291,6 +303,10 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
     var dropFlashBright by remember { mutableStateOf(false) }
     var hoveredNavTarget by remember { mutableStateOf<DragNavTarget?>(null) }
     var navFlashBright by remember { mutableStateOf(false) }
+    val sidebarDropTargets = remember { linkedMapOf<String, Pair<OmniFileLocation, LayoutCoordinates>>() }
+    var sidebarViewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var hoveredSidebarLocation by remember { mutableStateOf<OmniFileLocation?>(null) }
+    var sidebarFlashBright by remember { mutableStateOf(false) }
 
     // 切换目录时清空旧目录的文件夹命中框（保留 draggingEntry 以便跨目录持续拖动不自动放下）
     LaunchedEffect(location.id) {
@@ -300,6 +316,7 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
         hoveredDropFolder = null
         dropFlashBright = false
         navFlashBright = false
+        sidebarFlashBright = false
     }
 
     // 切换视图模式时清空旧视图的文件夹命中框，避免残留坐标干扰拖放命中
@@ -331,6 +348,10 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
         } else if (navTarget == DragNavTarget.FORWARD && canGoForward) {
             controller.goForward()
         }
+    }
+
+    LaunchedEffect(Unit) {
+        com.omniquest.app.OmniContainer.get(context).phoneCast.ensureAutoConnect()
     }
 
     LaunchedEffect(toast) {
@@ -365,7 +386,10 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
             } else if (entry.isDirectory) {
                 controller.openFolder(entry.path, entry.name)
             } else if (entry.isApkPackage) {
-                container.installerX.launchInstallerWithPaths(listOf(entry.path))
+                if (entry.path.onPhone()) com.omniquest.app.phonecast.startImport(context,apk=entry.path.remotePath())
+                else container.installerX.launchInstallerWithPaths(listOf(entry.path))
+            } else if (entry.path.onPhone()) {
+                OmniFileInfoWindowActivity.open(context,entry)
             } else if (entry.isImage) {
                 OmniImageViewerWindowActivity.open(context, entry)
             } else if (entry.isArchive) {
@@ -421,21 +445,43 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
     fun dropFolderAt(position: Offset, source: OmniFileEntry): OmniFileEntry? =
         visibleDropFolders(position).singleOrNull()?.takeIf { canMoveIntoFileFolder(source.path, it.path) }
 
+    fun sidebarDropLocationAt(position: Offset): OmniFileLocation? {
+        val root = rootCoords?.takeIf { it.isAttached } ?: return null
+        val viewport = sidebarViewportCoords?.takeIf { it.isAttached } ?: return null
+        if (!root.localBoundingBoxOf(viewport, clipBounds = true).contains(position)) return null
+        return sidebarDropTargets.values.firstOrNull { (loc, coords) ->
+            coords.isAttached &&
+                (loc is OmniFileLocation.Trash || controller.directoryPathForLocation(loc) != null) &&
+                root.localBoundingBoxOf(coords, clipBounds = true).contains(position)
+        }?.first
+    }
+
     val updateDragHover: (Offset) -> Unit = { rootPos ->
         dragPointerRootPos = rootPos
         val dragging = draggingEntry
         if (dragging == null) {
             hoveredNavTarget = null
             hoveredDropFolder = null
-        } else if (backButtonBounds?.contains(rootPos) == true && canGoBack) {
-            hoveredNavTarget = DragNavTarget.BACK
-            hoveredDropFolder = null
-        } else if (forwardButtonBounds?.contains(rootPos) == true && canGoForward) {
-            hoveredNavTarget = DragNavTarget.FORWARD
-            hoveredDropFolder = null
+            hoveredSidebarLocation = null
         } else {
-            hoveredNavTarget = null
-            hoveredDropFolder = dropFolderAt(rootPos, dragging)
+            val sidebarTarget = sidebarDropLocationAt(rootPos)
+            if (sidebarTarget != null) {
+                hoveredSidebarLocation = sidebarTarget
+                hoveredNavTarget = null
+                hoveredDropFolder = null
+            } else if (backButtonBounds?.contains(rootPos) == true && canGoBack) {
+                hoveredSidebarLocation = null
+                hoveredNavTarget = DragNavTarget.BACK
+                hoveredDropFolder = null
+            } else if (forwardButtonBounds?.contains(rootPos) == true && canGoForward) {
+                hoveredSidebarLocation = null
+                hoveredNavTarget = DragNavTarget.FORWARD
+                hoveredDropFolder = null
+            } else {
+                hoveredSidebarLocation = null
+                hoveredNavTarget = null
+                hoveredDropFolder = dropFolderAt(rootPos, dragging)
+            }
         }
     }
 
@@ -443,14 +489,38 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
         if (releasePosition != null) updateDragHover(releasePosition)
         val dragging = draggingEntry
         val targetFolder = hoveredDropFolder
+        val sidebarTarget = hoveredSidebarLocation
         val navTarget = hoveredNavTarget
-        if (dragging != null && releasePosition != null && dropPageAt(releasePosition) != null) {
-            if (targetFolder != null && targetFolder.path != dragging.path) {
-                controller.moveEntriesToDirectory(listOf(dragging.path), targetFolder.path)
-            } else if (navTarget == null && visibleDropFolders(releasePosition).isEmpty()) {
-                val curDir = controller.currentDirectoryPath()
-                if (curDir != null && File(dragging.path).parent != curDir && controller.location.value !is OmniFileLocation.Trash) {
-                    controller.moveEntriesToDirectory(listOf(dragging.path), curDir)
+        if (dragging != null && releasePosition != null) {
+            if (sidebarTarget != null) {
+                if (sidebarTarget is OmniFileLocation.Trash) {
+                    controller.moveToTrash(listOf(dragging.path))
+                } else {
+                    val targetDirPath = controller.directoryPathForLocation(sidebarTarget)
+                    if (targetDirPath != null && canMoveIntoFileFolder(dragging.path, targetDirPath)) {
+                        if (isCrossDeviceFileTransfer(dragging.path, targetDirPath)) {
+                            controller.copyEntriesToDirectory(listOf(dragging.path), targetDirPath)
+                        } else {
+                            controller.moveEntriesToDirectory(listOf(dragging.path), targetDirPath)
+                        }
+                    }
+                }
+            } else if (dropPageAt(releasePosition) != null) {
+                if (targetFolder != null && targetFolder.path != dragging.path) {
+                    if (isCrossDeviceFileTransfer(dragging.path, targetFolder.path)) {
+                        controller.copyEntriesToDirectory(listOf(dragging.path), targetFolder.path)
+                    } else {
+                        controller.moveEntriesToDirectory(listOf(dragging.path), targetFolder.path)
+                    }
+                } else if (navTarget == null && visibleDropFolders(releasePosition).isEmpty()) {
+                    val curDir = controller.currentDirectoryPath()
+                    if (curDir != null && File(dragging.path).parent != curDir && controller.location.value !is OmniFileLocation.Trash) {
+                        if (isCrossDeviceFileTransfer(dragging.path, curDir)) {
+                            controller.copyEntriesToDirectory(listOf(dragging.path), curDir)
+                        } else {
+                            controller.moveEntriesToDirectory(listOf(dragging.path), curDir)
+                        }
+                    }
                 }
             }
         }
@@ -458,8 +528,31 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
         suppressItemClickUntilMs = android.os.SystemClock.uptimeMillis() + 400L
         hoveredDropFolder = null
         dropFlashBright = false
+        hoveredSidebarLocation = null
+        sidebarFlashBright = false
         hoveredNavTarget = null
         navFlashBright = false
+    }
+
+    // 悬停在左侧边栏目标（我的 Quest / 手机设备 / 下载等）上方：等待 750ms -> 闪烁两次 -> 自动进入（保持拖动状态）
+    LaunchedEffect(hoveredSidebarLocation?.id, draggingEntry?.path, location.id) {
+        val target = hoveredSidebarLocation
+        val dragging = draggingEntry
+        sidebarFlashBright = false
+        if (target == null || dragging == null || target.id == location.id || target is OmniFileLocation.Trash) return@LaunchedEffect
+        delay(750L)
+        repeat(2) {
+            sidebarFlashBright = true
+            delay(140L)
+            sidebarFlashBright = false
+            delay(120L)
+        }
+        sidebarFlashBright = true
+        delay(90L)
+        sidebarFlashBright = false
+        if (sidebarDropLocationAt(dragPointerRootPos)?.id == target.id) {
+            controller.navigateTo(target)
+        }
     }
 
     // 悬停在目标文件夹上方：等待 750ms -> 仅图标闪烁两次 -> 自动进入该文件夹（保持拖动状态不放下）
@@ -523,7 +616,15 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
                 config = config,
                 currentLocation = location,
                 externalStorages = externalStorages,
+                device = device,
                 showMoreMenu = showSidebarMenu,
+                hoveredDropLocationId = hoveredSidebarLocation?.id,
+                dropFlashBright = sidebarFlashBright,
+                onViewportPositioned = { sidebarViewportCoords = it },
+                onDropTargetPositioned = { loc, coords ->
+                    if (coords == null) sidebarDropTargets.remove(loc.id)
+                    else sidebarDropTargets[loc.id] = loc to coords
+                },
                 onToggleMoreMenu = { showSidebarMenu = it },
                 onMoreButtonPositioned = { coords ->
                     rootCoords?.let { root ->
@@ -537,6 +638,7 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
                     controller.updateConfig { cfg ->
                         when (section) {
                             "fav" -> cfg.copy(favoritesExpanded = !cfg.favoritesExpanded)
+                            "devices" -> cfg.copy(devicesExpanded = !cfg.devicesExpanded)
                             "loc" -> cfg.copy(locationsExpanded = !cfg.locationsExpanded)
                             else -> cfg.copy(tagsExpanded = !cfg.tagsExpanded)
                         }
@@ -1741,8 +1843,13 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
                 actionTargetEntry = null
                 openEntry(entry)
             },
+            onOpenWith = { entry ->
+                actionTargetEntry = null
+                OmniFileShareWindowActivity.open(context, entry)
+            },
             onInstallApk = { entry ->
-                container.installerX.launchInstallerWithPaths(listOf(entry.path))
+                if (entry.path.onPhone()) com.omniquest.app.phonecast.startImport(context,apk=entry.path.remotePath())
+                else container.installerX.launchInstallerWithPaths(listOf(entry.path))
                 actionTargetEntry = null
             },
             onExtractZip = { entry ->
@@ -1804,6 +1911,19 @@ fun OmniFilesScreen(modifier: Modifier = Modifier) {
             }
         )
 
+        val prompt by controller.confirmation.collectAsState()
+        OmniAnimatedModalOverlay(visible=prompt!=null,onDismissRequest={ controller.confirmation.value=null }) {
+            val question=prompt ?: return@OmniAnimatedModalOverlay
+            QuestPrompt(title=question.title,message=question.message,containerColor=Color.Transparent,
+                modifier=Modifier.width(380.dp).visionModalGlass(windowHaze)) {
+                QuestPromptAction(label="取消",role=QuestPromptRole.SECONDARY,onClick={ controller.confirmation.value=null })
+                QuestPromptAction(label=if (question.title.startsWith("再次")) "了解风险，继续" else "确认",
+                    role=QuestPromptRole.DESTRUCTIVE,onClick={
+                        controller.confirmation.value=null
+                        question.action()
+                    })
+            }
+        }
         var lastTagPaths by remember { mutableStateOf<List<String>?>(null) }
         if (showTagPickerPaths != null) lastTagPaths = showTagPickerPaths
         OmniAnimatedModalOverlay(
@@ -1932,7 +2052,12 @@ private fun OmniFilesSidebar(
     config: OmniFilesConfig,
     currentLocation: OmniFileLocation,
     externalStorages: List<OmniFileLocation.External>,
+    device: com.omniquest.app.phonecast.PhoneDeviceRecord?,
     showMoreMenu: Boolean,
+    hoveredDropLocationId: String?,
+    dropFlashBright: Boolean,
+    onViewportPositioned: (LayoutCoordinates) -> Unit,
+    onDropTargetPositioned: (OmniFileLocation, LayoutCoordinates?) -> Unit,
     onToggleMoreMenu: (Boolean) -> Unit,
     onMoreButtonPositioned: (LayoutCoordinates) -> Unit,
     onSelectLocation: (OmniFileLocation) -> Unit,
@@ -1945,6 +2070,7 @@ private fun OmniFilesSidebar(
         modifier = Modifier
             .width(256.dp)
             .fillMaxHeight()
+            .onGloballyPositioned(onViewportPositioned)
             .background(Color.Black.copy(alpha = 0.20f))
     ) {
         // Offscreen 合成层：擦除顶部未模糊清晰项并用 Haze 渐进模糊无缝替换（不擦除外层侧边栏底色）
@@ -1983,34 +2109,50 @@ private fun OmniFilesSidebar(
             // 个人收藏（可折叠）
             SidebarSectionHeader("个人收藏", config.favoritesExpanded) { onToggleSection("fav") }
             if (config.favoritesExpanded) {
+                val dlLoc = OmniFileLocation.Downloads
                 SidebarItemRow(
                     icon = Icons.Rounded.Download,
                     iconTint = VisionAccentBlue,
                     label = "下载",
                     selected = currentLocation is OmniFileLocation.Downloads,
-                    onClick = { onSelectLocation(OmniFileLocation.Downloads) }
+                    dropHighlighted = hoveredDropLocationId == dlLoc.id,
+                    dropFlashBright = dropFlashBright && hoveredDropLocationId == dlLoc.id,
+                    onPositioned = { onDropTargetPositioned(dlLoc, it) },
+                    onClick = { onSelectLocation(dlLoc) }
                 )
+                val dataLoc = OmniFileLocation.AndroidData
                 SidebarItemRow(
                     icon = Icons.Rounded.Folder,
                     iconTint = VisionAccentBlue,
                     label = "Android/data",
                     selected = currentLocation is OmniFileLocation.AndroidData,
-                    onClick = { onSelectLocation(OmniFileLocation.AndroidData) }
+                    dropHighlighted = hoveredDropLocationId == dataLoc.id,
+                    dropFlashBright = dropFlashBright && hoveredDropLocationId == dataLoc.id,
+                    onPositioned = { onDropTargetPositioned(dataLoc, it) },
+                    onClick = { onSelectLocation(dataLoc) }
                 )
+                val obbLoc = OmniFileLocation.Obb
                 SidebarItemRow(
                     icon = Icons.Rounded.Folder,
                     iconTint = VisionAccentBlue,
                     label = "Android/obb",
                     selected = currentLocation is OmniFileLocation.Obb,
-                    onClick = { onSelectLocation(OmniFileLocation.Obb) }
+                    dropHighlighted = hoveredDropLocationId == obbLoc.id,
+                    dropFlashBright = dropFlashBright && hoveredDropLocationId == obbLoc.id,
+                    onPositioned = { onDropTargetPositioned(obbLoc, it) },
+                    onClick = { onSelectLocation(obbLoc) }
                 )
                 config.customFavorites.forEach { fav ->
+                    val favLoc = OmniFileLocation.Folder(fav.path, fav.label)
                     SidebarItemRow(
                         icon = Icons.Rounded.Star,
                         iconTint = VisionAccentBlue,
                         label = fav.label,
                         selected = (currentLocation as? OmniFileLocation.Folder)?.path == fav.path,
-                        onClick = { onSelectLocation(OmniFileLocation.Folder(fav.path, fav.label)) }
+                        dropHighlighted = hoveredDropLocationId == favLoc.id,
+                        dropFlashBright = dropFlashBright && hoveredDropLocationId == favLoc.id,
+                        onPositioned = { onDropTargetPositioned(favLoc, it) },
+                        onClick = { onSelectLocation(favLoc) }
                     )
                 }
             }
@@ -2020,12 +2162,16 @@ private fun OmniFilesSidebar(
             // 位置（可折叠）
             SidebarSectionHeader("位置", config.locationsExpanded) { onToggleSection("loc") }
             if (config.locationsExpanded) {
+                val questLoc = OmniFileLocation.OnMyQuest
                 SidebarItemRow(
                     icon = Icons.Rounded.Devices,
                     iconTint = VisionAccentBlue,
                     label = "我的 Quest",
                     selected = currentLocation is OmniFileLocation.OnMyQuest,
-                    onClick = { onSelectLocation(OmniFileLocation.OnMyQuest) }
+                    dropHighlighted = hoveredDropLocationId == questLoc.id,
+                    dropFlashBright = dropFlashBright && hoveredDropLocationId == questLoc.id,
+                    onPositioned = { onDropTargetPositioned(questLoc, it) },
+                    onClick = { onSelectLocation(questLoc) }
                 )
                 externalStorages.forEach { ext ->
                     SidebarItemRow(
@@ -2033,20 +2179,83 @@ private fun OmniFilesSidebar(
                         iconTint = VisionAccentBlue,
                         label = ext.label,
                         selected = currentLocation.id == ext.id,
+                        dropHighlighted = hoveredDropLocationId == ext.id,
+                        dropFlashBright = dropFlashBright && hoveredDropLocationId == ext.id,
+                        onPositioned = { onDropTargetPositioned(ext, it) },
                         onClick = { onSelectLocation(ext) }
                     )
                 }
+                val trashLoc = OmniFileLocation.Trash
                 SidebarItemRow(
                     icon = Icons.Rounded.DeleteOutline,
                     iconTint = VisionAccentBlue,
                     label = "最近删除",
                     selected = currentLocation is OmniFileLocation.Trash,
-                    onClick = { onSelectLocation(OmniFileLocation.Trash) }
+                    dropHighlighted = hoveredDropLocationId == trashLoc.id,
+                    dropFlashBright = dropFlashBright && hoveredDropLocationId == trashLoc.id,
+                    onPositioned = { onDropTargetPositioned(trashLoc, it) },
+                    onClick = { onSelectLocation(trashLoc) }
                 )
             }
 
             Spacer(Modifier.height(12.dp))
 
+            SidebarSectionHeader("设备", config.devicesExpanded) { onToggleSection("devices") }
+            if (config.devicesExpanded && device != null) {
+                val phoneLoc = OmniFileLocation.PhoneDevice(device.id, device.model)
+                val selected = currentLocation is OmniFileLocation.PhoneDevice
+                val isDropHovered = hoveredDropLocationId == phoneLoc.id
+                val isFlash = dropFlashBright && isDropHovered
+                DisposableEffect(phoneLoc.id) {
+                    onDispose { onDropTargetPositioned(phoneLoc, null) }
+                }
+                val rowBg by animateColorAsState(
+                    targetValue = when {
+                        isFlash -> VisionAccentBlue.copy(alpha = 0.42f)
+                        isDropHovered -> VisionAccentBlue.copy(alpha = 0.24f)
+                        selected -> Color.White.copy(alpha = 0.16f)
+                        else -> Color.Transparent
+                    },
+                    animationSpec = tween(110),
+                    label = "SidebarPhoneDropBg"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { onDropTargetPositioned(phoneLoc, it) }
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(rowBg)
+                        .clickable(role = Role.Tab) {
+                            onSelectLocation(phoneLoc)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Smartphone,
+                        contentDescription = null,
+                        tint = if (isDropHovered) Color(0xFF8CD0FF) else VisionAccentBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = device.model,
+                        color = if (selected || isDropHovered) Color.White else Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp,
+                        fontWeight = if (selected || isDropHovered) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF30D158))
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             // 标签（可折叠）
             SidebarSectionHeader("标签", config.tagsExpanded) { onToggleSection("tag") }
             if (config.tagsExpanded) {
@@ -2182,13 +2391,35 @@ private fun SidebarItemRow(
     iconTint: Color,
     label: String,
     selected: Boolean,
+    dropHighlighted: Boolean = false,
+    dropFlashBright: Boolean = false,
+    onPositioned: ((LayoutCoordinates?) -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    if (onPositioned != null) {
+        DisposableEffect(label) {
+            onDispose { onPositioned(null) }
+        }
+    }
+    val rowBg by animateColorAsState(
+        targetValue = when {
+            dropFlashBright -> VisionAccentBlue.copy(alpha = 0.42f)
+            dropHighlighted -> VisionAccentBlue.copy(alpha = 0.24f)
+            selected -> Color.White.copy(alpha = 0.16f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(110),
+        label = "SidebarItemDropBg"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (onPositioned != null) Modifier.onGloballyPositioned { onPositioned(it) }
+                else Modifier
+            )
             .clip(RoundedCornerShape(22.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .background(rowBg)
             .clickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2197,14 +2428,18 @@ private fun SidebarItemRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) Color(0xFF70C4FF) else iconTint,
+            tint = when {
+                dropHighlighted -> Color(0xFF8CD0FF)
+                selected -> Color(0xFF70C4FF)
+                else -> iconTint
+            },
             modifier = Modifier.size(18.dp)
         )
         Text(
             text = label,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
+            color = if (selected || dropHighlighted) Color.White else Color.White.copy(alpha = 0.85f),
             fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (selected || dropHighlighted) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -2715,7 +2950,7 @@ private fun OmniTransferProgressButton(
  * 无高光、无边框、纯玻璃模糊圆形顶栏按钮（44.dp）。
  */
 @Composable
-private fun OmniGlassCircleButton(
+internal fun OmniGlassCircleButton(
     onClick: () -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,

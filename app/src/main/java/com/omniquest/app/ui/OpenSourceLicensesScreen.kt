@@ -879,6 +879,87 @@ private fun buildOpenSourceCatalog(context: Context): List<OpenSourceEntry> {
             url = "https://github.com/zxing/zxing",
             category = LicenseCategory.NetworkFiles,
             inlineLicenseText = APACHE_2_0_TEXT
+        ),
+        // 4.5 OmniLink 协议互联五大移植项目与基础库
+        OpenSourceEntry(
+            id = "diplay-carplay",
+            name = "DiPlay (Apple CarPlay 接收端)",
+            author = "Copyright (C) shihabal3amri & DiPlay Contributors",
+            licenseType = "GPL-3.0",
+            summary = "OmniLink 协议互联 :core:carplay 完整协议栈、音视频引擎、ViewArea 自适应与副屏 HUD 移植来源（非苹果官方认证产品）",
+            url = "https://github.com/shihabal3amri/DiPlay",
+            category = LicenseCategory.CorePorted,
+            assetPath = "licenses/DiPlay-GPL-3.0.txt"
+        ),
+        OpenSourceEntry(
+            id = "carplay-for-android",
+            name = "CarPlay for Android",
+            author = "Copyright (C) Marshmellow31 & Contributors",
+            licenseType = "GPL-3.0",
+            summary = "动态空间窗口物理尺寸（widthPhysicalMm / heightPhysicalMm）与图标密度校准模型参考",
+            url = "https://github.com/Marshmellow31/CarPlay-for-Android",
+            category = LicenseCategory.CorePorted,
+            assetPath = "licenses/DiPlay-GPL-3.0.txt"
+        ),
+        OpenSourceEntry(
+            id = "carlink-androidauto",
+            name = "CarLink / DiAuto (Android Auto)",
+            author = "Copyright (C) F-e-n-y-x & DiAuto Contributors",
+            licenseType = "AGPL-3.0",
+            summary = "OmniLink 协议互联 :core:androidauto (AAP) 接收端与动态 DPI 适配参考（按 GPLv3 §13 组合声明）",
+            url = "https://github.com/F-e-n-y-x/CarLink",
+            category = LicenseCategory.CorePorted,
+            assetPath = "licenses/CarLink-AGPL-3.0.txt"
+        ),
+        OpenSourceEntry(
+            id = "openhc-hicar",
+            name = "OpenHC (华为 HiCar 接收端)",
+            author = "Copyright (C) GGBondLab & OpenHC Contributors",
+            licenseType = "GPL-3.0",
+            summary = "OmniLink 协议互联 :core:hicar 完整协议核心与 Android 适配层移植来源（非华为官方认证产品）",
+            url = "https://github.com/GGBondLab/OpenHC",
+            category = LicenseCategory.CorePorted,
+            assetPath = "licenses/OpenHC-GPL-3.0.txt"
+        ),
+        OpenSourceEntry(
+            id = "miauto-carlink",
+            name = "MiAuto (ICCOA CarLink)",
+            author = "Copyright (C) PiggyBackBayonet & MiAuto Contributors",
+            licenseType = "AGPL-3.0",
+            summary = "OmniLink 协议互联 :core:carlink 窗口方向透传策略与 ICCOA 适配来源（按 GPLv3 §13 组合声明）",
+            url = "https://github.com/PiggyBackBayonet/MiAuto",
+            category = LicenseCategory.CorePorted,
+            assetPath = "licenses/MiAuto-AGPL-3.0.txt"
+        ),
+        OpenSourceEntry(
+            id = "carone-carlife",
+            name = "carone (百度 CarLife 接收端)",
+            author = "Copyright (C) taksssss & carone Contributors",
+            licenseType = "GPL-3.0",
+            summary = "OmniLink 协议互联 :core:carlife 多通道 TCP、Protobuf 与 H.264/音频引擎移植来源",
+            url = "https://github.com/taksssss/carone",
+            category = LicenseCategory.CorePorted,
+            assetPath = "licenses/carone-GPL-3.0.txt"
+        ),
+        OpenSourceEntry(
+            id = "jmdns",
+            name = "JmDNS",
+            author = "Copyright (C) JmDNS Contributors",
+            licenseType = "Apache-2.0",
+            summary = "协议互联局域网 mDNS / Bonjour 服务发现与广播库",
+            url = "https://github.com/jmdns/jmdns",
+            category = LicenseCategory.NetworkFiles,
+            inlineLicenseText = APACHE_2_0_TEXT
+        ),
+        OpenSourceEntry(
+            id = "speexdsp",
+            name = "SpeexDSP",
+            author = "Copyright (C) Xiph.Org Foundation & Jean-Marc Valin",
+            licenseType = "BSD-3-Clause",
+            summary = "CarPlay 语音与通话回声消除（AEC）原生 arm64-v8a 库",
+            url = "https://gitlab.xiph.org/xiph/speexdsp",
+            category = LicenseCategory.UiRendering,
+            inlineLicenseText = BSD_3_CLAUSE_TEXT
         )
     )
 

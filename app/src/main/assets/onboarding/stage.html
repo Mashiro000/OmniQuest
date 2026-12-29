@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src blob: data:; style-src 'unsafe-inline'">
+<style>
+#art{position:absolute;left:710px;top:63px;width:660px;height:660px;perspective:1300px;transition:.6s}#art *{position:absolute}#art svg *{position:static}.stage,.drift,.spin{inset:0;transform-style:preserve-3d}.stage{animation:arrive .95s cubic-bezier(.19,.82,.23,1.06) both}.drift{transform-style:flat;animation:float 6s ease-in-out infinite;transition:rotate .45s}.spin{animation:spin 32s linear infinite}.spin .sat{animation:reverseSpin 32s linear infinite}
+.shadow{width:390px;height:52px;bottom:45px;left:135px;border-radius:100%;background:#09052b66;filter:blur(22px);animation:breathe 3s alternate infinite}
+.spark{height:6px;width:6px;border-radius:50%;background:#fff;box-shadow:0 0 13px 4px #d3faffaa;animation:breathe 1.8s alternate infinite}
+@keyframes enter{from{opacity:0;translate:0 21px}}@keyframes fade{from{opacity:0}}@keyframes arrive{from{opacity:0;transform:translate3d(95px,22px,-320px) rotateY(31deg) rotateZ(8deg)}}@keyframes float{50%{translate:0 -15px}}@keyframes spin{to{transform:rotate(360deg)}}@keyframes reverseSpin{to{rotate:-360deg}}@keyframes rock{0%,100%{transform:perspective(1200px) rotateX(13deg) rotateY(-22deg) rotateZ(-9deg)}50%{transform:perspective(1200px) rotateX(7deg) rotateY(18deg) rotateZ(-2deg)}}@keyframes ping{0%{scale:.5;opacity:0}35%{opacity:1}100%{scale:1.28;opacity:0}}@keyframes pop{0%,16%,100%{opacity:0;scale:.75;translate:-22px 30px}30%,85%{opacity:1;scale:1}}@keyframes breathe{from{opacity:.28}to{opacity:1}}
+#art .code{z-index:4}.code b{white-space:nowrap}.C #art{scale:1.06}.C h1{font-size:67px}.C section{top:calc(100% + 4px)}
+#art canvas{inset:0;width:100%;height:100%;cursor:grab;touch-action:none}#art canvas:active{cursor:grabbing}
+#art .code{top:405px;left:310px;background:linear-gradient(140deg,#fffffff5,#bdefffef);border-radius:30px;animation:enter .5s 1.8s both;pointer-events:none}
+#art .code b{font-size:39px}#art .popctrl{pointer-events:none;left:318px;top:355px;background:#14102ee8;border-radius:26px;padding:23px 28px;font-size:20px;animation:pop 3.6s .65s infinite;width:250px;height:145px}
+html,body{background:transparent;margin:0;overflow:hidden;color:white;font-family:sans-serif}
+#art{left:0;top:0;width:660px;height:660px;transform-origin:0 0;transition:none}
+#art .stage,#art .drift{inset:0}
+#art .stage{animation:arrive .95s cubic-bezier(.19,.82,.23,1.06) both}
+#art .popctrl{box-sizing:border-box}
+</style><div id=art></div>
+<script src="three.js"></script><script src="touch-plus.js"></script><script src="scene.js"></script>

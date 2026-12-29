@@ -1,38 +1,59 @@
 package com.omniquest.app.phonecast
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import dev.questui.QuestTextField
 import dev.questui.QuestVerificationCodeField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +67,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.omniquest.app.OmniContainer
+import com.omniquest.app.phonecast.protocol.protocolHubTabContent
 import com.omniquest.app.ui.VisionButtonStyle
 import com.omniquest.app.ui.VisionChevronTrailing
 import com.omniquest.app.ui.VisionCircleGlassButton
@@ -66,9 +88,13 @@ private enum class OmniLinkTab(
     val icon: ImageVector,
     val group: String = ""
 ) {
-    DEVICES("devices", "设备连接", Icons.Rounded.Smartphone, ""),
+    DEVICES("devices", "手机互联", Icons.Rounded.Smartphone, ""),
+    COMPUTERS("computers", "电脑互联", Icons.Rounded.Computer, ""),
+    KEYBOARD("keyboard", "键盘外观", Icons.Rounded.Keyboard, ""),
+    PROTOCOLS("protocols", "协议互联", Icons.Rounded.DirectionsCar, ""),
     QUALITY("quality", "画质与音频", Icons.Rounded.HighQuality, ""),
     INTERCONNECT("interconnect", "互联增强", Icons.Rounded.Hub, ""),
+    QUEST_CAST("quest_cast", "投屏到 Quest", Icons.Rounded.Cast),
     WEB_CAST("web_cast", "投屏到网页", Icons.Rounded.Cast),
     WINDOWS("windows", "活跃窗口", Icons.Rounded.GridView, "多窗口")
 }
@@ -77,13 +103,49 @@ private enum class OmniLinkTab(
 fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, onSwitchToProjection: () -> Unit) {
     val context = LocalContext.current
     val controller = remember(context) { OmniContainer.get(context).phoneCast }
+    val protocolHub = remember(context) { OmniContainer.get(context).protocolHub }
     val config by controller.config.collectAsState()
     val runtime by controller.runtime.collectAsState()
+    val protocolConfig by protocolHub.config.collectAsState()
+    val protocolRuntime by protocolHub.runtime.collectAsState()
+    val desktopState by MacCompanionClient.state.collectAsState()
+    val keyboardSettings by DesktopKeyboardPrefs.settings.collectAsState()
     val scope = rememberCoroutineScope()
+    val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            MacCompanionClient.startMicUpload(context)
+        }
+    }
 
-    var selectedTab by remember { mutableStateOf(OmniLinkTab.DEVICES) }
+    LaunchedEffect(Unit) {
+        MacCompanionClient.ensureInit(context)
+        MacCompanionClient.startDiscovery(context)
+        DesktopKeyboardPrefs.ensureInit(context)
+    }
+
+    LaunchedEffect(desktopState.needsRepairHost) {
+        val repairHost = desktopState.needsRepairHost
+        if (!repairHost.isNullOrBlank()) {
+            OmniLinkPromptLauncher.launchDesktopPairWindow(
+                context = context,
+                initialHost = repairHost,
+                initialPort = desktopState.needsRepairPort.toString()
+            )
+        }
+    }
+
+    var selectedTab by remember { mutableStateOf(if (protocolRuntime.activeProtocol != null) OmniLinkTab.PROTOCOLS else OmniLinkTab.DEVICES) }
+    var phoneSubTab by remember { mutableStateOf(0) }
+    var pcSubTab by remember { mutableStateOf(0) }
+    var pcSettingsCat by remember { mutableStateOf(0) }
+    var morePhoneTarget by remember { mutableStateOf<PhoneDeviceRecord?>(null) }
+    var disconnectPhoneTarget by remember { mutableStateOf<PhoneDeviceRecord?>(null) }
+    var moreComputerTarget by remember { mutableStateOf<ComputerCardModel?>(null) }
+    var disconnectComputerTarget by remember { mutableStateOf<ComputerCardModel?>(null) }
     var showManualConnectPrompt by remember { mutableStateOf(false) }
-    var manualHost by remember { mutableStateOf(config.savedDevices.firstOrNull()?.host ?: "") }
+    var manualHost by remember { mutableStateOf(config.pendingPairedHost ?: config.savedDevices.firstOrNull()?.host ?: "") }
     var manualPort by remember { mutableStateOf((config.savedDevices.firstOrNull()?.port ?: 5555).toString()) }
 
     var showPairingPrompt by remember { mutableStateOf(false) }
@@ -93,19 +155,20 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
     var pairingBusy by remember { mutableStateOf(false) }
     var pairingError by remember { mutableStateOf<String?>(null) }
 
-    var showDownloadsPicker by remember { mutableStateOf(false) }
-    var phoneDownloads by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    val navEntries = remember(runtime.activeSessions.size) {
+    val navEntries = remember(runtime.activeSessions.size, desktopState.connected) {
         OmniLinkTab.entries.map { tab ->
             VisionNavEntry(
                 id = tab.id,
                 label = tab.title,
                 icon = tab.icon,
                 group = tab.group,
-                count = if (tab == OmniLinkTab.WINDOWS && runtime.activeSessions.isNotEmpty()) {
-                    runtime.activeSessions.size.toString()
-                } else null
+                count = when {
+                    tab == OmniLinkTab.WINDOWS && runtime.activeSessions.isNotEmpty() ->
+                        runtime.activeSessions.size.toString()
+                    tab == OmniLinkTab.COMPUTERS && desktopState.connected -> "已连"
+                    else -> null
+                }
             )
         }
     }
@@ -118,7 +181,7 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
         onSelectNav = { id -> selectedTab = OmniLinkTab.entries.first { it.id == id } },
         showBackButton = onBack != null,
         onBack = onBack,
-        bannerMessage = runtime.lastToast ?: runtime.lastError,
+        bannerMessage = runtime.lastToast ?: runtime.lastError ?: desktopState.lastError ?: desktopState.lastNotice,
         headerActions = {
             if (selectedTab == OmniLinkTab.DEVICES) {
                 VisionCircleGlassButton(
@@ -139,188 +202,73 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
+            } else if (selectedTab == OmniLinkTab.COMPUTERS) {
+                VisionCircleGlassButton(
+                    contentDescription = "手动配对电脑",
+                    onClick = {
+                        OmniLinkPromptLauncher.launchDesktopPairWindow(
+                            context = context,
+                            initialHost = desktopState.savedHosts.firstOrNull()?.host.orEmpty(),
+                            initialPort = "45880"
+                        )
+                    }
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                VisionCircleGlassButton(
+                    contentDescription = "扫描局域网电脑",
+                    onClick = { MacCompanionClient.startDiscovery(context) }
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
             }
         }
     ) {
         VisionContentList {
             when (selectedTab) {
+                OmniLinkTab.COMPUTERS -> {
+                    omniLinkComputerGalleryContent(
+                        context = context,
+                        desktopState = desktopState,
+                        keyboardSettings = keyboardSettings,
+                        pcSubTab = pcSubTab,
+                        onSelectPcSubTab = { pcSubTab = it },
+                        pcSettingsCat = pcSettingsCat,
+                        onSelectPcSettingsCat = { pcSettingsCat = it },
+                        onOpenKeyboardTab = { selectedTab = OmniLinkTab.KEYBOARD },
+                        onRequestMicPermission = { micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO) },
+                        onOpenComputerMore = { moreComputerTarget = it },
+                        onRequestComputerDisconnect = { disconnectComputerTarget = it }
+                    )
+                }
+                OmniLinkTab.KEYBOARD -> {
+                    desktopKeyboardStudioTabContent(
+                        context = context,
+                        settings = keyboardSettings,
+                        onOpenVirtualKeyboard = { DesktopKeyboardWindowActivity.toggle(context) }
+                    )
+                }
+                OmniLinkTab.PROTOCOLS -> {
+                    protocolHubTabContent(
+                        hub = protocolHub,
+                        config = protocolConfig,
+                        runtime = protocolRuntime
+                    )
+                }
                 OmniLinkTab.DEVICES -> {
-                    item {
-                        VisionHeroStatusCard(
-                            icon = Icons.Rounded.Smartphone,
-                            accent = if (runtime.connected) Color(0xFF34D399) else Color(0xFF38BDF8),
-                            title = if (runtime.connected) {
-                                "${runtime.activeDevice?.model ?: "Android 手机"} 已连接"
-                            } else if (runtime.connecting) {
-                                runtime.statusText
-                            } else {
-                                "OmniLink 手机空间互联"
-                            },
-                            subtitle = if (runtime.connected) {
-                                val dev = runtime.activeDevice
-                                val bat = runtime.batteryPercent?.let { " · 电量 $it%" }.orEmpty()
-                                "Android ${dev?.androidVersion ?: "?"} · ${dev?.host}:${dev?.port}$bat · scrcpy v${runtime.serverVersion}"
-                            } else {
-                                runtime.lastError ?: "基于 Genymobile/scrcpy 协议 · 手机零安装 · 支持单 App 独立可调比例窗口"
-                            },
-                            badgeText = if (runtime.connected) "已连接" else if (runtime.connecting) "连接中" else "未连接",
-                            badgeColor = if (runtime.connected) Color(0xFF34D399) else Color(0xFF94A3B8),
-                            trailing = {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (runtime.connected) {
-                                        VisionGlassActionButton("主屏手机页", style = VisionButtonStyle.Primary, icon = Icons.Rounded.GridView) {
-                                            controller.jumpToHomeScreenPhoneTab()
-                                        }
-                                        VisionGlassActionButton("整机镜像", icon = Icons.Rounded.Cast) {
-                                            controller.openFullMirrorWindow(context)
-                                        }
-                                        VisionGlassActionButton("断开", style = VisionButtonStyle.Destructive) {
-                                            controller.disconnectPhone()
-                                        }
-                                    } else {
-                                        VisionGlassActionButton("配对码配对", icon = Icons.Rounded.Wifi) {
-                                            val discoveredPair = runtime.discoveredDevices.firstOrNull { it.isPairingService }
-                                            OmniLinkPromptLauncher.launchPairWindow(
-                                                context = context,
-                                                initialHost = discoveredPair?.host ?: manualHost,
-                                                initialPairPort = discoveredPair?.port?.toString().orEmpty(),
-                                                knownConnectPort = manualPort.toIntOrNull()
-                                            )
-                                        }
-                                        VisionGlassActionButton("无线连接手机", style = VisionButtonStyle.Primary, icon = Icons.Rounded.Link) {
-                                            OmniLinkPromptLauncher.launchConnectWindow(
-                                                context = context,
-                                                initialHost = manualHost,
-                                                initialPort = manualPort
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    }
-
-                    item {
-                        VisionGroup(title = "局域网自动发现（已自动过滤头显本机）") {
-                            val discovered = runtime.discoveredDevices
-                            if (discovered.isEmpty()) {
-                                VisionRow(
-                                    title = if (runtime.isScanningMdns) "正在扫描同一 Wi-Fi 下的手机..." else "未发现局域网手机",
-                                    subtitle = "请在手机「开发者选项 → 无线调试」中开启；首次连接请先点「使用配对码配对设备」",
-                                    icon = Icons.Rounded.Wifi,
-                                    iconTint = Color(0xFF38BDF8)
-                                )
-                            } else {
-                                discovered.forEachIndexed { idx, dev ->
-                                    val friendlyTitle = dev.displayName.ifBlank { dev.serviceName }
-                                    val sub = if (dev.isPairingService) {
-                                        "${dev.host}:${dev.port} · 等待 6 位配对码"
-                                    } else {
-                                        "${dev.host}:${dev.port} · 无线调试连接 (TLS)"
-                                    }
-                                    VisionRow(
-                                        title = friendlyTitle,
-                                        subtitle = sub,
-                                        icon = if (dev.isPairingService) Icons.Rounded.Link else Icons.Rounded.Smartphone,
-                                        iconTint = if (dev.isPairingService) Color(0xFFFBBF24) else Color(0xFF34D399),
-                                        showDivider = idx != discovered.lastIndex,
-                                        trailing = {
-                                            if (dev.isPairingService) {
-                                                VisionGlassActionButton("输入配对码", style = VisionButtonStyle.Primary) {
-                                                    OmniLinkPromptLauncher.launchPairWindow(
-                                                        context = context,
-                                                        initialHost = dev.host,
-                                                        initialPairPort = dev.port.toString(),
-                                                        knownConnectPort = runtime.discoveredDevices.firstOrNull {
-                                                            !it.isPairingService && it.host == dev.host
-                                                        }?.port
-                                                    )
-                                                }
-                                            } else {
-                                                VisionGlassActionButton("连接", style = VisionButtonStyle.Primary) {
-                                                    manualHost = dev.host
-                                                    manualPort = dev.port.toString()
-                                                    controller.connectToPhone(dev.host, dev.port, dev.serviceName)
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (config.savedDevices.isNotEmpty()) {
-                        item {
-                            VisionGroup(title = "已连接过的设备") {
-                                config.savedDevices.forEachIndexed { idx, dev ->
-                                    val isCurrent = runtime.connected && runtime.activeDevice?.id == dev.id
-                                    VisionRow(
-                                        title = dev.model,
-                                        subtitle = "${dev.host}:${dev.port}" +
-                                            (if (dev.autoConnect) " · 自动回连已开" else " · 自动回连已关") +
-                                            (if (dev.pinnedTcpIp5555) " · 5555 固定端口" else ""),
-                                        icon = Icons.Rounded.Smartphone,
-                                        iconTint = if (isCurrent) Color(0xFF34D399) else Color(0xFF94A3B8),
-                                        showDivider = idx != config.savedDevices.lastIndex,
-                                        onClick = { controller.toggleDeviceAutoConnect(dev.id) },
-                                        trailing = {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                if (!isCurrent) {
-                                                    VisionGlassActionButton("连接", style = VisionButtonStyle.Primary) {
-                                                        controller.connectToPhone(dev.host, dev.port, dev.mDnsServiceName)
-                                                    }
-                                                }
-                                                VisionCircleGlassButton(
-                                                    contentDescription = "删除设备",
-                                                    onClick = { controller.removeSavedDevice(dev.id) }
-                                                ) {
-                                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(18.dp))
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        VisionGroup(title = "无感自动连接与主屏联动") {
-                            VisionToggleRow(
-                                title = "启动时自动连接上次设备",
-                                subtitle = "自动匹配已保存手机的 mDNS 随机端口或固定 IP，静默回连",
-                                checked = config.autoConnectOnLaunch,
-                                onCheckedChange = { c -> controller.updateConfig { it.copy(autoConnectOnLaunch = c) } },
-                                showDivider = true
-                            )
-                            VisionToggleRow(
-                                title = "断线后自动静默重连",
-                                subtitle = "Wi-Fi 波动或瞬断时自动重试恢复连接",
-                                checked = config.autoReconnectOnDrop,
-                                onCheckedChange = { c -> controller.updateConfig { it.copy(autoReconnectOnDrop = c) } },
-                                showDivider = true
-                            )
-                            VisionToggleRow(
-                                title = "连接成功后自动跳出主屏幕「手机应用」Tab",
-                                subtitle = "在主屏幕直接点击手机 App，以独立可调比例窗口打开",
-                                checked = config.autoJumpHomeOnConnect,
-                                onCheckedChange = { c -> controller.updateConfig { it.copy(autoJumpHomeOnConnect = c) } },
-                                showDivider = true
-                            )
-                            VisionRow(
-                                title = "为当前手机开启固定 5555 端口（tcpip:5555）",
-                                subtitle = "开启后下次同 Wi-Fi 按 IP 秒连，不受随机端口影响",
-                                icon = Icons.Rounded.Link,
-                                iconTint = Color(0xFFFBBF24),
-                                trailing = {
-                                    VisionGlassActionButton("立即开启", enabled = runtime.connected) {
-                                        controller.pinRemoteTcpIp5555()
-                                    }
-                                }
-                            )
-                        }
-                    }
+                    omniLinkPhoneGalleryContent(
+                        context = context,
+                        controller = controller,
+                        config = config,
+                        runtime = runtime,
+                        phoneSubTab = phoneSubTab,
+                        onSelectPhoneSubTab = { phoneSubTab = it },
+                        manualHost = manualHost,
+                        manualPort = manualPort,
+                        onUpdateManualTarget = { h, pt -> manualHost = h; manualPort = pt },
+                        onOpenPhoneMore = { morePhoneTarget = it },
+                        onRequestPhoneDisconnect = { disconnectPhoneTarget = it }
+                    )
                 }
 
                 OmniLinkTab.QUALITY -> {
@@ -566,19 +514,33 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                     }
 
                     item {
+                        if (runtime.connected) VisionGroup(title = "手机应用") {
+                            var query by remember { mutableStateOf("") }
+                            QuestTextField(value=query,onValueChange={ query=it },label="搜索应用",placeholder="名称或包名",
+                                modifier=Modifier.fillMaxWidth())
+                            val filtered = remember(runtime.remoteApps,query) {
+                                runtime.remoteApps.filter { it.label.contains(query,true) || it.packageName.contains(query,true) }
+                            }
+                            var count by remember(query) { mutableStateOf(8) }
+                            filtered.take(count).forEach { app ->
+                                VisionRow(title = app.label, subtitle = app.packageName,
+                                    icon = Icons.Rounded.GridView, iconTint = Color(0xFF38BDF8),
+                                    trailing = { VisionGlassActionButton("导入到 Quest") { startImport(context,app.packageName) } })
+                            }
+                            if (count < filtered.size) VisionGlassActionButton("显示更多") { count+=16 }
+                        }
+                    }
+                    item {
                         VisionGroup(title = "文件快传与手机相机画中画") {
                             VisionRow(
-                                title = "浏览并拉取手机 Download 文件到 Quest",
-                                subtitle = "通过 ADB sync 直传，支持照片、视频、APK",
+                                title = "在 OmniFiles 中管理手机文件",
+                                subtitle = "局域网直连 · 支持双向复制与剪切",
                                 icon = Icons.Rounded.Download,
                                 iconTint = Color(0xFF38BDF8),
                                 showDivider = true,
                                 trailing = {
                                     VisionGlassActionButton("浏览手机文件", enabled = runtime.connected) {
-                                        scope.launch {
-                                            phoneDownloads = controller.listRecentPhoneDownloads()
-                                            showDownloadsPicker = true
-                                        }
+                                        controller.openPhoneFileManager(context)
                                     }
                                 }
                             )
@@ -613,10 +575,31 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                                 showDivider = true
                             )
                             VisionToggleRow(
+                                title = "连接手机时立刻关闭手机屏幕",
+                                subtitle = "连接后立即熄灭手机物理屏幕（不锁屏、保持可点击），彻底避免手机自动黑屏超时",
+                                checked = config.turnScreenOffOnConnect,
+                                onCheckedChange = { c ->
+                                    controller.updateConfig { it.copy(turnScreenOffOnConnect = c) }
+                                    if (c && runtime.connected) {
+                                        runtime.activeSessions.forEach { s ->
+                                            controller.getSession(s.sessionId)?.sendDisplayPower(false)
+                                        }
+                                    }
+                                },
+                                showDivider = true
+                            )
+                            VisionToggleRow(
                                 title = "整机镜像时自动熄灭手机屏幕",
                                 subtitle = "大幅省电并防止 OLED 烧屏",
                                 checked = config.turnScreenOffOnMirror,
                                 onCheckedChange = { c -> controller.updateConfig { it.copy(turnScreenOffOnMirror = c) } },
+                                showDivider = true
+                            )
+                            VisionToggleRow(
+                                title = "关闭镜像时自动将手机媒体静音",
+                                subtitle = "关闭整机镜像或断开连接时将手机媒体音量设为 0，防止外放社死",
+                                checked = config.mutePhoneOnMirrorClose,
+                                onCheckedChange = { c -> controller.updateConfig { it.copy(mutePhoneOnMirrorClose = c) } },
                                 showDivider = true
                             )
                             VisionToggleRow(
@@ -641,6 +624,7 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                     }
                 }
 
+                OmniLinkTab.QUEST_CAST -> item { com.omniquest.app.phonecast.receive.QuestCastPanel() }
                 OmniLinkTab.WEB_CAST -> item { WebCastPanel(onStartWebCast, onSwitchToProjection) }
 
                 OmniLinkTab.WINDOWS -> {
@@ -856,22 +840,188 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
         )
     }
 
-    if (showDownloadsPicker) {
+    morePhoneTarget?.let { target ->
+        val isCurrent = runtime.connected && runtime.activeDevice?.id == target.id
         OmniLinkPromptDialog(
-            title = "手机 Download 最近文件",
-            message = if (phoneDownloads.isEmpty()) "未读取到文件或目录为空" else "点击任意文件拉取保存到 Quest Download/OmniLink/",
-            onDismissRequest = { showDownloadsPicker = false },
-            actions = phoneDownloads.take(8).map { name ->
-                OmniLinkAction(
-                    label = name,
-                    onClick = {
-                        showDownloadsPicker = false
-                        scope.launch { controller.pullPhoneFileToQuest(name) }
-                    }
-                )
-            } + OmniLinkAction(label = "关闭", onClick = { showDownloadsPicker = false })
+            title = target.model,
+            message = "${target.host}:${target.port}" + (if (isCurrent && runtime.batteryPercent != null) " · 电量 ${runtime.batteryPercent}%" else ""),
+            onDismissRequest = { morePhoneTarget = null },
+            actions = listOf(
+                OmniLinkAction("手机应用（主屏手机页）", primary = true, enabled = isCurrent) {
+                    morePhoneTarget = null
+                    controller.jumpToHomeScreenPhoneTab()
+                },
+                OmniLinkAction("整机镜像", enabled = isCurrent) {
+                    morePhoneTarget = null
+                    controller.openFullMirrorWindow(context)
+                },
+                OmniLinkAction("在 OmniFiles 中浏览文件", enabled = isCurrent) {
+                    morePhoneTarget = null
+                    controller.openPhoneFileManager(context)
+                },
+                OmniLinkAction("打开手机相机空间画中画", enabled = isCurrent) {
+                    morePhoneTarget = null
+                    controller.openCameraPipWindow(context)
+                },
+                OmniLinkAction("开启固定 5555 端口", enabled = isCurrent) {
+                    morePhoneTarget = null
+                    controller.pinRemoteTcpIp5555()
+                },
+                OmniLinkAction("移除此手机", destructive = true) {
+                    morePhoneTarget = null
+                    if (isCurrent) controller.disconnectPhone()
+                    controller.removeSavedDevice(target.id)
+                },
+                OmniLinkAction("关闭") { morePhoneTarget = null }
+            )
+        )
+    }
+
+    disconnectPhoneTarget?.let { target ->
+        OmniLinkPromptDialog(
+            title = "断开 ${target.model}？",
+            message = "断开后会保留已保存的配对密钥与卡片。若只是暂时收起画面，推荐「仅关闭窗口（保持连接）」，避免部分手机关闭无线调试后需要重新配对。",
+            onDismissRequest = { disconnectPhoneTarget = null },
+            actions = listOf(
+                OmniLinkAction("仅关闭窗口（保持连接）", primary = true) {
+                    disconnectPhoneTarget = null
+                    controller.closeAllSessions()
+                },
+                OmniLinkAction("确认断开", destructive = true) {
+                    disconnectPhoneTarget = null
+                    controller.disconnectPhone()
+                },
+                OmniLinkAction("取消") { disconnectPhoneTarget = null }
+            )
+        )
+    }
+
+    moreComputerTarget?.let { target ->
+        val isMac = target.os.equals("macos", ignoreCase = true)
+        val subCount = desktopState.virtualScreenSlots.size
+        OmniLinkPromptDialog(
+            title = target.name,
+            message = "${if (isMac) "macOS" else "Windows"} · ${target.host}:${target.port}",
+            onDismissRequest = { moreComputerTarget = null },
+            actions = buildList {
+                if (target.connected && desktopState.canCastDesktop) {
+                    add(OmniLinkAction("桌面投屏", primary = true, enabled = !desktopState.startingCast) {
+                        moreComputerTarget = null
+                        MacCompanionClient.startDesktopCast(autoLaunchWindow = true)
+                    })
+                    add(OmniLinkAction("新建虚拟扩展屏（$subCount/2）", enabled = subCount < 2 && !desktopState.creatingSubScreen) {
+                        moreComputerTarget = null
+                        MacCompanionClient.createVirtualSubScreen()
+                    })
+                }
+                add(OmniLinkAction("打开 / 关闭独立虚拟键盘") {
+                    moreComputerTarget = null
+                    DesktopKeyboardWindowActivity.toggle(context)
+                })
+                if (target.connected) {
+                    add(OmniLinkAction(if (desktopState.micUploadActive) "停止头显麦克风回传" else "将头显用作电脑麦克风") {
+                        moreComputerTarget = null
+                        if (desktopState.micUploadActive) {
+                            MacCompanionClient.stopMicUpload()
+                        } else if (QuestMicStreamer.hasRecordPermission(context)) {
+                            MacCompanionClient.startMicUpload(context)
+                        } else {
+                            micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                        }
+                    })
+                    add(OmniLinkAction("把剪贴板发到电脑") {
+                        moreComputerTarget = null
+                        MacCompanionClient.pushClipboardToDesktop(context)
+                    })
+                    add(OmniLinkAction("从电脑拉取剪贴板") {
+                        moreComputerTarget = null
+                        MacCompanionClient.pullClipboardFromDesktop()
+                    })
+                }
+                add(OmniLinkAction("移除此电脑", destructive = true) {
+                    moreComputerTarget = null
+                    if (target.connected) MacCompanionClient.unpairCurrent()
+                    else target.saved?.let { MacCompanionClient.removeSavedHost(it.hostId) }
+                })
+                add(OmniLinkAction("关闭") { moreComputerTarget = null })
+            }
+        )
+    }
+
+    disconnectComputerTarget?.let { target ->
+        OmniLinkPromptDialog(
+            title = "断开 ${target.name}？",
+            message = "断开后将保留免码信任凭证，下次点击「连接」即可一键免码回连。",
+            onDismissRequest = { disconnectComputerTarget = null },
+            actions = listOf(
+                OmniLinkAction("确认断开", destructive = true) {
+                    disconnectComputerTarget = null
+                    MacCompanionClient.disconnect()
+                },
+                OmniLinkAction("取消", primary = true) { disconnectComputerTarget = null }
+            )
         )
     }
 
     // endregion
+}
+
+@Composable
+private fun MacWindowIconBadge(iconBase64: String, sizeDp: Int = 36) {
+    val bmp = remember(iconBase64) {
+        if (iconBase64.isBlank()) null
+        else runCatching {
+            val bytes = Base64.decode(iconBase64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(RoundedCornerShape(8.dp))
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0x3338BDF8)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Computer,
+                contentDescription = null,
+                tint = Color(0xFF7DD3FC),
+                modifier = Modifier.size((sizeDp * 0.56f).dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MacDockWindowTile(window: RemoteWindowInfo, onLaunch: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .width(96.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onLaunch)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MacWindowIconBadge(window.iconBase64, sizeDp = 40)
+        Text(
+            text = window.appName,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

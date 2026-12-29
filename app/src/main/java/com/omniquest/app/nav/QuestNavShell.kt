@@ -2,12 +2,14 @@ package com.omniquest.app.nav
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import com.omniquest.core.designsystem.SpatialDims
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -24,22 +26,29 @@ import androidx.compose.ui.unit.dp
 fun QuestNavShell(
     selected: TopLevelCategory,
     onSelect: (TopLevelCategory) -> Unit,
-    content: @Composable () -> Unit
+    content: @Composable (startInset: Dp) -> Unit
 ) {
     val context = LocalContext.current
     val canDetach = remember(context) { QuestNavState.isXrHeadset() }
 
     if (canDetach) {
         QuestSpatialScene(selected = selected, onSelect = onSelect) {
-            content()
+            content(0.dp)
         }
     } else {
-        // 内嵌兜底：内容照常铺满，胶囊贴左下角。
+        // Reserve the collapsed rail only. Hover expansion must not relayout the page.
+        val pad = SpatialDims.NavWindowShadowPad
+        val count = TopLevelCategory.entries.size
+        val height = SpatialDims.NavPillItemHeight * count +
+            SpatialDims.NavPillItemSpacing * (count + 1) + pad * 2
         Box(Modifier.fillMaxSize()) {
-            content()
-            Box(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp)) {
-                QuestNavPill(selected = selected, onSelect = onSelect)
-            }
+            content(SpatialDims.NavPillCollapsedWidth + pad * 2)
+            QuestNavPill(
+                selected = selected,
+                onSelect = onSelect,
+                modifier = Modifier.align(Alignment.BottomStart)
+                    .size(SpatialDims.NavPillExpandedWidth + pad * 2, height)
+            )
         }
     }
 }

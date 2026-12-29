@@ -84,3 +84,9 @@
 -dontwarn metavrx.**
 -dontwarn javax.el.**
 -dontwarn org.ietf.jgss.**
+
+-keep class com.omniquest.app.homescreen.PanelShell { *; }
+-keep class com.omniquest.app.phonecast.receive.WfdAdvertise { public static void main(java.lang.String[]); }
+
+# The receiver library uses class-relative Java resources.
+-keepnames class io.github.airplayreceiver.protocol.**

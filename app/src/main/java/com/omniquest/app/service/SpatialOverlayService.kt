@@ -55,6 +55,13 @@ class SpatialOverlayService : Service() {
         private val _visible = MutableStateFlow(false)
         val visible = _visible.asStateFlow()
 
+        private var active: SpatialOverlayService? = null
+
+        fun dismissForActivation() {
+            active?.removeHud()
+            _visible.value = false
+        }
+
         fun request(context: Context, action: String) {
             if (QuestNavState.isXrHeadset()) {
                 // Android application overlays can take over the Quest shell's display.
@@ -82,6 +89,7 @@ class SpatialOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        active = this
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(CHANNEL_ID, "OmniQuest 空间悬浮监控", NotificationManager.IMPORTANCE_LOW)
@@ -128,6 +136,7 @@ class SpatialOverlayService : Service() {
     }
 
     private fun showHudIfNeeded() {
+        if ((application as OmniQuestApplication).container.shizuku.activating.value) return
         if (hudView != null) return
         val containerLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -212,7 +221,7 @@ class SpatialOverlayService : Service() {
 
     private fun removeHud() {
         updateJob?.cancel()
-        hudView?.let { runCatching { windowManager?.removeView(it) } }
+        hudView?.let { runCatching { windowManager?.removeViewImmediate(it) } }
         hudView = null
         if (!QuestNavState.isXrHeadset()) _visible.value = false
     }
@@ -222,6 +231,7 @@ class SpatialOverlayService : Service() {
     override fun onDestroy() {
         removeHud()
         scope.cancel()
+        active = null
         super.onDestroy()
     }
 }

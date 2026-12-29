@@ -1,5 +1,86 @@
 # OmniQuest 更新日志
 
+## v2.0.0
+
+OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增 **Mac / Windows 电脑桌面串流、跨屏键鼠协同（UHID）、头显麦克风回传、Android 手机双向文件传输与应用/数据导入**，新增独立 **Omni 控制中心**、**15 种比例自适应无线投屏接收窗口** 与 **OmniBoost 单游戏多套配置**，同时重构主界面导航与多项工具整合。
+
+> **重要提醒（尚未完成的功能）**
+> 本版本「设备 → 优化与清理」下的 **智能优化、垃圾清理、清理工具、空间透镜** 仍处于开发阶段，可能出现扫描耗时过长、重复扫描或清理异常，**当前请暂勿用于日常清理**。首次进入各模块时会弹出风险提示，需等待 15 秒后方可确认继续。
+
+### 一、主界面重构、视觉升级与工具合并
+
+- **一级导航重排**：主导航调整为 **「设备」「工具」「设置」**，默认进入「设备」页；移除旧版独立仪表盘（`DashboardScreen`）。
+- **多项工具深度整合**：
+  - **后台与服务三合一**：原工具台独立的 **智域守护 (OmniGuard)**、**无障碍管理** 与新增的 **自启动管理** 合并入「设备 → 系统与性能」，支持页内标签切换并完整保留各模块能力。
+  - **游戏调校归入系统与性能**：原工具台的 **OmniBoost** 合并入「设备 → 系统与性能」。
+  - **手机文件管理合并入 OmniFiles**：配对 Android 手机后，可直接在 OmniFiles 设备列表中浏览手机存储并进行双向文件传输。
+  - **权限管理统一整合**：在「设备 → 设备与应用」新增独立 **权限管理** 页面，集中管理存储、悬浮窗、通知、麦克风、相机、定位及 AppOps 权限。
+  - **应用管理升级**：改为左右分栏详情布局，并集成 **自启动管理**（系统无法验证限制效果时自动降级为只读查看）。
+- **工具箱精简与新增**：新增独立的 **「控制中心」** 与 **「输入法 (OmniQuest 键盘)」** 工具窗口入口。
+- **空间视觉与材质引擎**：新增液态玻璃图标（Liquid Glass Shader）、预渲染轻量化玻璃着色器、有机流光网格背景与水波畸变过渡动效，统一优化系统窗口高斯模糊。
+
+### 二、OmniLink 跨设备互联（电脑、手机与多协议投屏）
+
+- **Mac & Windows 电脑桌面串流到 Quest**：
+  - 支持在头显内低延迟串流 **Mac 与 Windows** 桌面及单窗口（HEVC / H.264 视频 + 48kHz 立体声 PCM 音频），支持局域网自动发现、6 位配对码与免密重连、多显示器与虚拟显示器切换、音频路由控制及远控键鼠输入。
+  - 新增 **OmniLink 设备画廊**、独立 **桌面键盘窗口** 及带按键音效的 **桌面虚拟键盘工作室（DesktopKeyboardStudio）**。
+- **「电脑输入」跨屏键鼠协同（UHID）**：
+  - 新增基于 Shizuku `/dev/uhid` 的虚拟 USB HID 键鼠服务（`QuestUhidDaemon` / `QuestCrossScreenInputController`），Horizon OS 将其识别为真实物理硬件鼠键并原生渲染 3D 空间指针，可直接用电脑键鼠跨屏操作 Quest 任意窗口。
+- **头显麦克风低延迟回传电脑**：
+  - 新增 `QuestMicStreamer`（48kHz 16-bit PCM，支持硬件回声消除 AEC 与降噪 NS）与 Windows 端虚拟麦克风接收（可路由至 VB-Cable / VoiceMeeter），让 Quest 麦克风直接作为电脑麦克风使用。
+- **Android 手机双向文件传输与应用导入**：
+  - 随包内置手机端轻量化文件服务（`phone-file-daemon.dex`），可在 **OmniFiles** 中浏览已配对手机存储，实现手机与头显双向复制/移动（直连不可用时自动尝试回退 ADB）。
+  - 手机应用菜单支持「导入到 Quest」，通过 InstallerX 安装 APK 与分包；启用内置 Shizuku 后还可一并导入可读的 OBB 与 `Android/data`（自动跳过缓存），重复导入同应用时会提示确认。
+  - 新增 **「OmniLink 手机镜像（横屏）」** 专用独立窗口，并重构独立手机应用窗口的文字输入桥接。
+- **无线镜像接收与多协议车机互联（实验性）**：
+  - 新增 **AirPlay** 与 **Miracast (Wi-Fi Direct)** 屏幕镜像接收，内置 **15 种按源比例自动匹配的独立空间窗口**（手机竖屏、平板、方屏、16:9 横屏、超宽带鱼屏、影院比例等）。
+  - 新增 **CarPlay（含独立空间副屏 HUD 窗口，支持本地构建可选注入离线 MFi 凭证）、Android Auto、HiCar、CarLink、CarLife** 实验性接收模块与动态窗口校准引擎（兼容性仍在持续验证）。
+
+**传输须知**　手机直连使用未加密的局域网 HTTP，请仅在可信 Wi-Fi 下使用。退出应用后无法续传；取消导入不会卸载已安装应用，也不会撤回已合并的文件。
+
+### 三、Omni 启动器、独立控制中心与空间窗口
+
+- **全新独立「Omni 控制中心」**：集中提供截图、录屏、投屏、Wi-Fi、蓝牙、亮度、应用音量、性能监控、媒体播放控制与系统通知（新增 `ControlCenterNotificationService` 通知监听服务），支持自定义快捷磁贴与布局。
+- **Omni 启动器增强**：
+  - 支持在头显和电脑间传送剪贴板文本，并可固定常用电脑应用。Windows 串流需要 FFmpeg，虚拟屏和麦克风回传需要相应驱动。
+  - 新增 **「电脑应用」面板**（`HomeMacAppsPane`），可在头显主屏幕直接查看和打开已连接电脑的应用。
+  - 长按主屏幕应用图标支持打开完整快捷操作菜单；优化文件夹编辑、拖拽排序与空间桥接服务。
+- **实验性「虚拟屏视差窗口」（2D 应用 3D 景深）**：引入 TensorFlow Lite（支持 GPU 加速）与 MiDaS 深度估计管线，探索在 Quest 中把普通 2D Android 应用实时渲染为带景深视差的立体窗口。
+- **输入法优化**：工具箱新增独立「输入法」管理与预览窗口，优化内置雾凇全拼等输入法在多窗口及投屏场景下的输入体验。
+
+### 四、游戏调校、后台守护、按键映射与文件管理
+
+- **OmniBoost 游戏调校**：每款游戏最多可保存 **4 套命名配置方案**，支持按游戏类型选用推荐方案、启动前自动应用，以及结束后结合掉帧、温度与功耗查看调校建议。
+- **OmniGuard 后台守护**：扩充至 **四档后台限制**（从待机到冻结/暂停应用），支持「启动受管应用时自动解冻、退出后再冻结」，可查看规则、实时状态与执行日志，强化对 VPN、输入法、无障碍服务与可见窗口的保护。
+- **OmniKey 按键映射**：
+  - 新增 **三步创建规则向导**（录制单按/双击/多击/长按/组合键 → 自动发现应用动作或选择 OmniQuest 内置功能 → 确认保存）。
+  - 新增硬件安全组合键：**同时按住头显音量+与音量- 5 秒**即可紧急暂停全部按键映射（保留规则与场景）。
+- **OmniFiles 文件管理 & 无障碍管理**：OmniFiles 新增独立文件分享窗口、手机设备直连浏览与跨设备拖放校验；无障碍管理新增窗口兼容性检测并优化保活巡检；优化应用音量独立弹窗交互。
+
+### 五、首次启动、激活修复与配套电脑小帮手
+
+- **全新首次启动与激活体验**：新增棱镜开场动画、基于 Three.js 与 Touch Plus 手柄模型的 3D 交互式欢迎引导页，以及无线 / USB 双通道激活引导与启动连接检查。
+- **修复与细节改进**：
+  - 修复重新安装后冷启动短暂闪过其他页面的问题（启动前先核查内置 Shizuku 恢复状态）；新增 `LOCKED_BOOT_COMPLETED` 开机恢复支持；检测到悬浮窗可能遮挡授权弹窗时主动提示先关闭。
+  - 改进 GitHub 更新检查，API 受限时自动回退至发布页解析最新版本。
+  - 首次启动弹窗与「关于」页 QQ 交流群更新为 **2156083222**；开源许可页补充 CarLink、DiPlay、MiAuto、OpenHC、carone 等上游项目协议声明。
+- **配套电脑端「[OmniQuest 小帮手 2.2.0](tools/quest-helper/CHANGELOG.md)」（macOS & Windows）**：
+  - 统一原生界面（macOS SwiftUI + AppKit / Windows WinUI 3），支持真实应用名称、真实图标与离线封面、网格/列表切换、多选批量安装（支持 APK / APKS / XAPK / APKM 分包与 OBB）、批量导出与卸载、多设备去重识别、无线 ADB 配对、脱敏日志导出、受限本机终端、一键激活 Shizuku、强制停止（保留数据）与紧急暂停按键映射。
+  - 仍在开发与验证中的扩展模块（文件与媒体、投屏与互联、存储分析、备份与迁移、性能调节）已在页面顶部提供非阻塞「未完成 / 测试中」提示条。
+
+### English Release Notes
+
+OmniQuest 2.0 brings full **Mac & Windows desktop streaming, cross-screen PC-to-Quest UHID keyboard/mouse input, low-latency Quest microphone streaming to PC, two-way Android file transfers, app & data import, a standalone Control Center, 15 aspect-ratio adaptive wireless mirroring windows, and multi-profile game tuning**.
+
+> **Please avoid Smart Optimization, Junk Cleaner, Cleaner Tools and Space Lens for now.** These unfinished tools may scan slowly, repeat scans or fail during cleanup. Each shows a warning with a 15-second countdown before you can proceed.
+
+- **Navigation & Tool Consolidation** — Top-level navigation is reorganized into **Device, Tools, and Settings**. OmniGuard, Accessibility Manager, Startup Manager, and OmniBoost are consolidated under **Device → System & Performance**; paired Android phone browsing is merged into **OmniFiles**; Permissions and AppOps are unified in a dedicated **Permissions Manager**. Added Liquid Glass shaders, pre-rendered glass effects, and unified system window blur.
+- **Mac & Windows Desktop Streaming, Cross-Screen UHID & Mic Return** — Stream Mac or Windows desktops/windows to Quest (HEVC/H.264 + 48kHz stereo PCM audio, virtual displays, remote input). Control any Quest window directly from your PC keyboard/mouse via Shizuku `/dev/uhid` virtual HID with native 3D spatial cursor, and stream Quest's mic (48kHz PCM with hardware AEC/NS) back to PC. Added OmniLink Device Gallery, Desktop Keyboard Studio, and a Mac/PC Apps pane in Omni Launcher.
+- **Android Phone Transfers, Mirroring & Multi-Protocol Receivers** — Browse paired Android phones in OmniFiles with two-way copy/move and import apps (APK/splits + accessible OBB and `Android/data`, skipping caches) via InstallerX. Added landscape phone mirror window, improved phone window IME, AirPlay & Miracast receivers with 15 aspect-ratio adaptive windows, and experimental CarPlay (with spatial Cluster HUD), Android Auto, HiCar, CarLink, and CarLife receivers.
+- **Launcher, Control Center & 3D Depth Window** — Added a customizable standalone **Control Center** with notification listener and media controls, long-press launcher icon menus, a standalone Keyboard tool window, and an experimental TFLite MiDaS 3D parallax window for 2D apps.
+- **Gaming, Background Guard & Key Mapping** — Save up to 4 named **OmniBoost** profiles per game with post-session tuning advice; **OmniGuard** adds 4 background restriction tiers with thaw-on-launch and re-freeze-on-exit; **OmniKey** adds a 3-step rule wizard and a 5-second Volume Up + Volume Down emergency pause chord.
+- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding, prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3) Companion apps with real app names/icons, batch split-APK/OBB management, multi-device support, wireless pairing, sanitized log export, and non-blocking WIP notices for in-progress tabs.
+
 ## v1.1.1
 
 这版修复 v1.1.0 的启动闪退和 Quest 性能浮窗问题，改进中文输入法与 GitHub 更新流程。
@@ -24,11 +105,41 @@
 
 - 「检查更新」和「自动检查更新」移到「设置 → 关于」。手动检查结果直接显示在该页。
 - 自动检查发现新版时，可在弹窗选择「下载 APK」或「打开浏览器」。附件交给 Android 系统下载管理器，保存到头显的 `Download` 文件夹。
-- 「关于」新增 GitHub 仓库主页和 QQ 群 **531568903**。点击「复制并打开」会复制群号，优先尝试打开 OmniLink 已连接手机上的 QQ，失败时尝试通过头显上的 QQ 打开群资料。
+- 「关于」新增 GitHub 仓库主页和 QQ 群 **2156083222**。点击「复制并打开」会复制群号，优先尝试打开 OmniLink 已连接手机上的 QQ，失败时尝试通过头显上的 QQ 打开群资料。
 
 ### 实机截图
 
 - 更新中英文 README 的 Quest 3 截图，覆盖工具台、12 个内置及配套工具、设备概览、应用管理、性能监控和设置。
+
+### English release notes
+
+This release fixes the startup crash and performance HUD issues from v1.1.0 and improves Chinese input and GitHub updates.
+
+#### Startup and accessibility
+
+- Fixed a startup crash caused by Per-app Volume reading the foreground app before its state was initialized.
+- Fixed incorrect app icons after enabling, disabling, or reordering accessibility services. The icon and status now stay with the correct service.
+- Removed casting automation test entry points from release builds. In debug builds, these entry points require debugging permission.
+
+#### Quest performance HUD
+
+- The performance HUD stays at the top of the OmniQuest main window, avoiding interference from the old Android overlay with other Horizon OS windows.
+- Close it from the HUD itself, **Settings → Background & ADB**, or **Device → Live Performance Monitor**. OmniBoost and OmniKey use the same control.
+
+#### Keyboard
+
+- Rime Ice Full Pinyin is the default. When the OmniQuest keyboard is selected, it prepares the Rime dictionaries in advance. The language picker shows the bundled layouts and their loading status.
+- The standalone keyboard preview uses the selected system input method, so you can test Rime Ice Full Pinyin directly.
+
+#### Settings, updates, and community
+
+- **Check for Updates** and **Automatically Check for Updates** are under **Settings → About**. Manual check results appear on the same page.
+- The automatic update prompt offers **Download APK** and **Open in Browser**. Android Download Manager saves the APK to the headset's `Download` folder.
+- **About** links to the GitHub repository and lists QQ group **2156083222**. **Copy and Open** copies the group number, then tries QQ on the phone connected via OmniLink before falling back to QQ on the headset.
+
+#### Quest 3 screenshots
+
+- Updated the Chinese and English READMEs with Quest 3 screenshots of the tool hub, all 12 built-in and companion tools, device overview, app management, performance monitoring, and settings.
 
 ## v1.1.0
 

@@ -5,6 +5,7 @@ import com.omniquest.core.designsystem.OmniVisionMenuRow
 import com.omniquest.core.designsystem.OmniVisionMenuSurface
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaScannerConnection
 import android.os.Bundle
@@ -48,10 +49,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhonelinkOff
@@ -70,6 +73,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -134,14 +138,21 @@ open class PhoneAppWindowActivity : ComponentActivity() {
 
     private var sessionId: String = ""
     private var activeSession: ScrcpySession? = null
+    internal var preserveSessionOnFinish: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) setTranslucent(true)
+        window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         configureQuestGlass(blurRadiusPx = 0)
 
         sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         val controller = OmniContainer.get(this).phoneCast
         activeSession = controller.getSession(sessionId)
+        if (activeSession?.mode == PhoneSessionMode.SINGLE_APP) {
+            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        }
 
         if (activeSession == null) {
             finish()
@@ -168,7 +179,7 @@ open class PhoneAppWindowActivity : ComponentActivity() {
         val session = activeSession
         if (session != null && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                if (event.action == KeyEvent.ACTION_DOWN) session.sendBack()
+                if (event.action == KeyEvent.ACTION_DOWN && (currentFocus as? PhoneImeSurface)?.dismiss() != true) session.sendBack()
                 return true
             }
         }
@@ -177,7 +188,7 @@ open class PhoneAppWindowActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing && sessionId.isNotBlank()) {
+        if (isFinishing && !preserveSessionOnFinish && sessionId.isNotBlank()) {
             OmniContainer.get(this).phoneCast.closeSession(sessionId)
         }
     }
@@ -201,9 +212,12 @@ private fun PhoneAppWindowContent(
     var showAspectPrompt by remember { mutableStateOf(false) }
     var showDpiPrompt by remember { mutableStateOf(false) }
     var showTextInputPrompt by remember { mutableStateOf(false) }
+    var showUnlockPrompt by remember { mutableStateOf(false) }
     var moreExpanded by remember { mutableStateOf(false) }
     var stoppingApp by remember { mutableStateOf(false) }
     var textInputDraft by remember { mutableStateOf("") }
+    var unlockPinDraft by remember { mutableStateOf("") }
+    var rememberUnlockPin by remember { mutableStateOf(config.savedUnlockPassword.isNotBlank()) }
     var windowToast by remember { mutableStateOf<String?>(null) }
     val videoViewRef = remember { arrayOfNulls<android.view.View>(1) }
 
@@ -338,8 +352,40 @@ private fun PhoneAppWindowContent(
         }
     }
 
+    val hostActivity = context as? PhoneAppWindowActivity
+    val localRotationDeg = sessionState.localRotationDeg
+    val rotationSwapped = localRotationDeg == 90 || localRotationDeg == 270
+    val effVideoWidth = if (rotationSwapped) sessionState.videoHeight else sessionState.videoWidth
+    val effVideoHeight = if (rotationSwapped) sessionState.videoWidth else sessionState.videoHeight
+
+    // Auto-adapt Quest mirror window between Portrait / Foldable Unfolded / Landscape when phone orientation or fold state changes
+    LaunchedEffect(session.mode, sessionState.connected, effVideoWidth, effVideoHeight) {
+        if (session.mode != PhoneSessionMode.FULL_MIRROR) return@LaunchedEffect
+        if (!sessionState.connected || effVideoWidth <= 0 || effVideoHeight <= 0) return@LaunchedEffect
+        val activity = hostActivity ?: return@LaunchedEffect
+        val currentShape = when (activity) {
+            is PhoneMirrorLandscapeWindowActivity -> MirrorWindowShape.LANDSCAPE
+            is PhoneMirrorFoldableWindowActivity,
+            is PhoneMirrorFoldableSlimWindowActivity,
+            is PhoneMirrorFoldablePortraitWindowActivity,
+            is PhoneMirrorFoldableWideWindowActivity -> MirrorWindowShape.UNFOLDED
+            else -> MirrorWindowShape.PORTRAIT
+        }
+        val targetShape = MirrorWindowShape.fromSize(effVideoWidth, effVideoHeight)
+        if (targetShape != currentShape) {
+            delay(220L)
+            controller.reopenMirrorWindowForOrientation(
+                currentActivity = activity,
+                sessionId = session.sessionId,
+                effectiveWidth = effVideoWidth,
+                effectiveHeight = effVideoHeight
+            )
+        }
+    }
+
+    val attachedSurfaceRef = remember { arrayOfNulls<Surface>(1) }
     DisposableEffect(session) {
-        onDispose { session.attachSurface(null) }
+        onDispose { session.detachSurface(attachedSurfaceRef[0]) }
     }
 
     Box(
@@ -359,16 +405,19 @@ private fun PhoneAppWindowContent(
             }
     ) {
         val ratio = when {
-            session.mode == PhoneSessionMode.FULL_MIRROR && sessionState.connected && sessionState.videoWidth > 0 && sessionState.videoHeight > 0 ->
-                sessionState.videoWidth.toFloat() / sessionState.videoHeight.toFloat()
-            session.mode == PhoneSessionMode.FULL_MIRROR ->
-                phoneRuntime.phoneScreenWidth.toFloat() / phoneRuntime.phoneScreenHeight.coerceAtLeast(1).toFloat()
-            sessionState.videoWidth > 0 && sessionState.videoHeight > 0 ->
-                sessionState.videoWidth.toFloat() / sessionState.videoHeight.toFloat()
+            session.mode == PhoneSessionMode.FULL_MIRROR && sessionState.connected && effVideoWidth > 0 && effVideoHeight > 0 ->
+                effVideoWidth.toFloat() / effVideoHeight.toFloat()
+            session.mode == PhoneSessionMode.FULL_MIRROR -> {
+                val baseW = if (rotationSwapped) phoneRuntime.phoneScreenHeight else phoneRuntime.phoneScreenWidth
+                val baseH = if (rotationSwapped) phoneRuntime.phoneScreenWidth else phoneRuntime.phoneScreenHeight
+                baseW.toFloat() / baseH.coerceAtLeast(1).toFloat()
+            }
+            effVideoWidth > 0 && effVideoHeight > 0 ->
+                effVideoWidth.toFloat() / effVideoHeight.toFloat()
             else -> 4f / 3f
         }
 
-        val safeRatio = ratio.coerceIn(0.35f, 3.0f)
+        val safeRatio = ratio.coerceIn(0.30f, 3.2f)
         val cornerRadius = if (session.mode == PhoneSessionMode.FULL_MIRROR) 32.dp else 24.dp
         val density = androidx.compose.ui.platform.LocalDensity.current
         val cornerPx = with(density) { cornerRadius.toPx() }
@@ -377,116 +426,180 @@ private fun PhoneAppWindowContent(
         } else {
             safeRatio
         }
-        val surfaceModifier = if (containerRatio < safeRatio) {
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(safeRatio, matchHeightConstraintsFirst = false)
-        } else {
-            Modifier
-                .fillMaxHeight()
-                .aspectRatio(safeRatio, matchHeightConstraintsFirst = true)
+        val surfaceModifier = when {
+            session.mode == PhoneSessionMode.FULL_MIRROR ->
+                Modifier.fillMaxSize()
+            containerRatio < safeRatio ->
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(safeRatio, matchHeightConstraintsFirst = false)
+            else ->
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(safeRatio, matchHeightConstraintsFirst = true)
         }
 
+        fun applyTextureRotation(tv: TextureView, width: Int, height: Int, rotDeg: Int) {
+            if (width <= 0 || height <= 0) return
+            val matrix = Matrix()
+            val cx = width / 2f
+            val cy = height / 2f
+            when (rotDeg) {
+                90, 270 -> {
+                    matrix.setRotate(rotDeg.toFloat(), cx, cy)
+                    matrix.postScale(width.toFloat() / height.toFloat(), height.toFloat() / width.toFloat(), cx, cy)
+                }
+                180 -> {
+                    matrix.setRotate(180f, cx, cy)
+                }
+            }
+            tv.setTransform(matrix)
+        }
+
+        fun mapViewPointToVideo(x: Float, y: Float, vw: Int, vh: Int, sx: Int, sy: Int, rotDeg: Int): Pair<Int, Int> {
+            val u = (x / vw).coerceIn(0f, 1f)
+            val v = (y / vh).coerceIn(0f, 1f)
+            val (su, sv) = when (rotDeg) {
+                90 -> v to (1f - u)
+                180 -> (1f - u) to (1f - v)
+                270 -> (1f - v) to u
+                else -> u to v
+            }
+            return (su * sx).toInt() to (sv * sy).toInt()
+        }
+
+        val useTextureForLocalRotation = localRotationDeg != 0
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
-            AndroidView(
-                modifier = surfaceModifier,
-                factory = { ctx ->
-                    val videoView = if (session.mode == PhoneSessionMode.FULL_MIRROR) {
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) {
-                                    session.attachSurface(holder.surface)
-                                }
-
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-
-                                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                    session.attachSurface(null)
-                                }
-                            })
-                        }
-                    } else {
-                        TextureView(ctx).apply {
-                            isOpaque = true
-                            var attachedSurface: Surface? = null
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    attachedSurface?.release()
-                                    val surface = Surface(st)
-                                    attachedSurface = surface
-                                    session.attachSurface(surface)
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    session.attachSurface(null)
-                                    attachedSurface?.release()
-                                    attachedSurface = null
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = session.onVideoTextureUpdated()
+            key(useTextureForLocalRotation) {
+                AndroidView(
+                    modifier = surfaceModifier,
+                    factory = { ctx ->
+                        val videoView: android.view.View = if (!useTextureForLocalRotation) {
+                            val sv = if (session.mode == PhoneSessionMode.SINGLE_APP) {
+                                PhoneImeSurface(ctx, session, scope) { windowToast = it }
+                            } else {
+                                SurfaceView(ctx)
                             }
-                        }
-                    }
-                    videoViewRef[0] = videoView
-                    videoView.apply {
-                        outlineProvider = object : android.view.ViewOutlineProvider() {
-                            override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                                outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
-                            }
-                        }
-                        clipToOutline = true
-                        setOnTouchListener { v, event ->
-                            val vw = v.width.coerceAtLeast(1)
-                            val vh = v.height.coerceAtLeast(1)
-                            val st = session.state.value
-                            val sx = st.videoWidth.coerceAtLeast(1)
-                            val sy = st.videoHeight.coerceAtLeast(1)
-                            val actionMasked = event.actionMasked
-                            val pointerIndex = event.actionIndex
-                            val pointerId = event.getPointerId(pointerIndex).toLong()
-                            val px = (event.getX(pointerIndex) / vw * sx).toInt()
-                            val py = (event.getY(pointerIndex) / vh * sy).toInt()
-                            val pressure = if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_POINTER_UP) 0f else 1f
-                            when (actionMasked) {
-                                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
-                                    session.sendTouch(MotionEvent.ACTION_DOWN, pointerId, px, py, pressure)
-                                MotionEvent.ACTION_MOVE -> {
-                                    for (i in 0 until event.pointerCount) {
-                                        val id = event.getPointerId(i).toLong()
-                                        val mx = (event.getX(i) / vw * sx).toInt()
-                                        val my = (event.getY(i) / vh * sy).toInt()
-                                        session.sendTouch(MotionEvent.ACTION_MOVE, id, mx, my, 1f)
+                            sv.apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        val s = holder.surface
+                                        attachedSurfaceRef[0] = s
+                                        session.attachSurface(s)
                                     }
-                                }
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
-                                    session.sendTouch(MotionEvent.ACTION_UP, pointerId, px, py, 0f)
+
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        val s = holder.surface
+                                        session.detachSurface(s)
+                                        if (attachedSurfaceRef[0] === s) attachedSurfaceRef[0] = null
+                                    }
+                                })
                             }
-                            true
+                        } else {
+                            TextureView(ctx).apply {
+                                isOpaque = true
+                                var attachedSurface: Surface? = null
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                        attachedSurface?.release()
+                                        val surface = Surface(st)
+                                        attachedSurface = surface
+                                        attachedSurfaceRef[0] = surface
+                                        applyTextureRotation(this@apply, width, height, session.state.value.localRotationDeg)
+                                        session.attachSurface(surface)
+                                    }
+
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                        applyTextureRotation(this@apply, width, height, session.state.value.localRotationDeg)
+                                    }
+
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        session.detachSurface(attachedSurface)
+                                        if (attachedSurfaceRef[0] === attachedSurface) attachedSurfaceRef[0] = null
+                                        attachedSurface?.release()
+                                        attachedSurface = null
+                                        return true
+                                    }
+
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = session.onVideoTextureUpdated()
+                                }
+                            }
                         }
-                        setOnGenericMotionListener { v, event ->
-                            if (event.action == MotionEvent.ACTION_SCROLL) {
+                        videoViewRef[0] = videoView
+                        videoView.apply {
+                            outlineProvider = object : android.view.ViewOutlineProvider() {
+                                override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                                    outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+                                }
+                            }
+                            clipToOutline = true
+                            setOnTouchListener { v, event ->
                                 val vw = v.width.coerceAtLeast(1)
                                 val vh = v.height.coerceAtLeast(1)
                                 val st = session.state.value
-                                val px = (event.x / vw * st.videoWidth).toInt()
-                                val py = (event.y / vh * st.videoHeight).toInt()
-                                val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 2.5f
-                                val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 2.5f
-                                session.sendScroll(px, py, hScroll, vScroll)
+                                val sx = st.videoWidth.coerceAtLeast(1)
+                                val sy = st.videoHeight.coerceAtLeast(1)
+                                val rot = st.localRotationDeg
+                                val actionMasked = event.actionMasked
+                                val pointerIndex = event.actionIndex
+                                val pointerId = event.getPointerId(pointerIndex).toLong()
+                                val (px, py) = mapViewPointToVideo(event.getX(pointerIndex), event.getY(pointerIndex), vw, vh, sx, sy, rot)
+                                val pressure = if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_POINTER_UP) 0f else 1f
+                                when (actionMasked) {
+                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                                        session.sendTouch(MotionEvent.ACTION_DOWN, pointerId, px, py, pressure)
+                                    MotionEvent.ACTION_MOVE -> {
+                                        for (i in 0 until event.pointerCount) {
+                                            val id = event.getPointerId(i).toLong()
+                                            val (mx, my) = mapViewPointToVideo(event.getX(i), event.getY(i), vw, vh, sx, sy, rot)
+                                            session.sendTouch(MotionEvent.ACTION_MOVE, id, mx, my, 1f)
+                                        }
+                                    }
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+                                        session.sendTouch(MotionEvent.ACTION_UP, pointerId, px, py, 0f)
+                                }
+                                (v as? PhoneImeSurface)?.observeTouch(event)
                                 true
-                            } else false
+                            }
+                            setOnGenericMotionListener { v, event ->
+                                if (event.action == MotionEvent.ACTION_SCROLL) {
+                                    val vw = v.width.coerceAtLeast(1)
+                                    val vh = v.height.coerceAtLeast(1)
+                                    val st = session.state.value
+                                    val rot = st.localRotationDeg
+                                    val (px, py) = mapViewPointToVideo(event.x, event.y, vw, vh, st.videoWidth.coerceAtLeast(1), st.videoHeight.coerceAtLeast(1), rot)
+                                    val rawV = event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 2.5f
+                                    val rawH = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 2.5f
+                                    val (hScroll, vScroll) = when (rot) {
+                                        90 -> rawV to -rawH
+                                        180 -> -rawH to -rawV
+                                        270 -> -rawV to rawH
+                                        else -> rawH to rawV
+                                    }
+                                    session.sendScroll(px, py, hScroll, vScroll)
+                                    true
+                                } else false
+                            }
                         }
+                    },
+                    update = { view ->
+                        if (!sessionState.connected || showTextInputPrompt || showDpiPrompt || showAspectPrompt) {
+                            (view as? PhoneImeSurface)?.dismiss()
+                        }
+                        if (view is TextureView && view.width > 0 && view.height > 0) {
+                            applyTextureRotation(view, view.width, view.height, localRotationDeg)
+                        }
+                        view.invalidateOutline()
                     }
-                }
-            )
+                )
+            }
 
             // Loading / error overlay
             if (!sessionState.firstFrameRendered || sessionState.error != null) {
@@ -587,7 +700,7 @@ private fun PhoneAppWindowContent(
         val primaryItems = buildList<Triple<ImageVector, String, () -> Unit>> {
             add(Triple(Icons.AutoMirrored.Rounded.ArrowBack, "返回") {
                 moreExpanded = false
-                session.sendBack()
+                if ((videoViewRef[0] as? PhoneImeSurface)?.dismiss() != true) session.sendBack()
             })
             if (session.mode != PhoneSessionMode.SINGLE_APP) {
                 add(Triple(Icons.Rounded.Home, "主页") {
@@ -599,6 +712,10 @@ private fun PhoneAppWindowContent(
                     session.sendRecents()
                 })
             } else {
+                add(Triple(Icons.Rounded.Keyboard, "头显键盘") {
+                    moreExpanded = false
+                    (videoViewRef[0] as? PhoneImeSurface)?.toggle()
+                })
                 add(Triple(Icons.Rounded.Tune, "DPI (${sessionState.currentDpi})") {
                     moreExpanded = false
                     showDpiPrompt = true
@@ -616,6 +733,17 @@ private fun PhoneAppWindowContent(
         )
 
         val gridTiles = buildList {
+            if (session.mode == PhoneSessionMode.FULL_MIRROR) {
+                add(MenuTile(Icons.Rounded.AspectRatio, "独立打开") {
+                    moreExpanded = false
+                    controller.openForeground(context)
+                })
+            } else if (session.mode == PhoneSessionMode.SINGLE_APP) {
+                add(MenuTile(Icons.Rounded.Download, "导入到 Quest") {
+                    moreExpanded = false
+                    startImport(context, session.packageName)
+                })
+            }
             add(MenuTile(Icons.Rounded.PhotoCamera, "截屏") {
                 moreExpanded = false
                 captureScreenshot()
@@ -651,6 +779,17 @@ private fun PhoneAppWindowContent(
                     windowToast = if (turnOn) "已点亮手机物理屏幕" else "已关闭手机屏幕（不影响互联）"
                 }
             )
+            add(
+                MenuTile(
+                    icon = Icons.Rounded.LockOpen,
+                    label = "快捷解锁"
+                ) {
+                    moreExpanded = false
+                    unlockPinDraft = config.savedUnlockPassword
+                    rememberUnlockPin = config.savedUnlockPassword.isNotBlank()
+                    showUnlockPrompt = true
+                }
+            )
             if (sessionState.relaysPhoneAudio) {
                 add(
                     MenuTile(
@@ -668,10 +807,29 @@ private fun PhoneAppWindowContent(
                 )
             }
             if (session.mode != PhoneSessionMode.SINGLE_APP) {
-                add(MenuTile(Icons.Rounded.ScreenRotation, "旋转屏幕") {
-                    moreExpanded = false
-                    session.sendRotate()
-                })
+                add(
+                    MenuTile(
+                        icon = Icons.Rounded.ScreenRotation,
+                        label = "旋转屏幕",
+                        active = localRotationDeg != 0
+                    ) {
+                        moreExpanded = false
+                        if (session.state.value.localRotationDeg != 0) {
+                            session.rotateDisplayLocal()
+                        } else {
+                            val beforeW = session.state.value.videoWidth
+                            val beforeH = session.state.value.videoHeight
+                            session.sendRotate()
+                            scope.launch {
+                                delay(650L)
+                                val after = session.state.value
+                                if (after.videoWidth == beforeW && after.videoHeight == beforeH && after.localRotationDeg == 0) {
+                                    session.rotateDisplayLocal()
+                                }
+                            }
+                        }
+                    }
+                )
             }
             add(MenuTile(Icons.Rounded.Keyboard, "输入文字") {
                 moreExpanded = false
@@ -697,118 +855,64 @@ private fun PhoneAppWindowContent(
                 placement = externalQuickControlsPlacement(),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                val menuShape = RoundedCornerShape(26.dp)
-                val panelBaseColor = Color(0xFF1E1B19)
-                val panelHaze = remember { HazeState() }
-                var preview by remember { mutableStateOf<Pair<ImageBitmap, IntSize>?>(null) }
-                LaunchedEffect(Unit) {
-                    var copyPending = false
-                    val handler = Handler(Looper.getMainLooper())
-                    while (true) {
-                        val view = videoViewRef[0]
-                        if (view != null && view.width > 0 && view.height > 0) {
-                            val viewSize = IntSize(view.width, view.height)
-                            val height = (view.height * 240f / view.width).roundToInt().coerceIn(1, 480)
-                            when (view) {
-                                is TextureView -> if (view.isAvailable) {
-                                    view.getBitmap(240, height)?.let {
-                                        preview = it.asImageBitmap() to viewSize
-                                    }
-                                }
-                                is SurfaceView -> if (!copyPending && view.holder.surface.isValid) {
-                                    val bitmap = Bitmap.createBitmap(240, height, Bitmap.Config.ARGB_8888)
-                                    copyPending = true
-                                    try {
-                                        PixelCopy.request(view, bitmap, { result ->
-                                            copyPending = false
-                                            if (result == PixelCopy.SUCCESS) {
-                                                preview = bitmap.asImageBitmap() to viewSize
-                                            } else bitmap.recycle()
-                                        }, handler)
-                                    } catch (_: IllegalArgumentException) {
-                                        copyPending = false
-                                        bitmap.recycle()
-                                    }
-                                }
-                            }
-                        }
-                        delay(250)
-                    }
-                }
-                Box(
-                    Modifier
-                        .width(QuickControlsWidth)
-                        .height(QuickControlsHeight)
-                        .shadow(18.dp, menuShape)
-                        .clip(menuShape)
+                VideoQuickControlsSurface(
+                    videoViewRef, containerSize, QuickControlsWidth, QuickControlsHeight,
+                    OrnamentOuterGap - QuickControlsGap
                 ) {
-                    Box(
-                        Modifier.matchParentSize().hazeSource(panelHaze).drawBehind {
-                            drawRect(panelBaseColor)
-                            val (image, videoSize) = preview ?: return@drawBehind
-                            if (containerSize.width <= 0 || containerSize.height <= 0) return@drawBehind
-                            val left = (containerSize.width - size.width) / 2
-                            val top = containerSize.height - size.height +
-                                (OrnamentOuterGap - QuickControlsGap).toPx()
-                            val videoLeft = (containerSize.width - videoSize.width) / 2f
-                            val videoTop = (containerSize.height - videoSize.height) / 2f
-                            val srcLeft = left.coerceAtLeast(videoLeft)
-                            val srcTop = top.coerceAtLeast(videoTop)
-                            val srcRight = (left + size.width).coerceAtMost(videoLeft + videoSize.width)
-                            val srcBottom = (top + size.height).coerceAtMost(videoTop + videoSize.height)
-                            if (srcRight <= srcLeft || srcBottom <= srcTop) return@drawBehind
-                            val scaleX = image.width.toFloat() / videoSize.width
-                            val scaleY = image.height.toFloat() / videoSize.height
-                            val x = ((srcLeft - videoLeft) * scaleX).toInt().coerceIn(0, image.width - 1)
-                            val y = ((srcTop - videoTop) * scaleY).toInt().coerceIn(0, image.height - 1)
-                            drawImage(
-                                image,
-                                srcOffset = IntOffset(x, y),
-                                srcSize = IntSize(
-                                    ((srcRight - srcLeft) * scaleX).roundToInt().coerceIn(1, image.width - x),
-                                    ((srcBottom - srcTop) * scaleY).roundToInt().coerceIn(1, image.height - y)
-                                ),
-                                dstOffset = IntOffset((srcLeft - left).roundToInt(), (srcTop - top).roundToInt()),
-                                dstSize = IntSize((srcRight - srcLeft).roundToInt(), (srcBottom - srcTop).roundToInt())
-                            )
-                        }
-                    )
-                    OmniVisionMenuSurface(
-                        hazeState = panelHaze,
-                        modifier = Modifier.matchParentSize(),
-                        drawOwnBackdrop = false
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // Live telemetry strip so user immediately sees real resolution & FPS changes
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = "快捷控制",
                                 color = Color.White,
-                                fontSize = 13.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "${sessionState.videoWidth}×${sessionState.videoHeight} · ${sessionState.fps.toInt()} FPS · ${sessionState.codecLabel}",
-                                color = Color(0xB3FFFFFF),
+                                text = "${effVideoWidth}×${effVideoHeight} · ${sessionState.fps.toInt()} FPS · ${sessionState.codecLabel}",
+                                color = Color(0xA6FFFFFF),
                                 fontSize = 11.sp
                             )
                         }
 
                         if (sessionState.relaysPhoneAudio) {
-                            Text("窗口音量", color = Color.White, fontSize = 12.sp)
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(Color(0x1CFFFFFF))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "窗口音量",
+                                        color = Color(0xE6FFFFFF),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "${(sessionState.windowVolume * 100).roundToInt()}%",
+                                        color = Color(0xB3FFFFFF),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                                 QuestSlider(
                                     value = sessionState.windowVolume,
                                     onValueChange = session::setWindowVolume,
@@ -846,7 +950,12 @@ private fun PhoneAppWindowContent(
                                 )
                             }
                         } else if (config.audioEnabled && session.mode != PhoneSessionMode.CAMERA_PIP) {
-                            Text("手机声音由另一个窗口播放", color = Color.White, fontSize = 12.sp)
+                            Text(
+                                text = "手机声音由另一个窗口播放",
+                                color = Color(0xCCFFFFFF),
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
 
                         // Quick Cast Settings (Resolution & FPS sliders — live hot-apply on release!)
@@ -855,107 +964,119 @@ private fun PhoneAppWindowContent(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0x18FFFFFF))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val curResIdx = kotlin.math.round(resSliderIdx).toInt().coerceIn(0, resolutionSteps.lastIndex)
-                            val curResPair = resolutionSteps[curResIdx]
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text("清晰度", color = Color(0xD9FFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                Text(curResPair.second, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                val curResIdx = kotlin.math.round(resSliderIdx).toInt().coerceIn(0, resolutionSteps.lastIndex)
+                                val curResPair = resolutionSteps[curResIdx]
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("清晰度", color = Color(0xE6FFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text(curResPair.second, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                QuestSlider(
+                                    value = resSliderIdx,
+                                    onValueChange = { resSliderIdx = it },
+                                    onValueChangeFinished = {
+                                        val chosen = resolutionSteps[kotlin.math.round(resSliderIdx).toInt().coerceIn(0, resolutionSteps.lastIndex)]
+                                        val autoBitrate = when (chosen.first) {
+                                            854 -> 3
+                                            960 -> 4
+                                            1280 -> 6
+                                            1600 -> 8
+                                            1920 -> 12
+                                            2560 -> 20
+                                            else -> 16
+                                        }
+                                        controller.updateConfig {
+                                            it.copy(
+                                                qualityPreset = PhoneQualityPreset.CUSTOM,
+                                                maxSize = chosen.first,
+                                                bitrateMbps = autoBitrate
+                                            )
+                                        }
+                                    },
+                                    valueRange = 0f..(resolutionSteps.lastIndex.toFloat()),
+                                    steps = resolutionSteps.size - 2,
+                                    size = QuestSliderSize.Small,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                            QuestSlider(
-                                value = resSliderIdx,
-                                onValueChange = { resSliderIdx = it },
-                                onValueChangeFinished = {
-                                    val chosen = resolutionSteps[kotlin.math.round(resSliderIdx).toInt().coerceIn(0, resolutionSteps.lastIndex)]
-                                    val autoBitrate = when (chosen.first) {
-                                        854 -> 3
-                                        960 -> 4
-                                        1280 -> 6
-                                        1600 -> 8
-                                        1920 -> 12
-                                        2560 -> 20
-                                        else -> 16
-                                    }
-                                    controller.updateConfig {
-                                        it.copy(
-                                            qualityPreset = PhoneQualityPreset.CUSTOM,
-                                            maxSize = chosen.first,
-                                            bitrateMbps = autoBitrate
-                                        )
-                                    }
-                                },
-                                valueRange = 0f..(resolutionSteps.lastIndex.toFloat()),
-                                steps = resolutionSteps.size - 2,
-                                size = QuestSliderSize.Small,
-                                modifier = Modifier.fillMaxWidth()
-                            )
 
-                            val curFpsIdx = kotlin.math.round(fpsSliderIdx).toInt().coerceIn(0, fpsSteps.lastIndex)
-                            val curFpsVal = fpsSteps[curFpsIdx]
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text("帧率上限", color = Color(0xD9FFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                Text(if (curFpsVal == 0) "跟随源画面" else "$curFpsVal FPS", color = Color(0xFF34D399), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                val curFpsIdx = kotlin.math.round(fpsSliderIdx).toInt().coerceIn(0, fpsSteps.lastIndex)
+                                val curFpsVal = fpsSteps[curFpsIdx]
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("帧率上限", color = Color(0xE6FFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text(if (curFpsVal == 0) "跟随源画面" else "$curFpsVal FPS", color = Color(0xFF34D399), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                QuestSlider(
+                                    value = fpsSliderIdx,
+                                    onValueChange = { fpsSliderIdx = it },
+                                    onValueChangeFinished = {
+                                        val chosenFps = fpsSteps[kotlin.math.round(fpsSliderIdx).toInt().coerceIn(0, fpsSteps.lastIndex)]
+                                        controller.updateConfig {
+                                            it.copy(
+                                                qualityPreset = PhoneQualityPreset.CUSTOM,
+                                                maxFps = chosenFps
+                                            )
+                                        }
+                                    },
+                                    valueRange = 0f..(fpsSteps.lastIndex.toFloat()),
+                                    steps = fpsSteps.size - 2,
+                                    size = QuestSliderSize.Small,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                            QuestSlider(
-                                value = fpsSliderIdx,
-                                onValueChange = { fpsSliderIdx = it },
-                                onValueChangeFinished = {
-                                    val chosenFps = fpsSteps[kotlin.math.round(fpsSliderIdx).toInt().coerceIn(0, fpsSteps.lastIndex)]
-                                    controller.updateConfig {
-                                        it.copy(
-                                            qualityPreset = PhoneQualityPreset.CUSTOM,
-                                            maxFps = chosenFps
-                                        )
-                                    }
-                                },
-                                valueRange = 0f..(fpsSteps.lastIndex.toFloat()),
-                                steps = fpsSteps.size - 2,
-                                size = QuestSliderSize.Small,
-                                modifier = Modifier.fillMaxWidth()
-                            )
                         }
+                    }
 
-                        OmniVisionMenuDivider()
-                        gridTiles.forEach { tile ->
-                            OmniVisionMenuRow(
-                                label = tile.label,
-                                leadingIcon = tile.icon,
-                                checkmarkSlot = true,
-                                checked = tile.active,
-                                destructive = tile.danger,
-                                onClick = tile.onClick
-                            )
-                        }
-                        OmniVisionMenuDivider()
-                        if (session.mode == PhoneSessionMode.SINGLE_APP) {
-                            OmniVisionMenuRow(
-                                label = if (stoppingApp) "正在关闭软件…" else "关闭软件",
-                                leadingIcon = Icons.Rounded.Close,
-                                destructive = true,
-                                enabled = !stoppingApp,
-                                onClick = ::stopAppAndCloseWindow
-                            )
-                        }
+                    OmniVisionMenuDivider()
+                    gridTiles.forEach { tile ->
                         OmniVisionMenuRow(
-                            label = "关闭窗口",
-                            leadingIcon = Icons.Rounded.Close,
-                            destructive = true,
-                            onClick = {
-                                moreExpanded = false
-                                onCloseWindow()
-                            }
+                            label = tile.label,
+                            leadingIcon = tile.icon,
+                            checkmarkSlot = false,
+                            checked = tile.active,
+                            destructive = tile.danger,
+                            onClick = tile.onClick
                         )
                     }
+                    OmniVisionMenuDivider()
+                    if (session.mode == PhoneSessionMode.SINGLE_APP) {
+                        OmniVisionMenuRow(
+                            label = if (stoppingApp) "正在关闭软件…" else "关闭软件",
+                            leadingIcon = Icons.Rounded.Close,
+                            checkmarkSlot = false,
+                            destructive = true,
+                            enabled = !stoppingApp,
+                            onClick = ::stopAppAndCloseWindow
+                        )
+                    }
+                    OmniVisionMenuRow(
+                        label = "关闭窗口",
+                        leadingIcon = Icons.Rounded.Close,
+                        checkmarkSlot = false,
+                        destructive = true,
+                        onClick = {
+                            moreExpanded = false
+                            onCloseWindow()
+                        }
+                    )
                 }
             }
         }
@@ -1104,13 +1225,147 @@ private fun PhoneAppWindowContent(
             )
         )
     }
+
+    // Blind Quick Unlock Modal (bypasses Android FLAG_SECURE black lockscreen)
+    if (showUnlockPrompt) {
+        OmniLinkPromptDialog(
+            title = "快捷解锁手机",
+            message = "Android 系统出于安全限制会使锁屏密码界面黑屏，可直接在此盲输 PIN 或混合密码一键解锁",
+            onDismissRequest = { showUnlockPrompt = false },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuestTextField(
+                        value = unlockPinDraft,
+                        onValueChange = { unlockPinDraft = it },
+                        label = "解锁密码 / PIN",
+                        placeholder = "输入锁屏数字 PIN 或字母密码...",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val padRows = listOf(
+                        listOf("1", "2", "3"),
+                        listOf("4", "5", "6"),
+                        listOf("7", "8", "9"),
+                        listOf("清空", "0", "⌫")
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        padRows.forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                row.forEach { key ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0x26FFFFFF))
+                                            .clickable {
+                                                when (key) {
+                                                    "清空" -> unlockPinDraft = ""
+                                                    "⌫" -> if (unlockPinDraft.isNotEmpty()) unlockPinDraft = unlockPinDraft.dropLast(1)
+                                                    else -> unlockPinDraft += key
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = key,
+                                            color = Color.White,
+                                            fontSize = if (key == "清空") 12.sp else 15.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x18FFFFFF))
+                            .clickable { rememberUnlockPin = !rememberUnlockPin }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "记住密码（仅本机私有存储）",
+                            color = Color(0xE6FFFFFF),
+                            fontSize = 12.5.sp
+                        )
+                        Text(
+                            text = if (rememberUnlockPin) "已开启" else "未开启",
+                            color = if (rememberUnlockPin) Color(0xFF38BDF8) else Color(0x99FFFFFF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            actions = buildList {
+                add(
+                    OmniLinkAction(
+                        label = "立即解锁",
+                        primary = true,
+                        onClick = {
+                            val pin = unlockPinDraft
+                            showUnlockPrompt = false
+                            controller.quickUnlockPhone(pin, rememberPassword = rememberUnlockPin) { _, msg ->
+                                windowToast = msg
+                            }
+                        }
+                    )
+                )
+                if (config.savedUnlockPassword.isNotBlank()) {
+                    add(
+                        OmniLinkAction(
+                            label = "清除已存密码",
+                            onClick = {
+                                controller.clearSavedUnlockPassword()
+                                unlockPinDraft = ""
+                                rememberUnlockPin = false
+                            }
+                        )
+                    )
+                }
+                add(OmniLinkAction(label = "取消", onClick = { showUnlockPrompt = false }))
+            }
+        )
+    }
+}
+
+enum class MirrorWindowShape {
+    PORTRAIT,
+    UNFOLDED,
+    LANDSCAPE;
+
+    companion object {
+        fun fromSize(width: Int, height: Int): MirrorWindowShape {
+            val ratio = width.toFloat() / height.coerceAtLeast(1).toFloat()
+            return when {
+                ratio < 0.72f -> PORTRAIT
+                ratio <= 1.35f -> UNFOLDED
+                else -> LANDSCAPE
+            }
+        }
+    }
 }
 
 class PhoneMirrorWindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorPortrait21x9WindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorPortrait19x9WindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorPortrait16x9WindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorFoldableWindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorFoldableSlimWindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorFoldablePortraitWindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorFoldableWideWindowActivity : PhoneAppWindowActivity()
+class PhoneMirrorLandscapeWindowActivity : PhoneAppWindowActivity()
 
 private val OrnamentShadowPadding = 16.dp
 private val QuickControlsWidth = 326.dp
-private val QuickControlsHeight = 460.dp
+private val QuickControlsHeight = 496.dp
 private val QuickControlsGap = 17.dp
 private val OrnamentOuterGap = 28.dp // 与左侧 TabBar (RailGap = 28.dp) 间隔完全一致
 
@@ -1138,3 +1393,98 @@ private fun externalQuickControlsPlacement(): WindowModifier =
             y = QuickControlsHeight / 2 - OrnamentOuterGap + QuickControlsGap,
             z = OffsetStep.Near
         )
+
+
+@Composable
+internal fun VideoQuickControlsSurface(
+    videoViewRef: Array<android.view.View?>,
+    containerSize: IntSize,
+    panelWidth: Dp,
+    panelHeight: Dp,
+    verticalOffset: Dp,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val menuShape = RoundedCornerShape(26.dp)
+    val panelBaseColor = Color(0xFF1E1B19)
+    val panelHaze = remember { HazeState() }
+    var preview by remember { mutableStateOf<Pair<ImageBitmap, IntSize>?>(null) }
+    LaunchedEffect(Unit) {
+        var copyPending = false
+        val handler = Handler(Looper.getMainLooper())
+        while (true) {
+            val view = videoViewRef[0]
+            if (view != null && view.width > 0 && view.height > 0) {
+                val viewSize = IntSize(view.width, view.height)
+                val height = (view.height * 240f / view.width).roundToInt().coerceIn(1, 480)
+                when (view) {
+                    is TextureView -> if (view.isAvailable) {
+                        view.getBitmap(240, height)?.let {
+                            preview = it.asImageBitmap() to viewSize
+                        }
+                    }
+                    is SurfaceView -> if (!copyPending && view.holder.surface.isValid) {
+                        val bitmap = Bitmap.createBitmap(240, height, Bitmap.Config.ARGB_8888)
+                        copyPending = true
+                        try {
+                            PixelCopy.request(view, bitmap, { result ->
+                                copyPending = false
+                                if (result == PixelCopy.SUCCESS) {
+                                    preview = bitmap.asImageBitmap() to viewSize
+                                } else bitmap.recycle()
+                            }, handler)
+                        } catch (_: IllegalArgumentException) {
+                            copyPending = false
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            }
+            delay(250)
+        }
+    }
+    Box(
+        Modifier
+            .width(panelWidth)
+            .height(panelHeight)
+            .shadow(18.dp, menuShape)
+            .clip(menuShape)
+    ) {
+        Box(
+            Modifier.matchParentSize().hazeSource(panelHaze).drawBehind {
+                drawRect(panelBaseColor)
+                val (image, videoSize) = preview ?: return@drawBehind
+                if (containerSize.width <= 0 || containerSize.height <= 0) return@drawBehind
+                val left = (containerSize.width - size.width) / 2
+                val top = containerSize.height - size.height +
+                    verticalOffset.toPx()
+                val videoLeft = (containerSize.width - videoSize.width) / 2f
+                val videoTop = (containerSize.height - videoSize.height) / 2f
+                val srcLeft = left.coerceAtLeast(videoLeft)
+                val srcTop = top.coerceAtLeast(videoTop)
+                val srcRight = (left + size.width).coerceAtMost(videoLeft + videoSize.width)
+                val srcBottom = (top + size.height).coerceAtMost(videoTop + videoSize.height)
+                if (srcRight <= srcLeft || srcBottom <= srcTop) return@drawBehind
+                val scaleX = image.width.toFloat() / videoSize.width
+                val scaleY = image.height.toFloat() / videoSize.height
+                val x = ((srcLeft - videoLeft) * scaleX).toInt().coerceIn(0, image.width - 1)
+                val y = ((srcTop - videoTop) * scaleY).toInt().coerceIn(0, image.height - 1)
+                drawImage(
+                    image,
+                    srcOffset = IntOffset(x, y),
+                    srcSize = IntSize(
+                        ((srcRight - srcLeft) * scaleX).roundToInt().coerceIn(1, image.width - x),
+                        ((srcBottom - srcTop) * scaleY).roundToInt().coerceIn(1, image.height - y)
+                    ),
+                    dstOffset = IntOffset((srcLeft - left).roundToInt(), (srcTop - top).roundToInt()),
+                    dstSize = IntSize((srcRight - srcLeft).roundToInt(), (srcBottom - srcTop).roundToInt())
+                )
+            }
+        )
+        OmniVisionMenuSurface(
+            hazeState = panelHaze,
+            modifier = Modifier.matchParentSize(),
+            drawOwnBackdrop = false,
+            content = content
+        )
+    }
+}

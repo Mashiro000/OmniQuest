@@ -1,6 +1,14 @@
 package com.omniquest.core.designsystem
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -18,6 +26,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -173,7 +182,8 @@ data class SpatialSidebarItem(
     val label: String,
     val icon: ImageVector? = null,
     val badge: String? = null,
-    val group: String? = null
+    val group: String? = null,
+    val selectionAccent: Color? = null
 )
 
 private val VisionSidebarIconBlue = Color(0xFF0091FF)
@@ -185,45 +195,84 @@ fun SpatialCategorySidebar(
     selectedId: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    headerTrailing: (@Composable () -> Unit)? = null
+    seamless: Boolean = false,
+    subtitle: String? = null,
+    centerItems: Boolean = false,
+    headerTrailing: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null
 ) {
     val tokens = LocalSpatialTokens.current
-    val sidebarTint = if (tokens.isDark) Color(0x38000000) else Color(0x14000000)
+    val sidebarTint = when {
+        seamless -> Color.Transparent
+        tokens.isDark -> Color(0x38000000)
+        else -> Color(0x14000000)
+    }
     Column(
         modifier
             .width(SpatialDims.SidebarWidth)
             .fillMaxHeight()
             .background(sidebarTint)
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(84.dp)
-                .padding(horizontal = 24.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                title,
-                color = tokens.textPrimary,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            headerTrailing?.invoke()
+        if (title.isNotBlank() || !subtitle.isNullOrBlank() || headerTrailing != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+                    .padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        color = tokens.textPrimary,
+                        fontSize = if (subtitle != null) 22.sp else 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            subtitle,
+                            color = tokens.textSecondary.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 1.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                headerTrailing?.invoke()
+            }
         }
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 72.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            contentPadding = if (centerItems) {
+                androidx.compose.foundation.layout.PaddingValues(vertical = 16.dp)
+            } else {
+                androidx.compose.foundation.layout.PaddingValues(bottom = if (footer != null) 16.dp else 72.dp)
+            },
+            verticalArrangement = if (centerItems) {
+                Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+            } else {
+                Arrangement.spacedBy(2.dp)
+            }
         ) {
             items.forEachIndexed { index, entry ->
                 if (entry.group != null && entry.group != items.getOrNull(index - 1)?.group) {
                     item(key = "group-${entry.id}") {
-                        Text(entry.group, color = tokens.textSecondary, fontSize = 13.sp,
-                            modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp))
+                        Text(
+                            text = entry.group,
+                            color = Color.White.copy(alpha = 0.45f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(
+                                start = 24.dp,
+                                top = if (index == 0) 6.dp else 18.dp,
+                                bottom = 6.dp
+                            )
+                        )
                     }
                 }
                 item(key = entry.id) {
@@ -232,9 +281,40 @@ fun SpatialCategorySidebar(
                         selected = entry.id == selectedId,
                         onClick = { onSelect(entry.id) },
                         icon = entry.icon,
-                        badge = entry.badge
+                        badge = entry.badge,
+                        selectionAccent = entry.selectionAccent
                     )
                 }
+            }
+        }
+        footer?.invoke()
+    }
+}
+
+// The capsule clips the reflections. Only the leading edge catches the light.
+@Composable
+private fun Modifier.deviceSelection(accent: Color, selected: Boolean): Modifier {
+    val strength by animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "deviceSelection")
+    return drawWithCache {
+        val tint = lerp(accent, Color.White, 0.50f)
+        val fill = Brush.horizontalGradient(listOf(
+            tint.copy(alpha = 0.18f), Color.White.copy(alpha = 0.065f), tint.copy(alpha = 0.10f)
+        ))
+        val glow = Brush.radialGradient(
+            listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0f)),
+            center = Offset(26.dp.toPx(), size.height / 2), radius = size.height * 1.4f
+        )
+        val rim = Brush.linearGradient(
+            listOf(tint.copy(alpha = 0.48f), tint.copy(alpha = 0.12f), tint.copy(alpha = 0f)),
+            end = Offset(size.width * 0.62f, size.height * 1.8f)
+        )
+        val stroke = Stroke(1.6.dp.toPx())
+        onDrawBehind {
+            val alpha = strength
+            if (alpha > 0f) {
+                drawRect(fill, alpha = alpha)
+                drawRect(glow, alpha = alpha)
+                drawRoundRect(rim, cornerRadius = CornerRadius(size.height / 2), style = stroke, alpha = alpha)
             }
         }
     }
@@ -247,7 +327,8 @@ fun SpatialCategoryRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    badge: String? = null
+    badge: String? = null,
+    selectionAccent: Color? = null
 ) {
     val tokens = LocalSpatialTokens.current
     val interaction = remember { MutableInteractionSource() }
@@ -256,9 +337,12 @@ fun SpatialCategoryRow(
     val pressed by interaction.collectIsPressedAsState()
     val background by animateColorAsState(
         when {
-            pressed -> tokens.textPrimary.copy(alpha = 0.18f)
-            selected -> tokens.textPrimary.copy(alpha = 0.12f)
-            hovered || focused -> tokens.textPrimary.copy(alpha = 0.07f)
+            selectionAccent != null && pressed -> tokens.textPrimary.copy(alpha = 0.14f)
+            selectionAccent != null && (hovered || focused) -> tokens.textPrimary.copy(alpha = 0.07f)
+            selectionAccent != null -> Color.Transparent
+            pressed -> tokens.textPrimary.copy(alpha = 0.22f)
+            selected -> tokens.textPrimary.copy(alpha = 0.16f)
+            hovered || focused -> tokens.textPrimary.copy(alpha = 0.08f)
             else -> Color.Transparent
         },
         label = "SpatialCategoryRowBg"
@@ -266,10 +350,26 @@ fun SpatialCategoryRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(60.dp)
-            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .height(50.dp)
+            .padding(horizontal = 14.dp, vertical = 2.dp)
             .clip(CircleShape)
             .background(background)
+            .then(
+                if (selectionAccent != null) {
+                    Modifier.deviceSelection(selectionAccent, selected)
+                } else if (selected) {
+                    Modifier.border(
+                        width = 1.dp,
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.36f),
+                                Color.White.copy(alpha = 0.10f)
+                            )
+                        ),
+                        shape = CircleShape
+                    )
+                } else Modifier
+            )
             .hoverable(interaction)
             .selectable(
                 selected = selected,
@@ -280,21 +380,28 @@ fun SpatialCategoryRow(
             )
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         icon?.let {
             Icon(
                 it,
                 contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = VisionSidebarIconBlue
+                modifier = Modifier.size(20.dp),
+                tint = if (selected && selectionAccent != null) {
+                    if (tokens.isDark) lerp(selectionAccent, Color.White, 0.55f)
+                    else lerp(selectionAccent, Color.Black, 0.25f)
+                } else if (tokens.isDark) {
+                    if (selected) Color.White else Color.White.copy(alpha = 0.72f)
+                } else {
+                    if (selected) tokens.textPrimary else tokens.textSecondary
+                }
             )
         }
         Text(
             text = label,
-            fontSize = 15.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = tokens.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) tokens.textPrimary else tokens.textPrimary.copy(alpha = 0.80f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)

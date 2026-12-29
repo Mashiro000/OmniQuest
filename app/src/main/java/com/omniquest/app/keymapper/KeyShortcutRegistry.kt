@@ -66,6 +66,19 @@ internal class KeyShortcutRegistry(
         Entry(KeyActionType.OPEN_HOME, R.string.omnikey_open_home, ShortcutGroup.PAGE) { openTool("homescreen") },
         Entry(KeyActionType.OPEN_LINK, R.string.omnikey_open_link, ShortcutGroup.PAGE) { openTool("phonecast") },
         Entry(KeyActionType.OPEN_BOOST, R.string.omnikey_open_boost, ShortcutGroup.PAGE) { openTool("qgo") },
+        Entry(KeyActionType.OPEN_GUARD, R.string.omnikey_open_guard, ShortcutGroup.PAGE) { openTool("omniguard") },
+        Entry(KeyActionType.OPEN_CLEANER, R.string.omnikey_open_cleaner, ShortcutGroup.PAGE) {
+            context.startActivity(Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_SCREEN, "cleaner")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            done("已请求打开空间清理")
+        },
+        Entry(KeyActionType.OPEN_SPACE_LENS, R.string.omnikey_open_space_lens, ShortcutGroup.PAGE) {
+            context.startActivity(Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_SCREEN, "spacelens")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            done("已请求打开空间透镜")
+        },
         Entry(KeyActionType.OPEN_TOOL, R.string.omnikey_open_tool, ShortcutGroup.PAGE, ShortcutParameter.TOOL) {
             if (it.textOrUrl in tools) openTool(it.textOrUrl) else unavailable("请选择受支持的工具")
         },
@@ -218,7 +231,7 @@ internal class KeyShortcutRegistry(
     private fun done(message: String) = ShortcutResult(ShortcutResult.Status.SUCCESS, message)
 
     companion object {
-        val tools = listOf("homescreen", "phonecast", "qgo", "keymapper", "appvolume", "omnifiles", "shizuku", "installerx", "appops", "licenses")
+        val tools = listOf("controlcenter", "homescreen", "phonecast", "qgo", "keymapper", "appvolume", "omnifiles", "omniguard", "accessibility", "shizuku", "installerx", "appops", "licenses")
         val packagePattern = Regex("[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)+")
     }
 }

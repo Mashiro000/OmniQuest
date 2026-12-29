@@ -75,6 +75,7 @@ class ScrcpySession(
         val error: String? = null,
         val videoWidth: Int = 1080,
         val videoHeight: Int = 1920,
+        val localRotationDeg: Int = 0,
         val fps: Float = 0f,
         val aspectMode: PhoneAspectMode = PhoneAspectMode.LANDSCAPE_16_9,
         val currentDpi: Int = 200,
@@ -155,6 +156,14 @@ class ScrcpySession(
                     // Ask scrcpy-server for an immediate IDR keyframe so TextureView displays instantly
                     postControl { ScrcpyProtocol.writeEmptyCommand(it, ScrcpyProtocol.TYPE_RESET_VIDEO) }
                 }
+            }
+        }
+    }
+
+    fun detachSurface(surface: Surface?) {
+        synchronized(surfaceLock) {
+            if (surface == null || renderSurface === surface) {
+                renderSurface = null
             }
         }
     }
@@ -272,6 +281,12 @@ class ScrcpySession(
             }
             PhoneSessionMode.FULL_MIRROR -> {
                 if (effectiveMaxSize > 0) args += "max_size=$effectiveMaxSize"
+                // Ensure physical Display 0 respects app portrait/landscape requests (games -> landscape, exit -> portrait)
+                scope.launch {
+                    runCatching {
+                        adbClient.execShell("wm set-ignore-orientation-request -d 0 false", timeoutMs = 4_000L)
+                    }
+                }
             }
             PhoneSessionMode.CAMERA_PIP -> {
                 args += "video_source=camera"
@@ -360,8 +375,13 @@ class ScrcpySession(
                 if (mode == PhoneSessionMode.SINGLE_APP && packageName.isNotBlank()) {
                     sendStartApp(packageName)
                 }
-                if (mode == PhoneSessionMode.FULL_MIRROR && cfg.turnScreenOffOnMirror) {
+                if (cfg.turnScreenOffOnConnect || (mode == PhoneSessionMode.FULL_MIRROR && cfg.turnScreenOffOnMirror)) {
                     sendDisplayPower(false)
+                    // Retry once after 450ms for OEMs (e.g. HyperOS/ColorOS) that ignore early power-off before first frame
+                    scope.launch {
+                        delay(450L)
+                        if (!closed.get()) sendDisplayPower(false)
+                    }
                 }
                 // Launch control reader for remote clipboard sync
                 scope.launch { runControlReader(DataInputStream(cStream.inputStream)) }
@@ -458,9 +478,18 @@ class ScrcpySession(
         while (!closed.get()) {
             when (val pkt = ScrcpyProtocol.readStreamPacket(dis)) {
                 is ScrcpyProtocol.StreamPacket.SessionResize -> {
+                    val prevW = curW
+                    val prevH = curH
                     curW = pkt.width
                     curH = pkt.height
-                    _state.update { it.copy(videoWidth = curW, videoHeight = curH) }
+                    val dimsChanged = curW != prevW || curH != prevH
+                    _state.update {
+                        it.copy(
+                            videoWidth = curW,
+                            videoHeight = curH,
+                            localRotationDeg = if (dimsChanged) 0 else it.localRotationDeg
+                        )
+                    }
                     Log.i(TAG, "Session resize -> ${curW}x${curH}")
                     // If scrcpy v5.0.1 flex_display initialized at 512x512 placeholder, immediately push our target size!
                     if (mode == PhoneSessionMode.SINGLE_APP && curW == 512 && curH == 512) {
@@ -587,9 +616,15 @@ class ScrcpySession(
         val codec = MediaCodec.createDecoderByType(mime)
         val format = MediaFormat.createVideoFormat(mime, width.coerceAtLeast(64), height.coerceAtLeast(64))
         format.setByteBuffer("csd-0", ByteBuffer.wrap(csdBytes))
-        // Unlock realtime maximum hardware decoder clock & zero-buffer low-latency mode on Quest Snapdragon XR2
+        // Request realistic high operating rate (120fps) instead of Short.MAX_VALUE (32767)
+        // which causes Qualcomm C2Vdec to fall back to the 30fps clock table under concurrent decode load.
+        val cfgFps = configProvider().maxFps
+        val targetRate = if (cfgFps <= 0) 120 else cfgFps.coerceIn(60, 120)
         format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+        format.setInteger(MediaFormat.KEY_OPERATING_RATE, targetRate)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { surface.setFrameRate(targetRate.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && configProvider().lowLatencyMode) {
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
@@ -606,35 +641,46 @@ class ScrcpySession(
             }
         }, Handler(Looper.getMainLooper()))
 
-        // Dedicated high-priority output drain thread so decoded frames present immediately at 60Hz+
+        // Dedicated high-priority output drain thread: drop stale backlog frames and render only the latest frame immediately
         val outThread = Thread({
             val outInfo = MediaCodec.BufferInfo()
             var frameCount = 0
             var lastFpsTs = System.currentTimeMillis()
             while (!closed.get() && videoCodecInstance === codec && !Thread.currentThread().isInterrupted) {
                 try {
-                    val outIdx = codec.dequeueOutputBuffer(outInfo, 10_000L)
-                    if (outIdx >= 0) {
-                        val releaseNowNs = System.nanoTime()
-                        codec.releaseOutputBuffer(outIdx, releaseNowNs)
-                        if (BuildConfig.DEBUG) {
-                            decodedFrames.incrementAndGet()
-                            val prev = debugLastDecOutNs
-                            debugLastDecOutNs = releaseNowNs
-                            val enq = debugPtsEnqueueNs.remove(outInfo.presentationTimeUs)
-                            synchronized(debugStatsLock) {
-                                if (prev > 0L) debugDecDeltasUs.add((releaseNowNs - prev) / 1000L)
-                                if (enq != null && releaseNowNs >= enq) debugDecLatUs.add((releaseNowNs - enq) / 1000L)
-                            }
+                    var latestIdx = codec.dequeueOutputBuffer(outInfo, 10_000L)
+                    if (latestIdx < 0) continue
+
+                    // Drain any queued older decoded frames so display never lags or piles up when source FPS exceeds panel VSync
+                    while (true) {
+                        val nextIdx = codec.dequeueOutputBuffer(outInfo, 0L)
+                        if (nextIdx >= 0) {
+                            codec.releaseOutputBuffer(latestIdx, false)
+                            latestIdx = nextIdx
+                        } else {
+                            break
                         }
-                        frameCount++
-                        val now = System.currentTimeMillis()
-                        if (now - lastFpsTs >= 1000L) {
-                            val fps = frameCount * 1000f / (now - lastFpsTs).coerceAtLeast(1L)
-                            frameCount = 0
-                            lastFpsTs = now
-                            _state.update { it.copy(fps = fps) }
+                    }
+
+                    val releaseNowNs = System.nanoTime()
+                    codec.releaseOutputBuffer(latestIdx, true)
+                    if (BuildConfig.DEBUG) {
+                        decodedFrames.incrementAndGet()
+                        val prev = debugLastDecOutNs
+                        debugLastDecOutNs = releaseNowNs
+                        val enq = debugPtsEnqueueNs.remove(outInfo.presentationTimeUs)
+                        synchronized(debugStatsLock) {
+                            if (prev > 0L) debugDecDeltasUs.add((releaseNowNs - prev) / 1000L)
+                            if (enq != null && releaseNowNs >= enq) debugDecLatUs.add((releaseNowNs - enq) / 1000L)
                         }
+                    }
+                    frameCount++
+                    val now = System.currentTimeMillis()
+                    if (now - lastFpsTs >= 1000L) {
+                        val fps = frameCount * 1000f / (now - lastFpsTs).coerceAtLeast(1L)
+                        frameCount = 0
+                        lastFpsTs = now
+                        _state.update { it.copy(fps = fps) }
                     }
                 } catch (_: IllegalStateException) {
                     break
@@ -899,6 +945,16 @@ class ScrcpySession(
         }
     }
 
+    internal val inputDisplay: Int?
+        get() = virtualDisplay?.takeIf { mode == PhoneSessionMode.SINGLE_APP &&
+            serverStream === it.first && controlDos != null && state.value.connected }?.second
+
+    internal suspend fun focusedEditor(display: Int): PhoneEditor? {
+        if (inputDisplay != display) return null
+        val metadata = adbClient.execShell(PhoneEditor.QUERY, timeoutMs = 1500L).getOrNull() ?: return null
+        return PhoneEditor.parse(metadata, display, packageName)?.takeIf { inputDisplay == display }
+    }
+
     fun sendKeyPress(keycode: Int, metaState: Int = 0) {
         postControl {
             ScrcpyProtocol.writeInjectKeycode(it, KeyEvent.ACTION_DOWN, keycode, 0, metaState)
@@ -981,6 +1037,15 @@ class ScrcpySession(
     fun sendRecents() = sendKeyPress(KeyEvent.KEYCODE_APP_SWITCH)
     fun sendRotate() {
         postControl { ScrcpyProtocol.writeEmptyCommand(it, ScrcpyProtocol.TYPE_ROTATE_DEVICE) }
+    }
+
+    fun rotateDisplayLocal(): Int {
+        var next = 0
+        _state.update {
+            next = (it.localRotationDeg + 90) % 360
+            it.copy(localRotationDeg = next)
+        }
+        return next
     }
 
     fun sendExpandNotifications() {

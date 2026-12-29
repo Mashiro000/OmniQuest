@@ -91,6 +91,17 @@ open class InstallerXActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (isFinishing && this is InternalInstallerXActivity) {
+            val id = intent.getStringExtra("session")
+            val session = id?.let { controller.sessions.value[it] }
+            if (session != null && !session.notification && session.result.value == null) {
+                controller.discard(session)
+            }
+        }
+        super.onDestroy()
+    }
+
     private fun forwardToVisionOs(): Boolean = runCatching {
         val uris = readUris(internal = false)
         if (uris.isEmpty()) return false

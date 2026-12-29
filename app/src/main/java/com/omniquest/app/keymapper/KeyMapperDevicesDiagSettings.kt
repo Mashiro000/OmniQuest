@@ -83,6 +83,12 @@ internal fun KeyMapperDevicesTab(
     val detectedKeys by controller.detectedKeys.collectAsState()
     val runtime by controller.runtimeState.collectAsState()
     var subTab by remember { mutableIntStateOf(0) } // 0=设备列表, 1=按键检测
+    if (subTab == 1) {
+        androidx.lifecycle.compose.LifecycleResumeEffect(controller) {
+            controller.detectingKeys.value = true
+            onPauseOrDispose { controller.detectingKeys.value = false }
+        }
+    }
     var selectedDeviceId by remember { mutableStateOf<String?>(null) }
     var aliasInput by remember { mutableStateOf("") }
 
@@ -302,6 +308,12 @@ internal fun KeyMapperDiagnosticsTab(
     val conflicts by controller.conflicts.collectAsState()
 
     var subTab by remember { mutableIntStateOf(0) } // 0=实时测试, 1=执行日志, 2=冲突检查, 3=服务诊断
+    if (subTab == 0) {
+        androidx.lifecycle.compose.LifecycleResumeEffect(controller) {
+            controller.detectingKeys.value = true
+            onPauseOrDispose { controller.detectingKeys.value = false }
+        }
+    }
     var logFilterResult by remember { mutableIntStateOf(0) } // 0=全部, 1=仅成功, 2=仅失败
     var expandedLogId by remember { mutableStateOf<Long?>(null) }
 

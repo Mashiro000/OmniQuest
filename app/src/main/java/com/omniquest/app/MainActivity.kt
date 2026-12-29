@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.omniquest.app.keymapper.KeyMapperRecoveryWindow
 import android.media.projection.MediaProjectionManager
@@ -16,6 +17,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.runtime.CompositionLocalProvider
+import com.omniquest.app.ui.LocalScanMotion
+import com.omniquest.app.ui.WindowGlassHaloLayer
+import com.omniquest.app.ui.WindowGlassHalos
+import com.omniquest.app.ui.LocalGlassHalos
+import com.omniquest.app.ui.LocalHaloPageOffset
+import com.omniquest.app.ui.GlassPointer
+import com.omniquest.app.ui.LocalGlassPointer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -25,12 +40,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bolt
@@ -45,22 +60,26 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.omniquest.app.nav.QuestNavShell
 import com.omniquest.app.nav.QuestNavState
-import com.omniquest.app.nav.SubNav
+import com.omniquest.app.nav.DeviceIconNavigation
 import com.omniquest.app.nav.localizedLabel
 import com.omniquest.app.nav.TopLevelCategory
 import com.omniquest.app.service.ScreenCastService
@@ -109,9 +128,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        applyIntent(intent)
+        applyWhenReady(intent)
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
-            vm.updateChecker.check()
+            if (guide.current == null) vm.updateChecker.check()
+        }
+    }
+
+    private var pendingIntentJob: kotlinx.coroutines.Job? = null
+
+    private fun applyWhenReady(intent: Intent?) {
+        pendingIntentJob?.cancel()
+        pendingIntentJob = lifecycleScope.launch {
+            val target = intent?.getStringExtra(EXTRA_SCREEN)
+            if (target in setOf("cleaner", "spacelens", "overview") && !vm.container.shizuku.status.value.connected) {
+                QuestNavState.select(requireNotNull(target))
+                return@launch
+            }
+            vm.container.shizuku.status.first { it.connected }
+            applyIntent(intent)
         }
     }
 
@@ -148,6 +182,31 @@ class MainActivity : ComponentActivity() {
         if (intent.hasExtra(EXTRA_NAV_DX)) {
             QuestNavState.navOffsetDx = intent.getIntExtra(EXTRA_NAV_DX, 0)
         }
+        if (BuildConfig.DEBUG) {
+            if (intent.hasExtra("debug_mesh_on")) {
+                val on = intent.getBooleanExtra("debug_mesh_on", false)
+                vm.updateSettings { it.copy(ambientMeshEnabled = on) }
+            }
+            intent.getStringExtra("debug_capture_name")?.takeIf { it.isNotBlank() && '/' !in it }?.let { name ->
+                window.decorView.postDelayed({
+                    val v = window.decorView
+                    val w = v.width.coerceAtLeast(1)
+                    val h = v.height.coerceAtLeast(1)
+                    val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    val out = java.io.File(getExternalFilesDir(null) ?: cacheDir, name)
+                    android.view.PixelCopy.request(window, bmp, { code ->
+                        if (code == android.view.PixelCopy.SUCCESS) {
+                            runCatching {
+                                java.io.FileOutputStream(out).use { fos ->
+                                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)
+                                }
+                            }
+                        }
+                        bmp.recycle()
+                    }, android.os.Handler(android.os.Looper.getMainLooper()))
+                }, 1400L)
+            }
+        }
     }
 
     companion object {
@@ -167,27 +226,99 @@ class MainActivity : ComponentActivity() {
         } else vm.showNotice("已取消投屏授权")
     }
 
+    private val guide by lazy { GuideProgress(this) }
+
+    internal fun replayWelcome() {
+        guide.show(WelcomePage.Welcome)
+    }
+
+    private var landingReady by mutableStateOf(true)
+    private var initialProbeFinished by mutableStateOf(false)
+
+    override fun onResume() {
+        super.onResume()
+        val container = vm.container
+        lifecycleScope.launch(Dispatchers.IO) { container.cleaner.onStorageResume() }
+        lifecycleScope.launch {
+            val savedPort = getSharedPreferences("omniquest_shizuku", android.content.Context.MODE_PRIVATE)
+                .getInt("authorized_local_port", 0)
+            if (savedPort in 1..65535 && !vm.container.adbClient.isConnected) {
+                // allowPrompt = false：仅在此前已获授权时静默重连，绝不弹系统授权窗
+                vm.container.adbClient.restoreLocal(savedPort)
+            }
+            vm.container.shizuku.probeStorage()
+            initialProbeFinished = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) vm.updateChecker.check()
+        if (savedInstanceState == null) {
+            if (guide.current == null && !guide.introPending) vm.updateChecker.check()
+            if (intent?.hasExtra(EXTRA_SCREEN) != true) {
+                landingReady = false
+                lifecycleScope.launch {
+                    val settings = vm.container.settingsRepository.settingsFlow.first()
+                    QuestNavState.applyStartupLandingIfNeeded(settings)
+                    landingReady = true
+                }
+            }
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             KeyMapperRecoveryWindow.publishShortcut(applicationContext)
         }
-        com.omniquest.app.homescreen.HomeAppCatalog.start(this)
-        applyIntent(intent)
+        applyWhenReady(intent)
         val spatialWindow = QuestNavState.isXrHeadset()
         if (spatialWindow) configureTranslucentWindow()
 
         setContent {
             val s by vm.settings.collectAsState()
+            if (!landingReady) {
+                var showProgress by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(500)
+                    showProgress = true
+                }
+                if (showProgress) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.CircularProgressIndicator()
+                    }
+                }
+                return@setContent
+            }
+            val guidePage = guide.current
+            if (guidePage != null) {
+                WelcomeGuide(vm, guidePage, initialProbeFinished) { next ->
+                    if (next == null && intent?.hasExtra(EXTRA_SCREEN) != true) {
+                        // 确保启动演示视频结束时底层主界面恰好是视频尾帧对应的「智能优化」页
+                        QuestNavState.navigate(TopLevelCategory.Overview, "device")
+                    }
+                    guide.show(next)
+                }
+                return@setContent
+            }
+            val showIntro = guide.introPending
+            var allowPostIntroPopups by remember { mutableStateOf(!showIntro) }
+            LaunchedEffect(showIntro) {
+                if (showIntro) {
+                    allowPostIntroPopups = false
+                    if (intent?.hasExtra(EXTRA_SCREEN) != true) {
+                        QuestNavState.navigate(TopLevelCategory.Overview, "device")
+                    }
+                } else if (!allowPostIntroPopups) {
+                    // 等无缝淡出彻底结束后再放行首次弹窗与更新检查，避免打断衔接观感
+                    kotlinx.coroutines.delay(900L)
+                    allowPostIntroPopups = true
+                    vm.updateChecker.check()
+                }
+            }
             val (ambientColor, ambientStatus) = rememberAmbientGlass(
                 enabled = spatialWindow && s.matchAmbientColor,
                 lowOverhead = s.lowOverheadMode,
                 animationsEnabled = s.animationsEnabled
             )
-            val toolsHomeNow = QuestNavState.category == TopLevelCategory.Tools && QuestNavState.subSection == "home"
             if (spatialWindow) {
-                SystemWindowBlur(window, s.lowOverheadMode || toolsHomeNow)
+                SystemWindowBlur(window, s.lowOverheadMode, s.mainWindowFrosted)
             }
             // 外部导航窗口在另一个 Activity 里，拿不到这里的 ViewModel；
             // 把材质参数同步到进程内状态桥，让两个窗口的玻璃材质保持一致（规则 3）。
@@ -196,6 +327,7 @@ class MainActivity : ComponentActivity() {
                 s.glassOpacity,
                 s.blurStrength,
                 s.lowOverheadMode,
+                s.liteGlassIcons,
                 s.animationsEnabled,
                 s.glassSpecularHighlight,
                 ambientColor
@@ -205,6 +337,7 @@ class MainActivity : ComponentActivity() {
                     glassOpacity = s.glassOpacity,
                     blurStrength = s.blurStrength,
                     lowOverheadMode = s.lowOverheadMode,
+                    liteGlassIcons = s.liteGlassIcons,
                     animationsEnabled = s.animationsEnabled,
                     glassSpecularHighlight = s.glassSpecularHighlight,
                     ambientColor = ambientColor
@@ -222,18 +355,27 @@ class MainActivity : ComponentActivity() {
             ) {
                 com.omniquest.app.update.UpdateDialog(vm)
                 CompositionLocalProvider(LocalAmbientGlassStatus provides ambientStatus) {
-                    Column(Modifier.fillMaxSize()) {
-                        if (spatialWindow) com.omniquest.app.ui.PerformanceHudBar(vm)
-                        Box(Modifier.weight(1f)) {
-                            Shell(
-                                vm = vm,
-                                onRequestCast = {
-                                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                    castLauncher.launch(mpm.createScreenCaptureIntent())
-                                },
-                                onStopCast = {
-                                    stopService(Intent(this@MainActivity, ScreenCastService::class.java))
-                                }
+                    Box(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize()) {
+                            if (spatialWindow) com.omniquest.app.ui.PerformanceHudBar(vm)
+                            Box(Modifier.weight(1f)) {
+                                Shell(
+                                    vm = vm,
+                                    suppressFirstLaunchDialog = !allowPostIntroPopups,
+                                    checkConnections = initialProbeFinished && intent?.hasExtra(EXTRA_SCREEN) != true,
+                                    onRequestCast = {
+                                        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        castLauncher.launch(mpm.createScreenCaptureIntent())
+                                    },
+                                    onStopCast = {
+                                        stopService(Intent(this@MainActivity, ScreenCastService::class.java))
+                                    }
+                                )
+                            }
+                        }
+                        if (showIntro) {
+                            IntroVideoOverlay(
+                                onFinished = { guide.markIntroFinished() }
                             )
                         }
                     }
@@ -257,6 +399,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Shell(
     vm: OmniQuestViewModel,
+    suppressFirstLaunchDialog: Boolean = false,
+    checkConnections: Boolean,
     onRequestCast: () -> Unit,
     onStopCast: () -> Unit
 ) {
@@ -269,6 +413,19 @@ private fun Shell(
     val t by vm.telemetry.collectAsState()
     val settings by vm.settings.collectAsState()
 
+    LaunchedEffect(category, subSection, settings.startupLandingPage) {
+        if (settings.effectiveStartupLandingPage() == com.omniquest.core.model.StartupLandingPage.REMEMBER_LAST &&
+            (settings.lastVisitedCategory != category.id || settings.lastVisitedSubSection != subSection)
+        ) {
+            vm.updateSettings {
+                it.copy(
+                    lastVisitedCategory = category.id,
+                    lastVisitedSubSection = subSection
+                )
+            }
+        }
+    }
+
     // 主窗口自己的 HazeState：内容列是源，浮层是消费方。
     val hazeState = remember { HazeState() }
 
@@ -279,21 +436,40 @@ private fun Shell(
     val panelRecording = resumed.isAtLeast(Lifecycle.State.RESUMED)
     val navExpanded = QuestNavState.navExpanded
 
-    val toolsHomeRoot = category == TopLevelCategory.Tools && subSection == "home"
+    val deviceTab = category == TopLevelCategory.Overview
+    val showMesh = deviceTab && settings.ambientMeshEnabled
 
     QuestNavShell(
         selected = category,
         onSelect = QuestNavState::select
-    ) {
-        CompositionLocalProvider(LocalSpatialHazeState provides hazeState) {
+    ) { navInset ->
+        val meshMotion = if (showMesh && android.os.Build.VERSION.SDK_INT >= 33) {
+            com.omniquest.app.ui.rememberMeshMotion(
+                settings.animationsEnabled && !settings.lowOverheadMode, settings.ambientMeshBrightness
+            )
+        } else null
+        val glassPointer = remember { GlassPointer() }
+        val halos = remember { WindowGlassHalos() }
+        CompositionLocalProvider(
+            LocalGlassPointer provides glassPointer,
+            LocalGlassHalos provides halos,
+            LocalSpatialHazeState provides hazeState,
+            com.omniquest.app.ui.LocalMeshMotion provides meshMotion
+        ) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(if (toolsHomeRoot) Color.Transparent else tokens.windowSurface)
+                    // The adjustable backing sits between Quest glass and the light field.
+                    .background(
+                        if (showMesh) Color(0xFF030817).copy(alpha = settings.glassOpacity.coerceIn(0f, 1f))
+                        else tokens.windowSurface
+                    )
+                    .onGloballyPositioned { glassPointer.panel = it }
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                                glassPointer.observe(event)
                                 if (event.type == PointerEventType.Enter ||
                                     event.type == PointerEventType.Move ||
                                     event.type == PointerEventType.Press
@@ -310,61 +486,136 @@ private fun Shell(
                         highFrequency = navExpanded
                     )
             ) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
+                if (showMesh) {
+                    com.omniquest.app.ui.OrganicMeshLightField(
+                        palette = com.omniquest.app.ui.OrganicMeshPalettes.forRoute(category, subSection),
+                        brightness = settings.ambientMeshBrightness,
+                        animationsEnabled = settings.animationsEnabled,
+                        lowOverheadMode = settings.lowOverheadMode
+                    )
+                    if (meshMotion != null) WindowGlassHaloLayer(halos)
+                }
+                BoxWithConstraints(Modifier.fillMaxSize().padding(start = navInset)) {
                     val toolsHome = category == TopLevelCategory.Tools && subSection == "home"
-                    val ownsLayout = category == TopLevelCategory.Settings || toolsHome
-                    val hasSubNav = category != TopLevelCategory.Tools && category.subNav.size > 1
-                    val showSidebar = hasSubNav && maxWidth >= 820.dp
+                    val navTint = if (showMesh) Color.White else tokens.textPrimary
+                    val topNavigation = deviceTab && settings.deviceNavigationOnTop
+                    val showSidebar = deviceTab && !topNavigation && maxWidth >= 820.dp
                     BackHandler(category == TopLevelCategory.Tools && !toolsHome) { QuestNavState.selectSub("home") }
                     Row(Modifier.fillMaxSize()) {
-                        if (showSidebar) {
+                        if (deviceTab && !topNavigation && !showSidebar) {
+                            DeviceIconNavigation(subSection, horizontal = false, tint = navTint, onSelect = QuestNavState::selectSub)
+                        } else if (showSidebar) {
                             SpatialCategorySidebar(
-                                title = category.label,
-                                items = category.subNav.map { SpatialSidebarItem(it.id, it.localizedLabel(), it.icon, group = it.group) },
+                                title = if (category == TopLevelCategory.Overview) "" else category.label,
+                                subtitle = null,
+                                centerItems = deviceTab,
+                                items = category.subNav.map {
+                                    SpatialSidebarItem(
+                                        it.id, it.localizedLabel(), it.icon, group = it.group,
+                                        selectionAccent = if (deviceTab) {
+                                            com.omniquest.app.ui.OrganicMeshPalettes.forRoute(category, it.id).keyLight
+                                        } else null
+                                    )
+                                },
                                 selectedId = subSection,
-                                onSelect = QuestNavState::selectSub
+                                onSelect = QuestNavState::selectSub,
+                                seamless = showMesh
                             )
                         }
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                // 外层 Box 已统一铺设 tokens.windowSurface；此处仅注册 hazeSource，不再叠加第二层底色
-                                .spatialGlassSource(Color.Transparent)
-                                // 规则 1：右侧内容两侧各留 36dp 外边距。
-                                .padding(
-                                    start = if (ownsLayout) 0.dp else SpatialDims.ContentHorizontalMargin,
-                                    end = if (ownsLayout) 0.dp else SpatialDims.ContentHorizontalMargin,
-                                    top = if (ownsLayout) 0.dp else 20.dp
-                                )
-                        ) {
-                            if (!ownsLayout) {
-                                if (category == TopLevelCategory.Tools) {
-                                    dev.questui.QuestNavigationBar(category.subNav.first { it.id == subSection }.localizedLabel(),
-                                        navigation = {
-                                            dev.questui.VisionGlassButton(onClick = { QuestNavState.selectSub("home") }) {
-                                                Text("返回工具", Modifier.padding(12.dp))
-                                            }
-                                        })
-                                } else PageHeader(category, subSection, vm, t, showSidebar)
+                        val target = category to subSection
+                        val smooth = deviceTab && settings.animationsEnabled && !settings.lowOverheadMode
+                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                            if (topNavigation) {
+                                DeviceIconNavigation(subSection, horizontal = true, tint = navTint, onSelect = QuestNavState::selectSub)
                             }
-                            if (hasSubNav && !showSidebar) DrawerNavigation(category.subNav, subSection)
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                pageState.SaveableStateProvider("${category.id}/$subSection") {
-                                    CategoryContent(
-                                        category = category,
-                                        subSection = subSection,
-                                        vm = vm,
-                                        onRequestCast = onRequestCast,
-                                        onStopCast = onStopCast,
-                                        settingsCategory = settings.settingsCategory
-                                    )
+                            PageMotion(target, smooth) { (shownCategory, shownSub), motion ->
+                                val overview = shownCategory == TopLevelCategory.Overview
+                                val spatialSelfHeader = overview && shownSub != "monitor"
+                                val ownsLayout = shownCategory == TopLevelCategory.Settings ||
+                                    (shownCategory == TopLevelCategory.Tools && shownSub == "home")
+                                // Scan screens place motion on their own stage so intro actions stay fixed.
+                                val scanScreen = overview && when (shownSub) {
+                                    "device", "cleaner", "spacelens", "omniguard_hub", "startup", "qgo_hub", "apps" -> true
+                                    else -> false
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(if (scanScreen) Modifier else motion)
+                                        // 外层 Box 已统一铺设 tokens.windowSurface；此处仅注册 hazeSource，不再叠加第二层底色
+                                        .spatialGlassSource(Color.Transparent)
+                                        // 规则 1：右侧内容两侧各留 36dp 外边距。
+                                        .padding(
+                                            start = if (ownsLayout) 0.dp else SpatialDims.ContentHorizontalMargin,
+                                            end = if (ownsLayout) 0.dp else SpatialDims.ContentHorizontalMargin,
+                                            top = if (ownsLayout) 0.dp else 20.dp
+                                        )
+                                ) {
+                                    if (!ownsLayout) {
+                                        if (spatialSelfHeader) {
+                                            val inSubPage by com.omniquest.app.ui.SpatialSubPageHostState.inSubPage.collectAsState()
+                                            val selfManagedTopBar = scanScreen || shownSub == "cleaner_tools"
+                                            val showTopTitle = !inSubPage && !selfManagedTopBar
+                                            if (showTopTitle) {
+                                                val pageTitle = shownCategory.subNav.firstOrNull { it.id == shownSub }?.localizedLabel().orEmpty()
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 2.dp, bottom = 10.dp)
+                                                        .height(40.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = pageTitle,
+                                                        color = Color.White.copy(alpha = 0.84f),
+                                                        style = MaterialTheme.typography.titleSmall.copy(
+                                                            fontSize = 15.sp,
+                                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        } else if (shownCategory == TopLevelCategory.Tools) {
+                                            dev.questui.QuestNavigationBar(shownCategory.subNav.first { it.id == shownSub }.localizedLabel(),
+                                                navigation = {
+                                                    dev.questui.VisionGlassButton(onClick = { QuestNavState.selectSub("home") }) {
+                                                        Text("返回工具", Modifier.padding(12.dp))
+                                                    }
+                                                })
+                                        } else PageHeader(shownCategory, shownSub, vm, t, showSidebar)
                                     }
+                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                        CompositionLocalProvider(LocalScanMotion provides if (scanScreen) motion else Modifier) {
+                                            pageState.SaveableStateProvider("${shownCategory.id}/$shownSub") {
+                                                CategoryContent(
+                                                    category = shownCategory,
+                                                    subSection = shownSub,
+                                                    vm = vm,
+                                                    onRequestCast = onRequestCast,
+                                                    onStopCast = onStopCast,
+                                                    settingsCategory = settings.settingsCategory
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
+                }
+
+                val waveRequest by com.omniquest.app.ui.DistortionWaveHostState.current.collectAsState()
+                waveRequest?.let { req ->
+                    com.omniquest.app.ui.DistortionWaveOverlay(
+                        palette = req.palette,
+                        triggerKey = req.id,
+                        cornerRadius = 20.dp,
+                        originFraction = req.originFraction,
+                        onFinished = { com.omniquest.app.ui.DistortionWaveHostState.clear(req.id) },
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
                 toast?.let {
@@ -379,23 +630,13 @@ private fun Shell(
                         }
                     }
                 }
-            }
-        }
-    }
-}
 
-@Composable
-private fun DrawerNavigation(items: List<SubNav>, current: String? = null) {
-    androidx.compose.foundation.lazy.LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)
-    ) {
-        items(items, key = { it.id }) { item ->
-            com.omniquest.core.designsystem.SpatialActionButton(
-                text = item.localizedLabel(),
-                enabled = item.id != current,
-                onClick = { QuestNavState.selectSub(item.id) }
-            )
+                if (!suppressFirstLaunchDialog) {
+                    com.omniquest.app.ui.FirstLaunchQqGroupDialogHost(vm) {
+                        if (checkConnections) com.omniquest.app.ui.StartupConnectionCheck(vm)
+                    }
+                }
+            }
         }
     }
 }
@@ -438,6 +679,52 @@ private fun PageHeader(
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
             )
+        }
+    }
+}
+
+private typealias PageRoute = Pair<TopLevelCategory, String>
+
+// Swap only while invisible. A new selection cancels the previous destination.
+@Composable
+private fun PageMotion(
+    target: PageRoute,
+    enabled: Boolean,
+    content: @Composable (PageRoute, Modifier) -> Unit
+) {
+    var shown by remember(target.first, enabled) { mutableStateOf(target) }
+    val offset = remember(target.first, enabled) { Animatable(0f) }
+    if (enabled) LaunchedEffect(target) {
+        if (shown != target) {
+            val items = target.first.subNav
+            val reverse = shown.first == target.first &&
+                items.indexOfFirst { it.id == target.second } < items.indexOfFirst { it.id == shown.second }
+            val direction = if (reverse) -1f else 1f
+            // Finish an interrupted entrance on its current side, without crossing the center.
+            val exit = if (offset.value == 0f) -direction else kotlin.math.sign(offset.value)
+            offset.animateTo(exit, tween((250 * (1f - kotlin.math.abs(offset.value))).toInt(), easing = FastOutLinearInEasing))
+            shown = target
+            offset.snapTo(direction)
+            kotlinx.coroutines.delay(30)
+        }
+        if (offset.value != 0f) offset.animateTo(0f, tween(270, easing = LinearOutSlowInEasing))
+    }
+    val effects = remember {
+        Array(21) { r ->
+            if (r == 0 || android.os.Build.VERSION.SDK_INT < 31) null
+            else androidx.compose.ui.graphics.BlurEffect(r.toFloat(), r.toFloat(), androidx.compose.ui.graphics.TileMode.Decal)
+        }
+    }
+    val motion = if (!enabled) Modifier else Modifier.graphicsLayer {
+        val y = offset.value
+        val distance = kotlin.math.abs(y)
+        translationY = size.height * 0.30f * y
+        alpha = 1f - distance
+        renderEffect = effects[(distance * 20f).toInt().coerceIn(0, 20)]
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        CompositionLocalProvider(LocalHaloPageOffset provides if (enabled) offset.asState() else null) {
+            content(if (enabled) shown else target, motion)
         }
     }
 }

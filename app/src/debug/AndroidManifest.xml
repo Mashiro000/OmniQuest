@@ -1,6 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <receiver android:name=".cleaner.CleanerCheckReceiver"
+            android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".cleaner.CleanerCheckActivity"
+            android:exported="true" android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay" />
+        <activity android:name=".homescreen.ControlCenterWindow"
+            xmlns:tools="http://schemas.android.com/tools"
+            tools:replace="android:exported"
+            android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".ui.PhoneCastMainWindow"
+            xmlns:tools="http://schemas.android.com/tools"
+            tools:replace="android:exported"
+            android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".phonecast.PhoneLinkTestActivity"
+            android:exported="true" android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay" />
         <!-- 投屏验收用确定性测试画面：可由 adb 直接启动，供各采集路径对比同一可见事件。 -->
         <activity
             android:name=".webcast.WebCastTestPatternActivity"

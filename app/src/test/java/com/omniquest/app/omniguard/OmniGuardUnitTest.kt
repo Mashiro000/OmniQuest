@@ -83,6 +83,34 @@ class OmniGuardUnitTest {
     }
 
     @Test
+    fun `parses exact TOTAL PSS from dumpsys meminfo`() {
+        val sampleA = """
+            App Summary
+                                   Pss(KB)
+                        TOTAL PSS:   248912            TOTAL RSS:   310200
+        """.trimIndent()
+        assertEquals(248912L, OmniGuardSafetyGuard.parseTotalPssKb(sampleA))
+
+        val sampleB = """
+                  TOTAL   182400   120000    14000        0
+        """.trimIndent()
+        assertEquals(182400L, OmniGuardSafetyGuard.parseTotalPssKb(sampleB))
+    }
+
+    @Test
+    fun `frozen app entry reports FROZEN runtime state`() {
+        val entry = GuardAppEntry(
+            packageName = "com.example.heavy",
+            label = "Heavy",
+            isSystemApp = false,
+            isFrozen = true,
+            rssKb = 0L,
+            isRunning = false
+        )
+        assertEquals(GuardRuntimeState.FROZEN, entry.runtimeState)
+    }
+
+    @Test
     fun `evaluates 6-layer safety protection priority correctly`() {
         val dynamic = DynamicProtectionSnapshot(
             visiblePackages = setOf("com.pipi.pipi520x"),

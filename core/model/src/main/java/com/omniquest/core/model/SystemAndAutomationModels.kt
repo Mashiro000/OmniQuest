@@ -178,20 +178,55 @@ data class AiChatMessage(
 )
 
 @Serializable
+enum class BootLaunchMode(val code: String, val label: String, val description: String) {
+    OFF("OFF", "关闭", "开机时不自动启动 OmniQuest"),
+    OPEN_MAIN_WINDOW("OPEN_MAIN_WINDOW", "开机打开主窗口", "开机后自动启动守护服务并打开 OmniQuest 主窗口"),
+    BACKGROUND_WAKE("BACKGROUND_WAKE", "后台唤醒", "静默启动守护与按键映射，开机不弹窗，按映射快捷键即可唤醒主屏幕或清理后台");
+
+    companion object {
+        fun fromCode(code: String?): BootLaunchMode =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: OFF
+    }
+}
+
+@Serializable
+enum class StartupLandingPage(val code: String, val label: String) {
+    OVERVIEW_DEVICE("overview_device", "智能总览"),
+    TOOLS_HOME("tools_home", "工具"),
+    CLEANER("overview_cleaner", "空间清理"),
+    GUARD("tools_omniguard", "后台守护"),
+    GAME_TUNING("tools_qgo", "游戏调校"),
+    REMEMBER_LAST("remember_last", "记住上次页面");
+
+    companion object {
+        fun fromCode(code: String?): StartupLandingPage =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: OVERVIEW_DEVICE
+    }
+}
+
+@Serializable
 data class AppSettingsState(
     val themeMode: String = "DARK", // DARK, LIGHT, SYSTEM
-    val glassOpacity: Float = 0.72f,
+    val glassOpacity: Float = 0.50f,
     val sidebarOpacity: Float = 0.24f,
     val matchAmbientColor: Boolean = false,
+    val ambientMeshEnabled: Boolean = true,
+    val ambientMeshBrightness: Float = 0.68f,
     val blurStrength: Float = 1.0f,
+    val mainWindowFrosted: Boolean = true,
     val uiScale: Float = 1.0f,
     val defaultWindowAspect: String = "16:9",
+    val liteGlassIcons: Boolean = false,
     val animationsEnabled: Boolean = true,
     val lowOverheadMode: Boolean = false,
     val language: String = "zh-CN",
     val autoStartDaemon: Boolean = true,
     val bootAutoStart: Boolean = false,
-    val autoConnectAdb: Boolean = true,
+    val bootLaunchMode: String = "",
+    val startupLandingPage: String = StartupLandingPage.OVERVIEW_DEVICE.code,
+    val lastVisitedCategory: String = "overview",
+    val lastVisitedSubSection: String = "device",
+    val autoConnectAdb: Boolean = false,
     val adbHost: String = "127.0.0.1",
     val adbPort: Int = 5555,
     val telemetryIntervalMs: Long = 1500L,
@@ -205,5 +240,15 @@ data class AppSettingsState(
     val aiApiKey: String = "",
     val remoteServerPort: Int = 8765,
     val remotePinCode: String = "",
-    val customDeviceName: String = ""
-)
+    val customDeviceName: String = "",
+    val deviceNavigationOnTop: Boolean = false
+) {
+    fun effectiveBootLaunchMode(): BootLaunchMode = when {
+        bootLaunchMode.isNotBlank() -> BootLaunchMode.fromCode(bootLaunchMode)
+        bootAutoStart -> BootLaunchMode.BACKGROUND_WAKE
+        else -> BootLaunchMode.OFF
+    }
+
+    fun effectiveStartupLandingPage(): StartupLandingPage =
+        StartupLandingPage.fromCode(startupLandingPage)
+}

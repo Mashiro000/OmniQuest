@@ -185,8 +185,8 @@ internal fun ShizukuScreen(container: OmniContainer) {
     }
 
     LifecycleResumeEffect(controller) {
-        controller.refresh()
         refreshKey++
+        scope.launch { controller.probeStorage() }
         onPauseOrDispose {}
     }
 
@@ -270,6 +270,27 @@ internal fun ShizukuScreen(container: OmniContainer) {
                             )
                         }
 
+                        if (status.external) item(key = "external_manager") {
+                            ShizukuGroup("外部 Shizuku") {
+                                ShizukuRow(
+                                    icon = Icons.Rounded.AdminPanelSettings,
+                                    iconTint = VisionBlue,
+                                    title = "已检测到外部 Shizuku（可申请访问或改用内置服务）",
+                                    subtitle = message ?: "如需独立授权与管理，可在下方直接启动内置 Shizuku 服务",
+                                    showDivider = false,
+                                    trailing = {
+                                        if (!status.connected) ShizukuGlassButton(
+                                            label = "申请访问",
+                                            style = ShizukuButtonStyle.Primary,
+                                            icon = Icons.Rounded.AdminPanelSettings,
+                                            enabled = !starting,
+                                            onClick = { message = controller.requestExternalAccess().exceptionOrNull()?.message }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
                         item(key = "overview_launch") {
                             val localAdbReady = adbState == AdbConnectionState.CONNECTED &&
                                 container.adbClient.isLocalConnection
@@ -318,11 +339,11 @@ internal fun ShizukuScreen(container: OmniContainer) {
                                 ShizukuRow(
                                     icon = Icons.Rounded.PowerSettingsNew,
                                     iconTint = VisionGreen,
-                                    title = "本机 ADB 连接后自动启动",
+                                    title = "自动恢复已授权的本机 ADB 与 Shizuku",
                                     subtitle = when {
                                         status.connected -> "内置 Shizuku 服务已连接"
                                         localAdbAutoStarting -> "正在通过本机 ADB 启动 Shizuku…"
-                                        else -> localAdbStartError ?: "复用已授权的头显本机 ADB 连接"
+                                        else -> localAdbStartError ?: "仅重连上次成功的本机端口，失效后需手动授权"
                                     },
                                     showDivider = true,
                                     trailing = {
@@ -669,16 +690,12 @@ internal fun ShizukuScreen(container: OmniContainer) {
                     if (section == ShizukuSection.Settings) {
                         item(key = "settings_recovery") {
                             ShizukuGroup("重启恢复") {
-                                if (wirelessSupported || hasRootLauncher) {
+                                if (controller.restoreWithRoot && hasRootLauncher) {
                                     ShizukuRow(
                                         icon = Icons.Rounded.RestartAlt,
                                         iconTint = VisionGreen,
                                         title = "开机尝试恢复服务",
-                                        subtitle = if (controller.restoreWithRoot) {
-                                            "使用已授权的 Root 启动。否则使用无线调试时需保持配对可用。"
-                                        } else {
-                                            "需要已配对的本机无线调试保持可用。Horizon OS 若关闭无线调试，请重新开启。"
-                                        },
+                                        subtitle = "仅使用已授权的 Root 启动。",
                                         trailing = {
                                             QuestToggle(restoreOnBoot, controller::setRestoreOnBoot)
                                         }
@@ -688,7 +705,7 @@ internal fun ShizukuScreen(container: OmniContainer) {
                                         icon = Icons.Rounded.Info,
                                         iconTint = VisionTextSecondary,
                                         title = "无可用自动恢复方式",
-                                        subtitle = "当前设备未启用无线调试或 Root 启动器。"
+                                        subtitle = "重启后请手动激活或使用安装小帮手。"
                                     )
                                 }
                             }
@@ -1006,6 +1023,7 @@ private fun ShizukuStatusCard(
                     Text(
                         when {
                             starting -> "正在连接 Shizuku…"
+                            status.external -> if (status.connected) "外部 Shizuku 已授权" else "外部 Shizuku 待授权"
                             status.connected -> "Shizuku 正在运行"
                             else -> "Shizuku 未启动"
                         },
@@ -1022,6 +1040,7 @@ private fun ShizukuStatusCard(
                 }
                 Text(
                     when {
+                        status.external -> "外部授权与内置服务独立，也可在下方启动内置服务"
                         !status.connected -> "选择下方的本机 ADB、无线调试或 Root 方式启动内置服务"
                         status.api != null -> buildString {
                             append("API v${status.api}")
@@ -1035,7 +1054,7 @@ private fun ShizukuStatusCard(
                     lineHeight = 18.sp
                 )
             }
-            if (status.connected) {
+            if (status.connected && !status.external) {
                 ShizukuGlassButton(
                     label = "停止服务",
                     style = ShizukuButtonStyle.Destructive,

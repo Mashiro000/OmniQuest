@@ -17,7 +17,7 @@ import com.omniquest.core.designsystem.SpatialActionButton
 import com.omniquest.core.designsystem.SpatialSettingRow
 import kotlinx.coroutines.launch
 
-private const val GROUP_NUMBER = "531568903"
+private const val GROUP_NUMBER = "2156083222"
 private const val QQ_PACKAGE = "com.tencent.mobileqq"
 private const val GROUP_URI =
     "mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin=$GROUP_NUMBER"

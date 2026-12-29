@@ -22,10 +22,17 @@ internal object HomeAppCatalog {
     private val refreshes = Channel<Unit>(Channel.CONFLATED)
     private val snapshot = MutableStateFlow<List<LaunchableApp>?>(null)
     val apps = snapshot.asStateFlow()
+    private val toolSnapshot = MutableStateFlow<List<LaunchableApp>>(emptyList())
+    val tools = toolSnapshot.asStateFlow()
+    @Volatile private var fullCatalogRequested = false
     private var started = false
 
     @MainThread
-    fun start(context: Context) {
+    fun start(context: Context, toolsOnly: Boolean = false) {
+        if (!toolsOnly && !fullCatalogRequested) {
+            fullCatalogRequested = true
+            if (started) refresh()
+        }
         if (started) return
         started = true
         val app = context.applicationContext
@@ -49,13 +56,16 @@ internal object HomeAppCatalog {
         scope.launch {
             for (request in refreshes) {
                 val startTime = SystemClock.elapsedRealtime()
+                // A partial result must never satisfy a launcher or spatial catalog request.
+                val full = fullCatalogRequested
                 try {
-                    val entries = installedApps(app)
-                    snapshot.value = entries
+                    val entries = installedApps(app, toolsOnly = !full)
+                    if (full) snapshot.value = entries
+                    toolSnapshot.value = entries.filter { it.isExternalTool }
                     Log.d("QuestHomeCatalog", "Loaded ${entries.size} apps in ${SystemClock.elapsedRealtime() - startTime} ms")
                 } catch (error: RuntimeException) {
                     Log.w("QuestHomeCatalog", "Unable to refresh application list", error)
-                    if (snapshot.value == null) snapshot.value = emptyList()
+                    if (full && snapshot.value == null) snapshot.value = emptyList()
                 }
             }
         }

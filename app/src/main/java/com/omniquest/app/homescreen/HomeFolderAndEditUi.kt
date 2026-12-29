@@ -125,9 +125,10 @@ internal fun rememberEditModeFloatPhase(enabled: Boolean): Float {
  */
 internal fun editModeIdleTransform(phase: Float, slotIndex: Int): Triple<Float, Float, Float> {
     val offset = slotIndex * 0.85f
+    // Use integer harmonics of phase (1x) so every 2π cycle wraps seamlessly with zero snap/reset.
     val tx = sin(phase + offset) * 1.6f
-    val ty = cos(phase * 1.15f + offset) * 2.1f
-    val rot = sin(phase * 0.9f + offset) * 1.15f
+    val ty = cos(phase + offset * 1.15f) * 2.1f
+    val rot = sin(phase + offset * 0.9f) * 1.15f
     return Triple(tx, ty, rot)
 }
 

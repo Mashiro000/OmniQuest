@@ -1,10 +1,10 @@
 # OmniQuest
 
-## OmniQuest USB installer & uninstaller
+## OmniQuest Companion (USB installer & manager)
 
-**[Download for Windows](https://github.com/Mashiro000/OmniQuest/raw/refs/heads/main/tools/quest-helper/downloads/OmniQuest-Helper-Windows.zip)　·　[Download for macOS](https://github.com/Mashiro000/OmniQuest/raw/refs/heads/main/tools/quest-helper/downloads/OmniQuest-Helper-macOS.zip)**　·　[Guide (中文)](tools/quest-helper/README.md)
+[Companion 2.2.0 release notes (中文)](tools/quest-helper/CHANGELOG.md)　·　[Guide (中文)](tools/quest-helper/README.md)
 
-**Quest clicks stopped working?** Connect over USB and choose **强制停止** to stop OmniQuest without deleting data. Both downloads include ADB. Developer mode and USB debugging authorization are required.
+**Quest clicks stopped working?** Connect over USB, open **OmniQuest Companion (OmniQuest 小帮手)**, and choose **强制停止** to stop OmniQuest without deleting data. Both downloads bundle ADB and support offline force-stop, diagnostics, local APK install, and uninstall. Developer mode and USB debugging authorization are required.
 
 English · [简体中文](README.md)
 

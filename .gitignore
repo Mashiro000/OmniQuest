@@ -14,3 +14,4 @@ local.properties
 /artifacts/
 /app/release/
 /app/src/main/assets/store_artwork/
+/app/local-auth-assets/

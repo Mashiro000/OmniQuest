@@ -47,9 +47,129 @@ internal class OmniFilesController(
     private val context: Context,
     private val shizuku: ShizukuController
 ) {
+    private val phone = com.omniquest.app.OmniContainer.get(context).phoneCast
+    private val remote get() = phone.files
+    data class Confirmation(val title: String, val message: String, val action: ()->Unit)
+    val confirmation = MutableStateFlow<Confirmation?>(null)
+
+    @Synchronized
+    fun deviceChanged(id: String?) {
+        fun stale(loc: OmniFileLocation) = loc is OmniFileLocation.PhoneDevice && loc.deviceId != id
+        backStack.removeAll(::stale)
+        forwardStack.removeAll(::stale)
+        syncNavFlags()
+        if (_clipboard.value?.validFor(id)==false) clearClipboard()
+        confirmation.value=null
+        if (stale(_location.value)) {
+            navigateTo(OmniFileLocation.OnMyQuest,false)
+            showToast("手机已断开，已返回我的 Quest")
+        }
+    }
+
+    private fun checked(path: String): String {
+        val rt=phone.runtime.value
+        check(path.onPhone() && rt.connected && rt.activeDevice?.id==path.phoneId()) { "原手机已断开" }
+        return path.remotePath()
+    }
+
+    private suspend fun phoneEntries(path: String,cfg: OmniFilesConfig): List<OmniFileEntry> =
+        remote.list(checked(path)).filter { cfg.showHidden || !it.name.startsWith(".") }.map {
+            val ext = if (it.isDirectory) "" else File(it.name).extension.lowercase()
+            OmniFileEntry("$path/${it.name}",it.name,it.isDirectory,it.sizeBytes,it.modifiedText.toLongOrNull() ?: 0,
+                it.childCount,ext,resolveKindLabel(it.isDirectory,ext))
+        }
+
+    private fun confirmPhone(paths: List<String>, rename: Boolean, action: ()->Unit) {
+        if (paths.any { !it.onPhone() || it.remotePath()=="/sdcard" }) return
+        val critical = paths.filter { it.criticalPhoneFolder() }
+        val verb = if (rename) "重命名" else "永久删除"
+        confirmation.value = Confirmation(if(rename) "重命名手机目录" else "从手机永久删除，无法恢复",
+            paths.joinToString("、") { File(it).name }) {
+            if (critical.isEmpty()) action()
+            else confirmation.value = Confirmation("再次确认$verb",
+                critical.joinToString("、") { File(it).name } + " 是系统关键目录，可能造成应用异常或数据丢失。") { action() }
+        }
+    }
+
+    private suspend fun transferPhoneNode(src: String, dst: String, move: Boolean, delta: (Long) -> Unit) {
+        val originals = if (move) mutableListOf<Pair<String,PathStat>>() else null
+        if (move && src.onPhone() && dst.onPhone() && !pathExists(dst)) {
+            val bytes = remote.measure(checked(src),false) ?: statPath(src).sizeBytes
+            remote.mutate("move",checked(src),checked(dst))
+            delta(bytes)
+            return
+        }
+        copyPhoneNode(src,dst,originals,delta)
+        // A cut must never delete files that appeared or changed while copying the tree.
+        originals?.forEach { (path,before) ->
+            currentCoroutineContext().ensureActive()
+            check(!path.criticalPhoneFolder())
+            if (before.isDirectory) {
+                when {
+                    path.onPhone() -> remote.shell("rmdir ${shQuote(checked(path))}")
+                    isRestrictedPath(path) -> shizuku.runShell("rmdir ${shQuote(path)}").getOrThrow()
+                    else -> check(File(path).delete()) { "目录已变化，已保留源目录" }
+                }
+            } else {
+                check(before == statPath(path)) { "源文件已变化，已保留原件" }
+                when {
+                    path.onPhone() -> remote.shell("rm -f ${shQuote(checked(path))}")
+                    isRestrictedPath(path) -> shizuku.runShell("rm -f ${shQuote(path)}").getOrThrow()
+                    else -> check(File(path).delete()) { "已复制，但未能移除源文件" }
+                }
+            }
+        }
+    }
+
+    private suspend fun copyPhoneNode(
+        src: String, dst: String, originals: MutableList<Pair<String,PathStat>>?, delta: (Long) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        val source=statPath(src)
+        val target=statPath(dst)
+        check(source.exists && (!target.exists || source.isDirectory==target.isDirectory)) { "文件类型冲突，请保留两者" }
+        if (originals==null && src.onPhone() && dst.onPhone() && !target.exists) {
+            remote.mutate("copy",checked(src),checked(dst))
+            delta(if(source.isDirectory) remote.measure(checked(dst),false) ?: 0L else source.sizeBytes)
+            return
+        }
+        if (source.isDirectory) {
+            if (!target.exists) check(makeDir(dst)) { "无法创建目标文件夹" }
+            val cfg=_config.value.copy(showHidden=true)
+            val children = when {
+                src.onPhone() -> phoneEntries(src,cfg)
+                isRestrictedPath(src) -> checkNotNull(listDirectoryViaShizuku(src,cfg))
+                else -> checkNotNull(File(src).listFiles()).map { fileToEntry(it,cfg) }
+            }
+            for (child in children) {
+                require(child.name!=".." && child.name!="." && '/' !in child.name)
+                copyPhoneNode(child.path,"$dst/${child.name}",originals,delta)
+            }
+        } else if (src.onPhone() && dst.onPhone()) {
+            val tmp = "$dst.${java.util.UUID.randomUUID()}.part"
+            remote.mutate("copy",checked(src),checked(tmp))
+            try {
+                remote.shell("mv -f ${shQuote(checked(tmp))} ${shQuote(checked(dst))}")
+                delta(source.sizeBytes)
+            } finally { withContext(kotlinx.coroutines.NonCancellable) { remote.mutate("delete",checked(tmp)) } }
+        } else if (src.onPhone()) {
+            if (isRestrictedPath(dst)) {
+                val tmp=shQuote("$dst.${java.util.UUID.randomUUID()}.part")
+                try {
+                    shizuku.streamProcess("cat > $tmp") { _,out -> remote.receive(checked(src),out,source.sizeBytes,delta) }
+                    shizuku.runShell("mv -f $tmp ${shQuote(dst)}").getOrThrow()
+                } finally { withContext(kotlinx.coroutines.NonCancellable) { shizuku.runShell("rm -f $tmp") } }
+            } else remote.pull(checked(src),File(dst),source.sizeBytes,delta)
+        } else if (isRestrictedPath(src)) {
+            shizuku.streamProcess("cat ${shQuote(src)}") { input,_ -> remote.send(input,source.sizeBytes,checked(dst),delta) }
+        } else remote.push(File(src),checked(dst),delta)
+        currentCoroutineContext().ensureActive()
+        originals?.add(src to source)
+    }
+
     private val prefs = context.getSharedPreferences("omniquest_omnifiles", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _,e -> showToast(e.message ?: "操作失败") })
 
     val shizukuStatus: StateFlow<ShizukuStatus> = shizuku.status
 
@@ -223,6 +343,7 @@ internal class OmniFilesController(
         is OmniFileLocation.Downloads -> downloadsPath
         is OmniFileLocation.AndroidData -> androidDataPath
         is OmniFileLocation.Obb -> obbPath
+        is OmniFileLocation.PhoneDevice -> loc.path
         is OmniFileLocation.External -> loc.path
         is OmniFileLocation.Trash -> trashDir.absolutePath
         is OmniFileLocation.Folder -> loc.path
@@ -231,6 +352,7 @@ internal class OmniFilesController(
 
     @Synchronized
     fun navigateTo(target: OmniFileLocation, recordHistory: Boolean = true) {
+        if (target is OmniFileLocation.Folder && target.path.onPhone()) return openFolder(target.path)
         val current = _location.value
         if (current.id == target.id) {
             loadCurrentLocation()
@@ -248,6 +370,11 @@ internal class OmniFilesController(
     }
 
     fun openFolder(path: String, label: String? = null) {
+        if (path.onPhone()) {
+            val device=phone.runtime.value.activeDevice
+            if (device?.id!=path.phoneId()) return showToast("原手机已断开")
+            return navigateTo(OmniFileLocation.PhoneDevice(device.id,device.model,path.remotePath()))
+        }
         val file = File(path)
         val loc = when (file.absolutePath) {
             rootStoragePath -> OmniFileLocation.OnMyQuest
@@ -283,9 +410,11 @@ internal class OmniFilesController(
     fun breadcrumbParents(): List<Pair<String, String>> {
         val path = currentDirectoryPath() ?: return emptyList()
         val result = mutableListOf<Pair<String, String>>()
+        val mobile=_location.value as? OmniFileLocation.PhoneDevice
+        val rootStoragePath=mobile?.copy(remotePath="/sdcard")?.path ?: this.rootStoragePath
         var cur = File(path).parentFile
         while (cur != null && cur.absolutePath.startsWith(rootStoragePath)) {
-            val label = if (cur.absolutePath == rootStoragePath) "我的 Quest" else cur.name
+            val label = if (cur.absolutePath == rootStoragePath) (mobile?.deviceName ?: "我的 Quest") else cur.name
             result += cur.absolutePath to label
             if (cur.absolutePath == rootStoragePath) break
             cur = cur.parentFile
@@ -325,6 +454,7 @@ internal class OmniFilesController(
                     OmniFileLocation.Downloads -> listDirectory(File(downloadsPath), cfg)
                     OmniFileLocation.AndroidData -> listDirectory(File(androidDataPath), cfg)
                     OmniFileLocation.Obb -> listDirectory(File(obbPath), cfg)
+                    is OmniFileLocation.PhoneDevice -> phoneEntries(loc.path,cfg)
                     is OmniFileLocation.External -> listDirectory(File(loc.path), cfg)
                     is OmniFileLocation.Folder -> listDirectory(File(loc.path), cfg)
                     OmniFileLocation.Trash -> listTrash(cfg)
@@ -332,7 +462,7 @@ internal class OmniFilesController(
                     OmniFileLocation.Screenshots -> scanMediaCaptures(cfg)
                     is OmniFileLocation.TagFilter -> listByTag(loc.tag, cfg)
                 }
-            }.getOrDefault(emptyList())
+            }.onFailure { if (loc is OmniFileLocation.PhoneDevice) showToast(it.message ?: "无法打开手机目录") }.getOrDefault(emptyList())
             val sorted = sortEntries(list, cfg)
             synchronized(this@OmniFilesController) {
                 if (generation != loadGeneration || loc.id != _location.value.id) return@synchronized
@@ -349,6 +479,7 @@ internal class OmniFilesController(
     }
 
     private suspend fun listDirectory(dir: File, cfg: OmniFilesConfig): List<OmniFileEntry> {
+        if (dir.path.onPhone()) return phoneEntries(dir.path,cfg)
         if (useShizukuFor(dir.absolutePath)) {
             val privileged = listDirectoryViaShizuku(dir.absolutePath, cfg)
             if (privileged != null) return privileged
@@ -602,6 +733,7 @@ internal class OmniFilesController(
     // region File Operations
 
     private suspend fun pathExists(path: String): Boolean {
+        if (path.onPhone()) return statPath(path).exists
         if (useShizukuFor(path)) {
             return shizuku.runShell("[ -e ${shQuote(path)} ] || [ -L ${shQuote(path)} ]").isSuccess
         }
@@ -609,6 +741,7 @@ internal class OmniFilesController(
     }
 
     private suspend fun makeDir(path: String): Boolean {
+        if (path.onPhone()) { remote.mutate("mkdir",checked(path)); return true }
         if (useShizukuFor(path)) {
             return shizuku.runShell("mkdir -p ${shQuote(path)}").isSuccess
         }
@@ -616,6 +749,7 @@ internal class OmniFilesController(
     }
 
     private suspend fun movePath(srcPath: String, dstPath: String): Boolean {
+        if (srcPath.onPhone()) { remote.mutate("rename",checked(srcPath),checked(dstPath)); return true }
         if (useShizukuFor(srcPath, dstPath)) {
             val parent = File(dstPath).parent
             val prefix = if (parent != null) "mkdir -p ${shQuote(parent)} && " else ""
@@ -633,6 +767,7 @@ internal class OmniFilesController(
     }
 
     private suspend fun copyPath(srcPath: String, dstPath: String): Boolean {
+        if (srcPath.onPhone()) { remote.mutate("copy",checked(srcPath),checked(dstPath)); return true }
         if (useShizukuFor(srcPath, dstPath)) {
             val parent = File(dstPath).parent
             val prefix = if (parent != null) "mkdir -p ${shQuote(parent)} && " else ""
@@ -718,7 +853,8 @@ internal class OmniFilesController(
         }
     }
 
-    fun renameEntry(entry: OmniFileEntry, newName: String) {
+    fun renameEntry(entry: OmniFileEntry, newName: String, confirmed: Boolean=false) {
+        if (!confirmed && entry.path.criticalPhoneFolder()) return confirmPhone(listOf(entry.path),true) { renameEntry(entry,newName,true) }
         val clean = newName.trim().replace('/', '_')
         if (clean.isEmpty() || clean == entry.name) return
         scope.launch {
@@ -788,6 +924,18 @@ internal class OmniFilesController(
     )
 
     private suspend fun statPath(path: String): PathStat {
+        if (path.onPhone()) {
+            if (checked(path)=="/sdcard") return PathStat(true,true)
+            val stat=remote.json("stat?path="+android.net.Uri.encode(checked(path)))
+            if (stat!=null) {
+                val info=org.json.JSONObject(stat)
+                return PathStat(info.getBoolean("exists"),info.getBoolean("dir"),info.getLong("size"),info.getLong("mtime"))
+            }
+            val q=shQuote(checked(path))
+            val fields=remote.shell("if [ -e $q ]; then stat -c '%f %s %Y' $q; fi").trim().split(" ")
+            if (fields.size!=3) return PathStat(false)
+            return PathStat(true,fields[0].toInt(16) and 61440 == 16384,fields[1].toLong(),fields[2].toLong()*1000)
+        }
         if (useShizukuFor(path)) {
             val q = shQuote(path)
             val cmd = """
@@ -1051,6 +1199,9 @@ internal class OmniFilesController(
         clearClipboardOnFinish: Boolean = false
     ) {
         if (paths.isEmpty()) return
+        if (isMove && paths.any { it.criticalPhoneFolder() }) return showToast("系统关键目录仅允许复制")
+        val clipAtStart = _clipboard.value
+        val completed = mutableSetOf<String>()
         val firstName = File(paths.first()).name
         val destName = File(targetDirPath).name
         startTrackedTransfer(
@@ -1058,6 +1209,7 @@ internal class OmniFilesController(
             totalItems = paths.size,
             initialItemName = firstName
         ) { emit ->
+            val cross=targetDirPath.onPhone() || paths.any { it.onPhone() }
             if (!statPath(targetDirPath).isDirectory) {
                 showToast("目标文件夹已不可用")
                 return@startTrackedTransfer
@@ -1065,7 +1217,10 @@ internal class OmniFilesController(
             val undoItems = mutableListOf<MovedItem>()
             var recordedThisMove = false
             val totalBytes = paths.sumOf { p ->
-                if (useShizukuFor(p, targetDirPath)) 0L else measureLocalBytes(File(p))
+                if (p.onPhone()) {
+                    val st=statPath(p)
+                    if(st.isDirectory) remote.measure(checked(p),false) ?: 0L else st.sizeBytes
+                } else if (isRestrictedPath(p)) statPath(p).sizeBytes else measureLocalBytes(File(p))
             }
             var processedBytes = 0L
             var successCount = 0
@@ -1151,7 +1306,15 @@ internal class OmniFilesController(
                     skippedCount++
                     continue
                 }
-                val ok = if (useShizukuFor(srcPath, resolvedTargetPath)) {
+                val ok = if (srcPath.onPhone() || resolvedTargetPath.onPhone()) {
+                    com.omniquest.app.phonecast.protectedTransfer(context) {
+                        transferPhoneNode(srcPath,resolvedTargetPath,isMove) { delta ->
+                            processedBytes += delta
+                            emit(srcFile.name,processedBytes,totalBytes,index,totalBytes==0L)
+                        }
+                    }
+                    true
+                } else if (useShizukuFor(srcPath, resolvedTargetPath)) {
                     emit(srcFile.name, processedBytes, totalBytes, index, true)
                     transferViaShizuku(
                         srcPath = srcPath,
@@ -1184,7 +1347,8 @@ internal class OmniFilesController(
 
                 if (ok) {
                     successCount++
-                    if (isMove) {
+                    completed += srcPath
+                    if (isMove && !cross) {
                         migrateTags(srcFile.absolutePath, resolvedTargetPath)
                         if (!replaceExisting && !mergeDir && !pathExists(srcFile.absolutePath)) {
                             fileIdentity(resolvedTargetPath)?.let { identity ->
@@ -1198,8 +1362,8 @@ internal class OmniFilesController(
                 emit(srcFile.name, processedBytes, totalBytes, index + 1, totalBytes == 0L)
             }
 
-            if (clearClipboardOnFinish && isMove && !cancelledByUser) {
-                _clipboard.value = null
+            if (clearClipboardOnFinish && isMove) {
+                _clipboard.compareAndSet(clipAtStart,clipAtStart?.afterPaste(completed))
             }
             if (cancelledByUser) {
                 showToast(if (successCount > 0) "已停止（已完成 $successCount 项）" else "已停止传输")
@@ -1275,6 +1439,22 @@ internal class OmniFilesController(
         runBatchTransfer(paths = paths, targetDirPath = targetDirPath, isMove = true, clearClipboardOnFinish = false)
     }
 
+    fun copyEntriesToDirectory(paths: List<String>, targetDirPath: String) {
+        runBatchTransfer(paths = paths, targetDirPath = targetDirPath, isMove = false, clearClipboardOnFinish = false)
+    }
+
+    fun directoryPathForLocation(loc: OmniFileLocation): String? = when (loc) {
+        is OmniFileLocation.OnMyQuest -> rootStoragePath
+        is OmniFileLocation.Downloads -> downloadsPath
+        is OmniFileLocation.AndroidData -> androidDataPath
+        is OmniFileLocation.Obb -> obbPath
+        is OmniFileLocation.PhoneDevice -> loc.path
+        is OmniFileLocation.External -> loc.path
+        is OmniFileLocation.Trash -> trashDir.absolutePath
+        is OmniFileLocation.Folder -> loc.path
+        OmniFileLocation.Recents, OmniFileLocation.Screenshots, is OmniFileLocation.TagFilter -> null
+    }
+
     fun openEnclosingFolder(entry: OmniFileEntry) {
         val parent = File(entry.path).parentFile ?: return
         openFolder(parent.absolutePath)
@@ -1282,6 +1462,7 @@ internal class OmniFilesController(
 
     fun setClipboard(paths: List<String>, isMove: Boolean) {
         if (paths.isEmpty()) return
+        if (isMove && paths.any { it.criticalPhoneFolder() }) return showToast("系统关键目录仅允许复制")
         _clipboard.value = OmniFileClipboard(paths, isMove)
         showToast(if (isMove) "已剪切 ${paths.size} 项，前往目标目录粘贴" else "已复制 ${paths.size} 项，前往目标目录粘贴")
     }
@@ -1305,6 +1486,12 @@ internal class OmniFilesController(
     }
 
     fun moveToTrash(paths: List<String>) {
+        if (paths.any { it.onPhone() }) return confirmPhone(paths,false) {
+            scope.launch {
+                paths.forEach { remote.mutate("delete",checked(it)) }
+                loadCurrentLocation()
+            }
+        }
         if (paths.isEmpty()) return
         scope.launch {
             trashDir.mkdirs()
@@ -1353,6 +1540,12 @@ internal class OmniFilesController(
     }
 
     fun deletePermanently(paths: List<String>) {
+        if (paths.any { it.onPhone() }) return confirmPhone(paths,false) {
+            scope.launch {
+                paths.forEach { remote.mutate("delete",checked(it)) }
+                loadCurrentLocation()
+            }
+        }
         if (paths.isEmpty()) return
         scope.launch {
             var count = 0
@@ -1408,6 +1601,7 @@ internal class OmniFilesController(
     }
 
     fun compressToZip(paths: List<String>) {
+        if (paths.any { it.onPhone() }) return showToast("请先复制到 Quest 再压缩")
         if (paths.isEmpty()) return
         val first = File(paths.first())
         val parent = first.parentFile ?: File(downloadsPath)
@@ -1445,6 +1639,7 @@ internal class OmniFilesController(
     }
 
     fun extractZip(entry: OmniFileEntry) {
+        if (entry.path.onPhone()) return showToast("请先复制到 Quest 再解压")
         val src = File(entry.path)
         val parent = src.parentFile ?: File(downloadsPath)
         startTrackedTransfer(

@@ -42,6 +42,9 @@ internal class KeyMapperStore(context: Context) {
         prefs.edit().putString(KEY_CONFIG, encoded).apply()
     }
 
+    fun saveEmergencyPause(config: KeyMapperConfig): Boolean =
+        prefs.edit().putString(KEY_CONFIG, json.encodeToString(config)).commit()
+
     fun saveRollbackSnapshot(config: KeyMapperConfig) {
         val encoded = runCatching { json.encodeToString(config) }.getOrNull() ?: return
         prefs.edit().putString(KEY_ROLLBACK, encoded).apply()

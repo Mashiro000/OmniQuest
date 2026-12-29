@@ -1,6 +1,7 @@
 package com.omniquest.app.qgo
 
 import com.omniquest.core.model.FfrLevel
+import com.omniquest.core.model.InstalledAppInfo
 import com.omniquest.core.model.QuestModel
 
 /**
@@ -10,6 +11,56 @@ import com.omniquest.core.model.QuestModel
  * - 5 套常用视频录制增强预设
  */
 object QgoPresetCatalog {
+
+    private data class Recommendation(val pkg: String, val title: String, val tier: QgoTier)
+
+    private val recommendations = listOf(
+        Recommendation("com.beatgames.beatsaber", "Beat Saber", QgoTier.PERFORMANCE),
+        Recommendation("com.Sanzaru.Wrath2", "Asgard's Wrath 2", QgoTier.HD),
+        Recommendation("com.MightyCoconut.WalkaboutMiniGolf", "Walkabout Mini Golf", QgoTier.HD_PLUS),
+        Recommendation("com.vrchat.oculus.quest", "VRChat", QgoTier.BALANCED),
+        Recommendation("com.Armature.VR4", "Resident Evil 4 VR", QgoTier.BALANCED),
+        Recommendation("com.ForFunLabs.ElevenTableTennis", "Eleven Table Tennis", QgoTier.PERFORMANCE),
+        Recommendation("com.VerticalRobot.RedMatter2", "Red Matter 2", QgoTier.HD_PLUS),
+        Recommendation("com.VertigoGames.MetroAwakening", "Metro Awakening", QgoTier.PERFORMANCE),
+        Recommendation("com.camouflaj.BatmanArkhamShadow", "Batman Arkham Shadow", QgoTier.HD),
+        Recommendation("com.Incuvo.BulletstormVR", "Bulletstorm VR", QgoTier.PERFORMANCE),
+        Recommendation("com.MirageSoft.RealVrFishing", "Real VR Fishing", QgoTier.HD_PLUS),
+        Recommendation("com.CloudheadGames.PistolWhip", "Pistol Whip", QgoTier.PERFORMANCE),
+        Recommendation("com.SUPERHOT_Team.SUPERHOT_VR", "SUPERHOT VR", QgoTier.PERFORMANCE),
+        Recommendation("com.Warpfrog.BladeAndSorcery", "Blade & Sorcery Nomad", QgoTier.BALANCED),
+        Recommendation("com.StressLevelZero.BONELAB", "BONELAB", QgoTier.PERFORMANCE),
+        Recommendation("com.Othergate.DungeonsOfEternity", "Dungeons of Eternity", QgoTier.BALANCED)
+    )
+
+    // Alternate package ids observed on Quest 3. Profiles always use the actual installed id.
+    private val aliases = mapOf(
+        "com.vertigogames.ImpactDevelopment" to "com.VertigoGames.MetroAwakening",
+        "com.Miragesoft.RealVrFishingQ" to "com.MirageSoft.RealVrFishing",
+        "unity.SUPERHOT_Team.SUPERHOT_VR_QA" to "com.SUPERHOT_Team.SUPERHOT_VR"
+    )
+
+    private fun normalized(label: String) = label.lowercase().filter { it.isLetterOrDigit() }
+    private fun match(pkg: String, title: String?) = recommendations.firstOrNull { it.pkg.equals(aliases[pkg] ?: pkg, true) }
+        ?: title?.let { label -> recommendations.firstOrNull { normalized(it.title) == normalized(label) } }
+
+    fun recommendedTier(pkg: String, title: String? = null): QgoTier? = match(pkg, title)?.tier
+
+    fun recommendation(pkg: String, title: String?, device: QuestModel): QgoGameProfile? {
+        val game = match(pkg, title) ?: return null
+        return builtInGameCatalog(device).first { it.packageName == game.pkg }
+            .tiers.getValue(game.tier).copy(packageName = pkg)
+    }
+
+    fun forInstalledApps(device: QuestModel, apps: List<InstalledAppInfo>): List<QgoCatalogEntry> {
+        val byTitle = apps.filterNot { it.isSystemApp }.associateBy { normalized(it.label) }
+        val packages = apps.mapTo(hashSetOf()) { it.packageName }
+        return builtInGameCatalog(device).map { entry ->
+            val pkg = packages.firstOrNull { aliases[it] == entry.packageName } ?: byTitle[normalized(entry.gameTitle)]?.packageName
+            if (entry.packageName in packages || pkg == null) entry else entry.copy(
+                packageName = pkg, tiers = entry.tiers.mapValues { it.value.copy(packageName = pkg) })
+        }
+    }
 
     fun buildTierProfile(
         packageName: String,
@@ -104,7 +155,7 @@ object QgoPresetCatalog {
         QgoCatalogEntry(
             packageName = "com.beatgames.beatsaber",
             gameTitle = "Beat Saber",
-            notes = "音游优先保证 90/120Hz 零掉帧，Quest 3 可稳跑 135% + 90Hz",
+            notes = "音游优先高刷新率，建议根据实测帧率微调",
             tiers = mapOf(
                 QgoTier.HD_PLUS to QgoGameProfile("com.beatgames.beatsaber", QgoTier.HD_PLUS, 145, refreshRateHz = 90, cpuLevel = 4, gpuLevel = device.maxGpuLevel, adrenoBoost = true, ffrLevel = FfrLevel.LOW, source = "BUILTIN"),
                 QgoTier.PERFORMANCE to QgoGameProfile("com.beatgames.beatsaber", QgoTier.PERFORMANCE, 115, refreshRateHz = 120.coerceAtMost(device.supportedRefreshRates.maxOrNull() ?: 90), cpuLevel = device.maxCpuLevel, gpuLevel = device.maxGpuLevel, adrenoBoost = true, ffrLevel = FfrLevel.MEDIUM, source = "BUILTIN")
@@ -131,7 +182,7 @@ object QgoPresetCatalog {
         QgoCatalogEntry(
             packageName = "com.MightyCoconut.WalkaboutMiniGolf",
             gameTitle = "Walkabout Mini Golf",
-            notes = "渲染轻量，Quest 3 可直接拉满 160% 超清",
+            notes = "优先远景清晰度，留意温度和低帧表现",
             tiers = mapOf(
                 QgoTier.HD_PLUS to QgoGameProfile("com.MightyCoconut.WalkaboutMiniGolf", QgoTier.HD_PLUS, 160, refreshRateHz = 90, cpuLevel = 3, gpuLevel = device.maxGpuLevel, ffrLevel = FfrLevel.OFF, source = "BUILTIN")
             )
@@ -168,13 +219,18 @@ object QgoPresetCatalog {
                 QgoTier.PERFORMANCE to QgoGameProfile("com.GuyGodin.VirtualDesktop", QgoTier.PERFORMANCE, 100, cpuLevel = 4, gpuLevel = 4.coerceAtMost(device.maxGpuLevel), ffrLevel = FfrLevel.OFF, source = "BUILTIN")
             )
         )
-    )
+    ) + recommendations.drop(6).map { game ->
+        QgoCatalogEntry(game.pkg, game.title, targetDevice = device.name,
+            tiers = mapOf(game.tier to buildTierProfile(game.pkg, game.tier, device).copy(source = "BUILTIN")),
+            notes = "建议从${game.tier.label}开始，根据单局复盘再调整")
+    }
 
     /** 常用录屏增强预设（模块 5）。 */
     fun recordingPresets(): List<QgoCaptureSettings> = listOf(
         QgoCaptureSettings("1080p 横屏 (16:9 · 60fps)", 1920, 1080, 15, true, QgoCaptureEye.LEFT, true),
         QgoCaptureSettings("1080p 竖屏 (9:16 · 短视频)", 1080, 1920, 15, true, QgoCaptureEye.LEFT, true),
         QgoCaptureSettings("2K 超清宽屏 (2560×1440)", 2560, 1440, 25, true, QgoCaptureEye.LEFT, true),
+        QgoCaptureSettings("4K 横屏 (3840×2160)", 3840, 2160, 60, true, QgoCaptureEye.LEFT, true),
         QgoCaptureSettings("3K 极致画质 (3200×1800)", 3200, 1800, 35, true, QgoCaptureEye.LEFT, true),
         QgoCaptureSettings("双眼 3D SBS 立体录制", 3840, 1920, 30, true, QgoCaptureEye.BOTH_3D_SBS, true)
     )

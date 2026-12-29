@@ -52,6 +52,10 @@ enum class KeyActionType(
     OPEN_HOME("打开 OmniQuest 主屏幕", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_LINK("打开 OmniLink", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_BOOST("打开 OmniBoost", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_GUARD("打开后台守护", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_CLEANER("打开空间清理", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_SPACE_LENS("打开空间透镜", ActionCategory.AUTOMATION, "基础能力"),
+    CLEAN_BACKGROUND("一键清理后台", ActionCategory.AUTOMATION, "Shizuku / 无障碍"),
     OPEN_TOOL("打开指定工具", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_SETTINGS("打开设置中心", ActionCategory.AUTOMATION, "基础能力"),
     STOP_CAST("停止当前投屏", ActionCategory.AUTOMATION, "基础能力"),
@@ -70,7 +74,10 @@ enum class KeyActionType(
 
     // 应用
     LAUNCH_APP("打开应用", ActionCategory.APP, "基础能力"),
+    LAUNCH_ACTIVITY("打开应用页面", ActionCategory.APP, "基础能力"),
+    STOP_APP("关闭应用", ActionCategory.APP, "Shizuku"),
     OPEN_URL("打开链接 / 快捷方式", ActionCategory.APP, "基础能力"),
+    OMNI_FEATURE("OmniQuest 功能", ActionCategory.AUTOMATION, "基础能力"),
 
     // 媒体
     MEDIA_PLAY_PAUSE("播放 / 暂停", ActionCategory.MEDIA, "基础能力"),
@@ -126,9 +133,16 @@ data class KeyActionSpec(
     val unknownActionId: String = ""
 ) {
     fun summary(): String = when (actionType) {
+        KeyActionType.OMNI_FEATURE -> OmniFeatureRegistry.findById(textOrUrl)?.title
+            ?: targetAppLabel.ifBlank { textOrUrl.ifBlank { "OmniQuest 功能" } }
+        KeyActionType.OPEN_TOOL -> OmniFeatureRegistry.findById("tool_$textOrUrl")?.title
+            ?: if (textOrUrl == "controlcenter") "打开控制中心" else "打开工具 · $textOrUrl"
         KeyActionType.SIMULATE_KEY -> "发送 ${KeyCodeCatalog.formatTriggerKeys(targetKeyCodes)}"
         KeyActionType.LAUNCH_APP -> "打开 ${targetAppLabel.ifBlank { targetPackage.ifBlank { "未选应用" } }}"
-        KeyActionType.APP_SHORTCUT -> "快捷方式 · $targetPackage / $shortcutId"
+        KeyActionType.LAUNCH_ACTIVITY -> targetAppLabel.ifBlank { "打开 ${textOrUrl.substringAfterLast('.').ifBlank { targetPackage }}" }
+        KeyActionType.STOP_APP -> "关闭 ${targetAppLabel.ifBlank { targetPackage.ifBlank { "未选应用" } }}"
+        KeyActionType.APP_SHORTCUT -> targetAppLabel.ifBlank { "快捷方式 · ${shortcutId.ifBlank { targetPackage }}" }
+        KeyActionType.ACTIVITY_INTENT -> targetAppLabel.ifBlank { "打开 ${textOrUrl.take(24).ifBlank { intentAction.take(24) }}" }
         KeyActionType.OPEN_URL -> "打开链接 ${textOrUrl.take(24).ifBlank { "未填写" }}"
         KeyActionType.INPUT_TEXT -> "输入文本「${textOrUrl.take(18)}」"
         KeyActionType.DELAY -> "延时 ${delayMs}ms"

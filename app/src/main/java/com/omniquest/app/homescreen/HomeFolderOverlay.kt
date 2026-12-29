@@ -1075,7 +1075,7 @@ private fun FolderAppTile(
                 useInitialFallback = useInitialFallback,
             )
             if (editMode && canUninstall) {
-                HomeDeleteBadge(
+                HomeMoreBadge(
                     onClick = onUninstallApp,
                     modifier = Modifier
                         .align(Alignment.TopStart)

@@ -10,6 +10,7 @@ object SpatialAppContract {
     const val PHONE = "phone"
     const val MIRROR = "mirror"
     const val QUEST = "quest"
+    const val QUEST_STEREO = "quest_stereo"
     const val TOOL = "tool"
     const val EXTERNAL_TOOL = "external_tool"
     const val SLOT = "slot"
@@ -42,6 +43,7 @@ object SpatialAppContract {
     const val CMD_SCREEN_POWER = "screen_power"
     const val CMD_MUTE = "mute"
     const val CMD_DPI = "dpi"
+    const val CMD_STEREO = "stereo"
     const val OPEN = 1
     const val CLOSE = 2
     const val TOUCH = 3

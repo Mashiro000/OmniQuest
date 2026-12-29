@@ -1,0 +1,53 @@
+{
+  "version": "v2026.12.18",
+  "updatedAt": "2026-12-18",
+  "schemaVersion": 2,
+  "revokedRuleIds": [],
+  "packs": [
+    {
+      "id": "android_common",
+      "fileName": "rules/android_common.json",
+      "name": "Android 通用临时与日志规则",
+      "version": "v2.4.0",
+      "sha256": "84c5c9750d96ac37a5be18247973f762ceffa62c39e953dd742e016ed8d1db3b",
+      "updatedAt": "2026-12-18",
+      "changelog": "v2：新增标准应用缓存、目录式日志、系统垃圾、缩略图、UE/Unity 日志、WebView 与 shader 缓存；.part/.bak 等继续强制保护。"
+    },
+    {
+      "id": "installer",
+      "fileName": "rules/installer.json",
+      "name": "安装包状态识别规则",
+      "version": "v1.9.0",
+      "sha256": "5820b2823fce4cb734efebe72e98d0a390d78bf5a00bb3f87fa31d312cc5a22b",
+      "updatedAt": "2026-12-18",
+      "changelog": "v2：共享存储安装包一律需要确认；OmniLink 副本由专属规则处理。"
+    },
+    {
+      "id": "omnilink",
+      "fileName": "rules/omnilink.json",
+      "name": "OmniLink 传输与安装规则",
+      "version": "v1.3.0",
+      "sha256": "3b738a61e929f0f3fae4e2167a8d92fabdb39b0cac50adc915fedc8a46f11cd1",
+      "updatedAt": "2026-12-18",
+      "changelog": "v2：保留已完成导入副本规则，继续要求传输完成与无活动引用证据。"
+    },
+    {
+      "id": "quest_common",
+      "fileName": "rules/quest_common.json",
+      "name": "Quest 平台通用规则",
+      "version": "v2.5.0",
+      "sha256": "692163c90ac40ae418a66f64734c689de694c880d1e23efb0a871f74b2233ddc",
+      "updatedAt": "2026-12-18",
+      "changelog": "v2：规则改用 APP_DATA + pathGlob + ownership；Quest 浏览器 / 投屏 / OmniQuest 自身缓存。"
+    },
+    {
+      "id": "uninstall_residue",
+      "fileName": "rules/uninstall_residue.json",
+      "name": "卸载残留与存档防误删规则",
+      "version": "v2.2.0",
+      "sha256": "64071b090731f162561896e4f38590a6700ef70105073a0b108b0cc7dffaee5e",
+      "updatedAt": "2026-12-18",
+      "changelog": "v2：孤儿判定结合可信安装清单；缓存子树可复核，其余残留仅分析；OBB 一律仅分析。"
+    }
+  ]
+}

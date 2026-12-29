@@ -1,44 +1,36 @@
 package com.omniquest.app
 
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Window
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.core.view.WindowCompat
+import dev.questui.configureQuestGlass
 
 internal fun ComponentActivity.configureTranslucentWindow() {
     WindowCompat.setDecorFitsSystemWindows(window, false)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setTranslucent(true)
-    window.setFormat(PixelFormat.TRANSLUCENT)
-    window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        // PhoneWindow needs its decor initialized before applying background blur on Horizon OS.
-        window.decorView
-        window.setBackgroundBlurRadius(80)
-    }
+    configureQuestGlass()
 }
 
-/** Requests compositor blur of the scene behind this Android window. */
-@Composable
-internal fun SystemWindowBlur(window: Window, lowOverheadMode: Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-    val radiusPx = if (lowOverheadMode) 0 else 80
+// Match Quest UI's default request. Horizon OS chooses the actual frost appearance.
+internal fun frostRadiusPx(enabled: Boolean, lowOverheadMode: Boolean): Int =
+    if (enabled && !lowOverheadMode) 80 else 0
 
-    // Use DisposableEffect (not LifecycleStartEffect) so the main window keeps its passthrough glass blur
-    // while visible alongside other spatial windows on Horizon OS instead of clearing to 0 on onStop().
-    DisposableEffect(window, radiusPx) {
+/** Horizon composites the room behind the window. Surface opacity is independent. */
+@Composable
+internal fun SystemWindowBlur(
+    window: Window, lowOverheadMode: Boolean, enabled: Boolean = true
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val radiusPx = frostRadiusPx(enabled, lowOverheadMode)
+    LaunchedEffect(window, radiusPx) {
         window.decorView
         window.setBackgroundBlurRadius(radiusPx)
-        onDispose {
-            if (radiusPx != 0) {
-                window.setBackgroundBlurRadius(0)
-            }
-        }
+    }
+    // Keep the request alive across route switches, opacity changes and multi-window onStop.
+    DisposableEffect(window) {
+        onDispose { window.setBackgroundBlurRadius(0) }
     }
 }

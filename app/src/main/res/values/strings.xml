@@ -7,6 +7,10 @@
     <string name="omnikey_open_home">Open OmniQuest Home</string>
     <string name="omnikey_open_link">Open OmniLink</string>
     <string name="omnikey_open_boost">Open OmniBoost</string>
+    <string name="omnikey_open_guard">Open Background Guard</string>
+    <string name="omnikey_open_cleaner">Open Space Cleaner</string>
+    <string name="omnikey_open_space_lens">Open Space Lens</string>
+    <string name="omnikey_clean_background">Clean Background Apps</string>
     <string name="omnikey_open_tool">Open a tool</string>
     <string name="omnikey_open_settings">Open Settings</string>
     <string name="omnikey_stop_cast">Stop active casting</string>

@@ -66,8 +66,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.omniquest.core.designsystem.OmniVisionMenuDivider
+import com.omniquest.core.designsystem.OmniVisionMenuRow
+import com.omniquest.core.designsystem.OmniVisionMenuSurface
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.delay
 import com.omniquest.app.OmniQuestViewModel
 import com.omniquest.app.appvolume.rememberAppIconBitmap
+import com.omniquest.app.ui.CleanActionBtn
+import com.omniquest.app.ui.MasterDetailNavItem
+import com.omniquest.app.ui.SpatialMasterDetailShell
 import com.omniquest.app.ui.VisionButtonStyle
 import com.omniquest.app.ui.VisionChevronTrailing
 import com.omniquest.app.ui.VisionCircleGlassButton
@@ -80,7 +89,6 @@ import com.omniquest.app.ui.VisionRow
 import com.omniquest.app.ui.VisionStatusBadge
 import com.omniquest.app.ui.VisionToggleRow
 import com.omniquest.app.ui.VisionTokens
-import com.omniquest.app.ui.VisionToolSplitPane
 import com.omniquest.app.ui.openToolWindow
 import com.omniquest.core.model.InstalledAppInfo
 import dev.questui.QuestSegmentedControl
@@ -103,7 +111,7 @@ internal enum class A11yNavTab(
 }
 
 @Composable
-fun AccessibilityManagerScreen(vm: OmniQuestViewModel) {
+fun AccessibilityManagerScreen(vm: OmniQuestViewModel, embedded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val controller = vm.container.accessibilityManager
@@ -121,6 +129,13 @@ fun AccessibilityManagerScreen(vm: OmniQuestViewModel) {
     var localDisableEditServiceId by remember { mutableStateOf<String?>(null) }
     var serviceQuery by remember { mutableStateOf("") }
     var banner by remember { mutableStateOf<String?>(null) }
+    val a11yPrefs = remember(context) {
+        context.getSharedPreferences(AccessibilityStore.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    }
+    var showGestureBarWarning by remember {
+        mutableStateOf(!a11yPrefs.getBoolean(AccessibilityStore.KEY_GESTURE_BAR_WARNING_ACK, false))
+    }
+    val a11yHazeState = remember { HazeState() }
 
     LaunchedEffect(Unit) {
         controller.refreshAll()
@@ -164,113 +179,102 @@ fun AccessibilityManagerScreen(vm: OmniQuestViewModel) {
 
     val hasSubPage = detailService != null || localEditService != null
 
-    VisionToolSplitPane(
-        windowTitle = "无障碍管理",
-        pageTitle = pageTitle,
-        navEntries = navEntries,
-        selectedId = currentTab.id,
-        onSelectNav = { id ->
-            detailServiceId = null
-            localDisableEditServiceId = null
-            currentTab = A11yNavTab.entries.firstOrNull { it.id == id } ?: A11yNavTab.SERVICES
-        },
-        showBackButton = hasSubPage,
-        onBack = {
-            if (localDisableEditServiceId != null) {
-                localDisableEditServiceId = null
-            } else {
-                detailServiceId = null
-            }
-        },
-        bannerMessage = banner,
-        onDismissBanner = { banner = null },
-        titleAlignStart = true,
-        headerActions = {
-            if (!hasSubPage) {
-                when (currentTab) {
-                    A11yNavTab.SERVICES, A11yNavTab.KEEP_ALIVE -> {
-                        VisionCircleGlassButton(
-                            contentDescription = "检测崩溃",
-                            enabled = !isCheckingCrash,
-                            onClick = {
-                                scope.launch {
-                                    val res = controller.checkAndRepairCrashedServices("手动检测", forceRepairAll = false)
-                                    banner = res.getOrElse { it.message ?: "检测失败" }
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().hazeSource(a11yHazeState)) {
+            SpatialMasterDetailShell(
+                sectionTitle = if (hasSubPage) pageTitle else "无障碍管理",
+                backLabel = if (hasSubPage) "返回" else if (embedded) "返回" else "关闭",
+                onBack = {
+                    if (localDisableEditServiceId != null) {
+                        localDisableEditServiceId = null
+                    } else if (detailServiceId != null) {
+                        detailServiceId = null
+                    } else if (embedded) {
+                        com.omniquest.app.nav.QuestNavState.navigate(
+                            com.omniquest.app.nav.TopLevelCategory.Overview,
+                            "device",
+                        )
+                    }
+                },
+                navItems = navEntries.map { entry ->
+                    MasterDetailNavItem(
+                        id = entry.id,
+                        title = entry.label,
+                        icon = entry.icon,
+                        countText = entry.count.orEmpty(),
+                    )
+                },
+                selectedId = currentTab.id,
+                onSelectNav = { id ->
+                    detailServiceId = null
+                    localDisableEditServiceId = null
+                    currentTab = A11yNavTab.entries.firstOrNull { it.id == id } ?: A11yNavTab.SERVICES
+                },
+                topBarTrailing = {
+                    if (!hasSubPage) {
+                        when (currentTab) {
+                            A11yNavTab.SERVICES, A11yNavTab.KEEP_ALIVE -> {
+                                CleanActionBtn(
+                                    if (config.oneKeyPaused) "恢复全部" else "一键暂停",
+                                ) {
+                                    scope.launch {
+                                        val res = controller.toggleOneKeyPause()
+                                        banner = res.getOrElse { it.message ?: "操作失败" }
+                                    }
+                                }
+                                CleanActionBtn(
+                                    if (crashedCount > 0) "修复崩溃($crashedCount)" else "检测崩溃",
+                                    enabled = !isCheckingCrash,
+                                ) {
+                                    scope.launch {
+                                        val res = controller.checkAndRepairCrashedServices("手动检测", forceRepairAll = false)
+                                        banner = res.getOrElse { it.message ?: "检测失败" }
+                                    }
+                                }
+                                CleanActionBtn("刷新") {
+                                    scope.launch {
+                                        controller.refreshAll()
+                                        banner = "已刷新无障碍服务状态"
+                                    }
                                 }
                             }
-                        ) {
-                            Icon(
-                                Icons.Rounded.HealthAndSafety,
-                                contentDescription = null,
-                                tint = if (crashedCount > 0) VisionTokens.Red else VisionTokens.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        VisionCircleGlassButton(
-                            contentDescription = "刷新",
-                            onClick = {
-                                scope.launch {
-                                    controller.refreshAll()
-                                    banner = "已刷新无障碍服务状态"
+
+                            A11yNavTab.LOGS -> {
+                                CleanActionBtn("清空日志", enabled = logs.isNotEmpty()) {
+                                    controller.clearLogs()
+                                    banner = "已清空无障碍运行日志"
                                 }
                             }
-                        ) {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                tint = VisionTokens.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        if (currentTab == A11yNavTab.SERVICES) {
-                            QuestTextField(
-                                value = serviceQuery,
-                                onValueChange = { serviceQuery = it },
-                                label = "",
-                                placeholder = "搜索应用名、服务名或包名…",
-                                shape = QuestTextFieldShape.Pill,
-                                modifier = Modifier.width(240.dp)
-                            )
-                        }
-                    }
 
-                    A11yNavTab.LOGS -> {
-                        VisionCircleGlassButton(
-                            contentDescription = "清空日志",
-                            enabled = logs.isNotEmpty(),
-                            onClick = {
-                                controller.clearLogs()
-                                banner = "已清空无障碍运行日志"
-                            }
-                        ) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = VisionTokens.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            else -> Unit
                         }
                     }
-
-                    else -> Unit
-                }
-            }
-        },
-        sidebarFooter = {
-            VisionGlassActionButton(
-                label = if (config.oneKeyPaused) "恢复全部服务" else "一键暂停全部",
-                style = if (config.oneKeyPaused) VisionButtonStyle.Primary else VisionButtonStyle.Secondary,
-                icon = if (config.oneKeyPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    scope.launch {
-                        val res = controller.toggleOneKeyPause()
-                        banner = res.getOrElse { it.message ?: "操作失败" }
+                },
+            ) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    banner?.let { msg ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable { banner = null }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = msg,
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("知道了", color = Color(0xFF60A5FA), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
-                }
-            )
-        }
-    ) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         when {
             localEditService != null -> LocalDisableAppPickerSubPage(
                 service = localEditService,
@@ -336,6 +340,19 @@ fun AccessibilityManagerScreen(vm: OmniQuestViewModel) {
                 )
             }
         }
+                    }
+                }
+            }
+        }
+        if (showGestureBarWarning) {
+            GestureBarRiskWarningDialog(
+                hazeState = a11yHazeState,
+                onConfirm = {
+                    a11yPrefs.edit().putBoolean(AccessibilityStore.KEY_GESTURE_BAR_WARNING_ACK, true).apply()
+                    showGestureBarWarning = false
+                }
+            )
+        }
     }
 }
 
@@ -377,126 +394,206 @@ private fun ServicesTab(
         }
     }
 
-    VisionContentList {
-        item(key = "a11y_hero") {
-            val accent = when {
-                config.oneKeyPaused -> VisionTokens.Amber
-                crashedCount > 0 -> VisionTokens.Red
-                perms.canControlServices -> VisionTokens.Green
-                else -> VisionTokens.Amber
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // 简洁状态头（匹配 SpatialMasterDetailShell 风格，不再使用旧插件 VisionHeroStatusCard）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "已开启 $enabledCount 项 · 加锁保活 $lockedCount 项" +
+                        if (crashedCount > 0) " · 崩溃 $crashedCount" else "",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = when {
+                        config.oneKeyPaused -> "已暂停 ${config.oneKeySnapshot.size} 个无障碍服务"
+                        perms.canControlServices -> "共 ${services.size} 个服务 · ${perms.shellBackendLabel}"
+                        else -> "需要 WRITE_SECURE_SETTINGS 权限或连接内置 Shizuku"
+                    },
+                    color = Color.White.copy(alpha = 0.60f),
+                    fontSize = 12.sp,
+                )
             }
-            val badge = when {
-                config.oneKeyPaused -> "已一键暂停"
-                crashedCount > 0 -> "发现 $crashedCount 处崩溃"
-                perms.hasWriteSecureSettings -> "直写就绪"
-                perms.shellConnected -> perms.shellBackendLabel
-                else -> "待授权"
+            when {
+                config.oneKeyPaused -> CleanActionBtn("恢复全部") {
+                    scope.launch { onNotice(controller.toggleOneKeyPause().getOrElse { it.message ?: "恢复失败" }) }
+                }
+                !perms.hasWriteSecureSettings && perms.shellConnected -> CleanActionBtn("一键授权") {
+                    scope.launch { onNotice(controller.grantPermissionsViaShell().getOrElse { it.message ?: "授权失败" }) }
+                }
+                !perms.canControlServices -> CleanActionBtn("启动 Shizuku") {
+                    openToolWindow(context, "shizuku")
+                }
             }
-            VisionHeroStatusCard(
-                icon = if (crashedCount > 0) Icons.Rounded.WarningAmber else Icons.Rounded.AccessibilityNew,
-                accent = accent,
-                title = "已开启 $enabledCount 项 · 加锁保活 $lockedCount 项",
-                badgeText = badge,
-                subtitle = if (config.oneKeyPaused) {
-                    "已暂停 ${config.oneKeySnapshot.size} 个无障碍服务，点击左下角可随时恢复"
-                } else if (perms.canControlServices) {
-                    "共识别 ${services.size} 个无障碍服务 · 守护进程${if (perms.daemonRunning) "运行中" else "待机中"}"
-                } else {
-                    "需要 WRITE_SECURE_SETTINGS 权限或连接内置 Shizuku 才能直接开关与保活服务"
-                },
-                trailing = {
-                    when {
-                        config.oneKeyPaused -> {
-                            VisionGlassActionButton(
-                                label = "恢复服务",
-                                style = VisionButtonStyle.Primary,
-                                onClick = {
-                                    scope.launch {
-                                        onNotice(controller.toggleOneKeyPause().getOrElse { it.message ?: "恢复失败" })
-                                    }
-                                }
-                            )
-                        }
-                        !perms.hasWriteSecureSettings && perms.shellConnected -> {
-                            VisionGlassActionButton(
-                                label = "一键授权",
-                                style = VisionButtonStyle.Primary,
-                                onClick = {
-                                    scope.launch {
-                                        onNotice(controller.grantPermissionsViaShell().getOrElse { it.message ?: "授权失败" })
-                                    }
-                                }
-                            )
-                        }
-                        !perms.canControlServices -> {
-                            VisionGlassActionButton(
-                                label = "启动 Shizuku",
-                                style = VisionButtonStyle.Primary,
-                                onClick = { openToolWindow(context, "shizuku") }
-                            )
-                        }
-                        else -> null
+        }
+
+        // 筛选标签栏
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                filterLabels.forEachIndexed { idx, label ->
+                    val selected = filterIndex == idx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                            .clickable { filterIndex = idx }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        )
                     }
                 }
-            )
-        }
-
-        item(key = "a11y_filter_bar") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (config.userAppsOnly) Color(0xFF0A84FF).copy(alpha = 0.30f) else Color.White.copy(alpha = 0.08f))
+                    .clickable { controller.updateSettings { it.copy(userAppsOnly = !it.userAppsOnly) } }
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
             ) {
-                QuestSegmentedControl(
-                    labels = filterLabels,
-                    selected = filterIndex,
-                    onSelect = { filterIndex = it },
-                    modifier = Modifier.weight(1f)
-                )
-                VisionGlassActionButton(
-                    label = if (config.userAppsOnly) "仅用户应用" else "含系统应用",
-                    style = if (config.userAppsOnly) VisionButtonStyle.Primary else VisionButtonStyle.Secondary,
-                    onClick = {
-                        controller.updateSettings { it.copy(userAppsOnly = !it.userAppsOnly) }
-                    }
+                Text(
+                    text = if (config.userAppsOnly) "仅用户应用" else "含系统应用",
+                    color = Color.White,
+                    fontSize = 12.sp,
                 )
             }
         }
 
-        item(key = "a11y_service_list") {
-            VisionGroup(
-                title = "${filterLabels[filterIndex]}（${filtered.size}）"
+        // 服务列表（统一紧凑深色半透明玻璃行）
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
             ) {
-                if (filtered.isEmpty()) {
-                    VisionRow(
-                        title = "没有匹配的无障碍服务",
-                        subtitle = if (query.isNotBlank()) "尝试清空搜索关键字或切换筛选条件" else "当前分类下暂无服务"
-                    )
-                } else {
-                    filtered.forEachIndexed { idx, entry ->
-                        key(entry.componentId) {
-                            AccessibilityServiceRow(
-                                entry = entry,
-                                compact = config.compactList,
-                                showDivider = idx < filtered.lastIndex,
-                                onClick = { onOpenDetail(entry.componentId) },
-                                onToggleEnabled = { next ->
-                                    scope.launch {
-                                        val res = controller.setServiceEnabled(entry.componentId, next)
-                                        res.onFailure {
-                                            onNotice(it.message ?: "切换失败，请先在权限与设置中授权")
-                                            if (!perms.canControlServices) onJumpSettings()
-                                        }
+                Text("当前分类下暂无无障碍服务", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+            }
+        } else {
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(filtered.size, key = { idx -> filtered[idx].componentId }) { idx ->
+                    val entry = filtered[idx]
+                    val iconBitmap = rememberAppIconBitmap(entry.packageName)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .clickable { onOpenDetail(entry.componentId) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (iconBitmap != null) {
+                                Image(
+                                    bitmap = iconBitmap,
+                                    contentDescription = entry.appLabel,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = entry.appLabel,
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (entry.isLocked) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(0xFF0A84FF).copy(alpha = 0.22f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text("保活", color = Color(0xFF60A5FA), fontSize = 10.sp)
                                     }
-                                },
-                                onToggleLock = {
+                                }
+                                if (entry.isCrashed) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(0xFFFF453A).copy(alpha = 0.22f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text("崩溃", color = Color(0xFFFF8A80), fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = if (entry.serviceLabel != entry.appLabel) "${entry.serviceLabel} · ${entry.packageName}" else entry.packageName,
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (entry.isLocked) Color(0xFF0A84FF).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                                .clickable {
                                     scope.launch {
                                         val res = controller.setServiceLocked(entry.componentId, !entry.isLocked)
                                         onNotice(res.getOrElse { it.message ?: "锁定失败" })
                                     }
-                                }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (entry.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = if (entry.isLocked) "取消保活锁定" else "加锁保活",
+                                tint = if (entry.isLocked) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.60f),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
+                        QuestToggle(
+                            checked = entry.isEnabled,
+                            onCheckedChange = { next ->
+                                scope.launch {
+                                    val res = controller.setServiceEnabled(entry.componentId, next)
+                                    res.onFailure {
+                                        onNotice(it.message ?: "切换失败，请先授权")
+                                        if (!perms.canControlServices) onJumpSettings()
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -966,6 +1063,81 @@ private fun LocalDisableAppPickerSubPage(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GestureBarRiskWarningDialog(
+    hazeState: HazeState,
+    onConfirm: () -> Unit
+) {
+    var secondsLeft by remember { mutableIntStateOf(5) }
+    LaunchedEffect(Unit) {
+        while (secondsLeft > 0) {
+            delay(1000L)
+            secondsLeft--
+        }
+    }
+    val textPrimary = Color.White.copy(alpha = 0.96f)
+    val textSecondary = Color.White.copy(alpha = 0.72f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.08f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val tokens = com.omniquest.core.designsystem.LocalSpatialTokens.current
+        OmniVisionMenuSurface(
+            hazeState = hazeState,
+            cornerRadius = 26.dp,
+            drawOwnBackdrop = false,
+            modifier = Modifier
+                .width(396.dp)
+                .background(tokens.panelBaseColor.copy(alpha = 1f), RoundedCornerShape(26.dp))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = VisionTokens.Amber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "无障碍权限风险提示",
+                    color = textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = "部分需要「控制屏幕 / 过滤输入事件」权限的无障碍服务开启或锁定保活后，可能会导致 Quest 窗口底部的「小白条」无法操作或消失。\n\n如遇异常，可在左下角点击「一键暂停全部」或关闭对应服务恢复。",
+                color = textSecondary,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            OmniVisionMenuDivider()
+            OmniVisionMenuRow(
+                label = if (secondsLeft > 0) "我已知晓（${secondsLeft}s）" else "我已知晓",
+                leadingIcon = Icons.Rounded.CheckCircle,
+                enabled = secondsLeft == 0,
+                onClick = onConfirm
+            )
         }
     }
 }

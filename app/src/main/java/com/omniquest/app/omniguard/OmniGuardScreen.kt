@@ -1,813 +1,247 @@
 package com.omniquest.app.omniguard
 
-import android.widget.Toast
-import androidx.compose.foundation.Image
+import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.PauseCircleOutline
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.omniquest.app.OmniQuestViewModel
-import com.omniquest.app.appvolume.rememberAppIconBitmap
-import com.omniquest.app.ui.VisionButtonStyle
-import com.omniquest.app.ui.VisionChevronTrailing
-import com.omniquest.app.ui.VisionContentList
-import com.omniquest.app.ui.VisionGlassActionButton
-import com.omniquest.app.ui.VisionGroup
-import com.omniquest.app.ui.VisionHeroStatusCard
-import com.omniquest.app.ui.VisionNavEntry
-import com.omniquest.app.ui.VisionRow
-import com.omniquest.app.ui.VisionStatusBadge
-import com.omniquest.app.ui.VisionToggleRow
-import com.omniquest.app.ui.VisionTokens
-import com.omniquest.app.ui.VisionToolSplitPane
-import com.omniquest.app.ui.openToolWindow
-import dev.questui.QuestButton
-import dev.questui.QuestButtonSize
-import dev.questui.QuestPrompt
-import dev.questui.QuestPromptAction
-import dev.questui.QuestPromptRole
-import dev.questui.QuestSegmentedControl
-import dev.questui.QuestSeparator
-import dev.questui.QuestTextField
-import dev.questui.QuestTextFieldShape
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.omniquest.app.ui.*
+import kotlinx.coroutines.*
 
-internal enum class OmniGuardTab(
-    val id: String,
-    val label: String,
-    val icon: ImageVector,
-    val group: String
-) {
-    OVERVIEW("overview", "概览与休眠", Icons.Rounded.Bedtime, ""),
-    APPS("apps", "应用管理", Icons.Rounded.Apps, ""),
-    AUTO("auto", "自动规则", Icons.Rounded.AutoMode, "智能策略"),
-    LOGS("logs", "执行日志", Icons.AutoMirrored.Rounded.ReceiptLong, "智能策略")
+internal enum class OmniGuardTab(val label: String, val icon: ImageVector) {
+    OVERVIEW("概览与休眠", Icons.Rounded.Bedtime),
+    APPS("应用管理", Icons.Rounded.Apps),
+    AUTO("自动规则", Icons.Rounded.AutoMode),
+    LOGS("执行日志", Icons.AutoMirrored.Rounded.ReceiptLong)
 }
 
+private data class GuardConfirmation(
+    val title: String, val message: String, val confirm: String, val action: () -> Unit
+)
+
 @Composable
-fun OmniGuardScreen(vm: OmniQuestViewModel) {
+fun OmniGuardScreen(vm: OmniQuestViewModel, embedded: Boolean = false) {
     val context = LocalContext.current
-    val controller = vm.container.omniGuard
+    val scope = rememberCoroutineScope()
+    val guard = vm.container.omniGuard
+    val config by guard.config.collectAsState()
+    val apps by guard.apps.collectAsState()
+    val memory by guard.memory.collectAsState()
+    val dynamic by guard.dynamicSnapshot.collectAsState()
+    val refreshing by guard.isRefreshing.collectAsState()
+    val busy by guard.isBusy.collectAsState()
+    val summary by guard.lastBatchSummary.collectAsState()
+    val logs by guard.logs.collectAsState()
+    val shizuku by vm.container.shizuku.status.collectAsState()
+    val adb by vm.container.commandGateway.connectionState.collectAsState()
+    val privileged = (shizuku.connected || adb == com.omniquest.core.model.AdbConnectionState.CONNECTED) &&
+        guard.isPrivilegedConnected
+    var tab by remember { mutableStateOf(OmniGuardTab.OVERVIEW) }
+    var search by remember { mutableStateOf("") }
+    var systemConfirmed by remember(tab) { mutableStateOf(false) }
+    var source by remember(tab) { mutableStateOf(GuardAppSourceFilter.THIRD_PARTY) }
+    var filter by remember { mutableStateOf(GuardAppStateFilter.ALL) }
+    var sort by remember { mutableStateOf(GuardSortMode.RSS_DESC) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var prompt by remember { mutableStateOf<GuardConfirmation?>(null) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+    val complete = rememberModuleScanCompleted("omniguard")
+    val managed = apps.filter { it.isManaged && it.isRunning && !it.isProtected && !it.isFrozen }
+    val selectedApp = apps.firstOrNull { it.packageName == selected }
 
-    val config by controller.config.collectAsState()
-    val apps by controller.apps.collectAsState()
-    val memory by controller.memory.collectAsState()
-    val dynamic by controller.dynamicSnapshot.collectAsState()
-    val isRefreshing by controller.isRefreshing.collectAsState()
-    val isBusy by controller.isBusy.collectAsState()
-    val lastSummary by controller.lastBatchSummary.collectAsState()
-    val logs by controller.logs.collectAsState()
-    val shizukuStatus by vm.container.shizuku.status.collectAsState()
-    val adbState by vm.container.commandGateway.connectionState.collectAsState()
-
-    val isPrivileged = shizukuStatus.connected || adbState == com.omniquest.core.model.AdbConnectionState.CONNECTED
-
-    var currentTab by remember { mutableStateOf(OmniGuardTab.OVERVIEW) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sourceFilter by remember { mutableStateOf(GuardAppSourceFilter.THIRD_PARTY) }
-    var stateFilter by remember { mutableStateOf(GuardAppStateFilter.ALL) }
-    var sortMode by remember { mutableStateOf(GuardSortMode.RSS_DESC) }
-    var selectedApp by remember { mutableStateOf<GuardAppEntry?>(null) }
-    var confirmRestoreAll by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        controller.refreshAll()
-    }
-
-    val runningManagedApps = remember(apps) {
-        apps.filter { it.isManaged && it.isRunning && !it.isProtected }
-    }
-    val navEntries = remember(runningManagedApps.size, logs.size, config.autoEnabled) {
-        listOf(
-            VisionNavEntry(
-                id = OmniGuardTab.OVERVIEW.id,
-                label = OmniGuardTab.OVERVIEW.label,
-                icon = OmniGuardTab.OVERVIEW.icon,
-                count = if (runningManagedApps.isNotEmpty()) "${runningManagedApps.size}" else null
-            ),
-            VisionNavEntry(
-                id = OmniGuardTab.APPS.id,
-                label = OmniGuardTab.APPS.label,
-                icon = OmniGuardTab.APPS.icon
-            ),
-            VisionNavEntry(
-                id = OmniGuardTab.AUTO.id,
-                label = OmniGuardTab.AUTO.label,
-                icon = OmniGuardTab.AUTO.icon,
-                group = OmniGuardTab.AUTO.group,
-                count = if (config.autoEnabled) "开" else null
-            ),
-            VisionNavEntry(
-                id = OmniGuardTab.LOGS.id,
-                label = OmniGuardTab.LOGS.label,
-                icon = OmniGuardTab.LOGS.icon,
-                group = OmniGuardTab.LOGS.group,
-                count = if (logs.isNotEmpty()) "${logs.size}" else null
-            )
-        )
-    }
-
-    VisionToolSplitPane(
-        windowTitle = "智域守护",
-        pageTitle = currentTab.label,
-        navEntries = navEntries,
-        selectedId = currentTab.id,
-        onSelectNav = { id ->
-            currentTab = OmniGuardTab.entries.firstOrNull { it.id == id } ?: OmniGuardTab.OVERVIEW
-        },
-        titleAlignStart = true,
-        headerActions = {
-            VisionGlassActionButton(
-                label = if (isRefreshing) "刷新中" else "刷新",
-                icon = Icons.Rounded.Refresh,
-                enabled = !isRefreshing && !isBusy,
-                onClick = { controller.refreshAll() }
-            )
-            if (currentTab == OmniGuardTab.APPS) {
-                QuestTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    label = "",
-                    placeholder = "搜索应用名或包名…",
-                    shape = QuestTextFieldShape.Pill,
-                    modifier = Modifier.width(240.dp)
-                )
+    LaunchedEffect(guard) {
+        guard.refreshAll()
+        while (isActive) {
+            delay(4000)
+            if (!guard.isBusy.value && !guard.isRefreshing.value && scanJob == null) {
+                withContext(Dispatchers.IO) { guard.refreshRuntimeLive() }
             }
         }
-    ) {
-        when (currentTab) {
-            OmniGuardTab.OVERVIEW -> OverviewTab(
-                memory = memory,
-                dynamic = dynamic,
-                isPrivileged = isPrivileged,
-                isBusy = isBusy,
-                config = config,
-                apps = apps,
-                runningManagedApps = runningManagedApps,
-                lastSummary = lastSummary,
-                onOpenShizuku = { openToolWindow(context, "shizuku") },
-                onHibernateAll = {
-                    controller.hibernateAllManagedNow { summary ->
-                        val sign = if (summary.deltaMb >= 0) "+" else ""
-                        Toast.makeText(
-                            context,
-                            "已处理 ${summary.processedCount} 项，可用内存变化 ${sign}${summary.deltaMb} MB",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                },
-                onEnrollAllThirdParty = {
-                    controller.enrollAllThirdPartyApps()
-                    Toast.makeText(context, "已将所有非保护第三方应用纳入智域守护", Toast.LENGTH_SHORT).show()
-                },
-                onOpenAppsTab = { currentTab = OmniGuardTab.APPS }
-            )
+    }
 
-            OmniGuardTab.APPS -> AppsTab(
-                apps = apps,
-                searchQuery = searchQuery,
-                sourceFilter = sourceFilter,
-                stateFilter = stateFilter,
-                sortMode = sortMode,
-                onSourceFilterChange = { sourceFilter = it },
-                onStateFilterChange = { stateFilter = it },
-                onSortModeChange = { sortMode = it },
-                onSelectApp = { selectedApp = it }
-            )
-
-            OmniGuardTab.AUTO -> AutomationTab(
-                config = config,
-                isBusy = isBusy,
-                isPrivileged = isPrivileged,
-                onUpdateConfig = { controller.updateConfig(it) },
-                onRequestRestoreAll = { confirmRestoreAll = true }
-            )
-
-            OmniGuardTab.LOGS -> LogsTab(
-                logs = logs,
-                onClearLogs = { controller.clearLogs() }
-            )
+    fun scan() {
+        if (scanJob != null || busy) return
+        scanJob = scope.launch {
+            try {
+                guard.refreshAndAwait()
+                ensureActive()
+                SpatialScanSession.markCompleted("omniguard")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                vm.showNotice(e.message ?: "后台扫描失败")
+            } finally { scanJob = null }
         }
     }
 
-    selectedApp?.let { app ->
-        val latest = apps.firstOrNull { it.packageName == app.packageName } ?: app
-        AppDetailDialog(
-            app = latest,
-            isPrivileged = isPrivileged,
-            isBusy = isBusy,
-            onDismiss = { selectedApp = null },
-            onToggleManaged = { controller.toggleManaged(latest.packageName) },
-            onToggleProtected = { controller.toggleUserProtected(latest.packageName) },
-            onSetPolicy = { controller.setAppPolicy(latest.packageName, it) },
-            onRunAction = { action ->
-                controller.executeSingleAction(latest.packageName, action) { msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                }
+    fun back() {
+        when {
+            selected != null -> selected = null
+            embedded -> {
+                source = GuardAppSourceFilter.THIRD_PARTY
+                systemConfirmed = false
+                SpatialScanSession.reset("omniguard")
+            }
+            else -> (context as? Activity)?.finish()
+        }
+    }
+
+    fun preview() {
+        scope.launch {
+            val batch = guard.buildHibernatePreview()
+            if (batch.willProcess.isEmpty()) {
+                vm.showNotice("没有通过保护检查的受管后台")
+                return@launch
+            }
+            val approved = batch.willProcess.mapTo(mutableSetOf()) { it.packageName }
+            prompt = GuardConfirmation("复核后台策略", buildString {
+                append("驻留内存合计 ${batch.totalRssKb / 1024} MB，实际变化以处理后读数为准。")
+                append("保护跳过 ${batch.willSkip.size} 项。限制后台或强停可能中断任务。\n")
+                batch.willProcess.forEach { append("\n${it.label} · ${it.policyLevel.label}") }
+            }, "确认处理") {
+                scope.launch { vm.showNotice(guard.cleanBackgroundNow("guard", approved).message) }
+            }
+        }
+    }
+
+    val body: @Composable () -> Unit = {
+        BackHandler(enabled = embedded || selected != null) { back() }
+        SpatialMasterDetailShell(
+            sectionTitle = selectedApp?.label ?: "后台守护",
+            backLabel = if (!embedded && selected == null) "关闭" else "返回",
+            onBack = ::back,
+            topBarTrailing = {
+                if (!privileged) CleanActionBtn("授权 Shizuku") { openToolWindow(context, "shizuku") }
+                CleanActionBtn(if (refreshing) "刷新中…" else "刷新", enabled = !busy && !refreshing) { guard.refreshAll() }
             },
-            onOpenApp = {
-                selectedApp = null
-                controller.openApp(latest.packageName)
-            }
-        )
-    }
-
-    if (confirmRestoreAll) {
-        Dialog(onDismissRequest = { confirmRestoreAll = false }) {
-            QuestPrompt(
-                title = "一键还原所有后台限制？",
-                message = "将对所有已纳管应用解除待机（set-inactive false / active）并恢复 AppOps 后台运行权限（allow）。",
-                containerColor = VisionTokens.PromptSurface,
-                modifier = Modifier.widthIn(min = 360.dp, max = 460.dp)
-            ) {
-                QuestSeparator()
-                Column(Modifier.fillMaxWidth()) {
-                    QuestPromptAction(
-                        label = "确认还原",
-                        role = QuestPromptRole.PRIMARY,
-                        onClick = {
-                            confirmRestoreAll = false
-                            controller.restoreAllRestrictions { msg ->
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
-                    QuestPromptAction(
-                        label = "取消",
-                        role = QuestPromptRole.SECONDARY,
-                        onClick = { confirmRestoreAll = false }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OverviewTab(
-    memory: MemorySnapshot,
-    dynamic: DynamicProtectionSnapshot,
-    isPrivileged: Boolean,
-    isBusy: Boolean,
-    config: OmniGuardConfig,
-    apps: List<GuardAppEntry>,
-    runningManagedApps: List<GuardAppEntry>,
-    lastSummary: GuardBatchSummary?,
-    onOpenShizuku: () -> Unit,
-    onHibernateAll: () -> Unit,
-    onEnrollAllThirdParty: () -> Unit,
-    onOpenAppsTab: () -> Unit
-) {
-    val managedTotalRssMb = remember(runningManagedApps) {
-        runningManagedApps.sumOf { it.rssKb ?: 0L } / 1024L
-    }
-    val protectedVpnCount = remember(apps) { apps.count { it.isStaticVpn } }
-
-    VisionContentList {
-        item {
-            VisionHeroStatusCard(
-                icon = Icons.Rounded.Bedtime,
-                accent = when {
-                    !isPrivileged -> Color(0xFFFBBF24)
-                    memory.lowMemory -> Color(0xFFF87171)
-                    else -> Color(0xFF34D399)
-                },
-                title = if (memory.totalMb > 0) "可用内存 ${memory.availableMb} MB / ${memory.totalMb} MB" else "内存状态读取中",
-                subtitle = if (isPrivileged) {
-                    "已连接特权通道 · 可见面板 ${dynamic.visiblePackages.size} 个 · 活跃 VPN ${dynamic.activeVpnPackages.size} 个"
-                } else {
-                    "未连接 Shizuku / ADB，仅可查看内存与编辑名单"
-                },
-                badgeText = if (isPrivileged) "通道就绪" else "未授权",
-                badgeColor = if (isPrivileged) Color(0xFF34D399) else Color(0xFFFBBF24),
-                trailing = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!isPrivileged) {
-                            VisionGlassActionButton(
-                                label = "连接 Shizuku",
-                                icon = Icons.Rounded.Lock,
-                                style = VisionButtonStyle.Primary,
-                                onClick = onOpenShizuku
-                            )
-                        } else {
-                            VisionGlassActionButton(
-                                label = if (isBusy) "休眠中…" else "一键休眠 (${runningManagedApps.size})",
-                                icon = Icons.Rounded.CleaningServices,
-                                style = VisionButtonStyle.Primary,
-                                enabled = !isBusy && runningManagedApps.isNotEmpty(),
-                                onClick = onHibernateAll
-                            )
-                        }
-                        VisionGlassActionButton(
-                            label = "纳管全部第三方",
-                            icon = Icons.Rounded.Apps,
-                            enabled = !isBusy,
-                            onClick = onEnrollAllThirdParty
-                        )
+            navItems = OmniGuardTab.entries.map {
+                MasterDetailNavItem(it.name, it.label, it.icon, when (it) {
+                    OmniGuardTab.OVERVIEW -> managed.size.toString()
+                    OmniGuardTab.APPS -> apps.size.toString()
+                    OmniGuardTab.AUTO -> when {
+                        !config.autoEnabled -> "关"
+                        config.dryRunOnly -> "预览"
+                        else -> "开"
                     }
-                }
-            )
-        }
-
-        if (memory.totalMb > 0) {
-            item {
-                VisionGroup(title = "系统内存水位") {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                "已用 ${memory.usedMb} MB (${(memory.usedRatio * 100).toInt()}%)",
-                                color = VisionTokens.TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                "可休眠后台：${runningManagedApps.size} 个 · 约 $managedTotalRssMb MB RSS",
-                                color = VisionTokens.TextSecondary,
-                                fontSize = 13.sp
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { memory.usedRatio },
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                            color = if (memory.lowMemory) Color(0xFFF87171) else Color(0xFF38BDF8),
-                            trackColor = Color.White.copy(alpha = 0.12f)
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            VisionGroup(title = "当前守护概览") {
-                VisionRow(
-                    title = "已纳管应用",
-                    subtitle = "新装第三方应用${if (config.autoEnrollNewApps) "将自动加入" else "暂不自动加入"}",
-                    trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VisionStatusBadge("${config.managedPackages.size} 个", Color(0xFF38BDF8))
-                            VisionChevronTrailing()
+                    OmniGuardTab.LOGS -> logs.size.toString()
+                })
+            },
+            selectedId = tab.name,
+            onSelectNav = { selected = null; tab = OmniGuardTab.valueOf(it) }
+        ) {
+            if (selectedApp != null) {
+                GuardDetail(selectedApp, guard, privileged, busy, config, dynamic.probeSucceeded,
+                    confirm = { prompt = it }, notify = { vm.showNotice(it) })
+            } else when (tab) {
+                OmniGuardTab.OVERVIEW -> GuardEmbeddedOverviewPane(
+                    memory, dynamic, privileged, busy, config, apps, managed, summary,
+                    onOpenShizuku = { openToolWindow(context, "shizuku") },
+                    onHibernateAll = ::preview,
+                    onEnrollAllThirdParty = {
+                        prompt = GuardConfirmation("批量加入守护", "只纳管通过保护检查的第三方应用。已开启的自动策略也会作用于这些应用。", "确认加入") {
+                            guard.enrollAllThirdPartyApps()
                         }
                     },
-                    onClick = onOpenAppsTab
+                    onOpenAppsTab = { tab = OmniGuardTab.APPS }
                 )
-                VisionRow(
-                    title = "自动保护（VPN / 输入法 / 无障碍 / 可见面板）",
-                    subtitle = "已自动识别 $protectedVpnCount 个 VPN 应用，活跃连接与可见面板绝不误杀",
-                    trailing = {
-                        VisionStatusBadge("6 重护栏", Color(0xFF34D399))
-                    }
+                OmniGuardTab.APPS -> GuardEmbeddedAppsPane(
+                    apps, search, { search = it }, source, filter, sort,
+                    { requested ->
+                        if (requested.requiresWarning(systemConfirmed)) {
+                            prompt = GuardConfirmation(
+                                "进入系统应用管理？",
+                                "这里包含桌面、追踪和系统服务。限制它们可能导致黑屏、定位失效或无法正常操作头显。\n\n系统应用默认不加入守护。继续只会显示列表，请仅调整你了解的应用。",
+                                "了解风险，继续"
+                            ) {
+                                systemConfirmed = true
+                                source = requested
+                            }
+                        } else source = requested
+                    }, { filter = it }, { sort = it }, { selected = it.packageName }
                 )
-                VisionRow(
-                    title = "自动压制与息屏休眠",
-                    subtitle = when {
-                        !config.autoEnabled -> "当前已关闭（可前往「自动规则」开启）"
-                        config.dryRunOnly -> "已开启（当前为「仅预览」安全模式）"
-                        else -> "已正式生效 · 退后台 ${config.autoStandbyMinutes}m 待机" +
-                            if (config.screenOffHibernateEnabled) " · 息屏 ${config.screenOffDelayMinutes}m 休眠" else ""
+                OmniGuardTab.AUTO -> GuardEmbeddedAutomationPane(
+                    config, busy, privileged,
+                    onUpdateConfig = { change ->
+                        val next = change(config)
+                        if (!next.dryRunOnly && (config.dryRunOnly || (next.autoEnabled && !config.autoEnabled))) {
+                            prompt = GuardConfirmation("开启实际执行？", "确认后守护操作可改变后台权限，并可能中断运行中的任务。", "开启") {
+                                guard.updateConfig(change)
+                            }
+                        } else guard.updateConfig(change)
                     },
-                    trailing = {
-                        VisionStatusBadge(
-                            text = when {
-                                !config.autoEnabled -> "已关闭"
-                                config.dryRunOnly -> "仅预览"
-                                else -> "运行中"
-                            },
-                            color = when {
-                                !config.autoEnabled -> VisionTokens.TextTertiary
-                                config.dryRunOnly -> Color(0xFFFBBF24)
-                                else -> Color(0xFF34D399)
-                            }
-                        )
-                    }
-                )
-            }
-        }
-
-        if (lastSummary != null) {
-            item {
-                val sign = if (lastSummary.deltaMb >= 0) "+" else ""
-                VisionGroup(title = "最近一次批量执行实测") {
-                    VisionRow(
-                        title = "${lastSummary.trigger} · 处理 ${lastSummary.processedCount} 项（核验 ${lastSummary.verifiedCount} / 跳过 ${lastSummary.skippedCount} / 失败 ${lastSummary.failedCount}）",
-                        subtitle = "可用内存实测变化：${lastSummary.memBeforeKb / 1024} MB → ${lastSummary.memAfterKb / 1024} MB（${sign}${lastSummary.deltaMb} MB，含系统自然波动）"
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppsTab(
-    apps: List<GuardAppEntry>,
-    searchQuery: String,
-    sourceFilter: GuardAppSourceFilter,
-    stateFilter: GuardAppStateFilter,
-    sortMode: GuardSortMode,
-    onSourceFilterChange: (GuardAppSourceFilter) -> Unit,
-    onStateFilterChange: (GuardAppStateFilter) -> Unit,
-    onSortModeChange: (GuardSortMode) -> Unit,
-    onSelectApp: (GuardAppEntry) -> Unit
-) {
-    val filtered = remember(apps, searchQuery, sourceFilter, stateFilter, sortMode) {
-        val q = searchQuery.trim().lowercase()
-        val list = apps.filter { app ->
-            val matchSource = when (sourceFilter) {
-                GuardAppSourceFilter.THIRD_PARTY -> !app.isSystemApp
-                GuardAppSourceFilter.SYSTEM -> app.isSystemApp
-                GuardAppSourceFilter.ALL -> true
-            }
-            val matchState = when (stateFilter) {
-                GuardAppStateFilter.ALL -> true
-                GuardAppStateFilter.RUNNING -> app.isRunning
-                GuardAppStateFilter.MANAGED -> app.isManaged
-                GuardAppStateFilter.PROTECTED -> app.isProtected
-            }
-            val matchQuery = q.isEmpty() ||
-                app.label.lowercase().contains(q) ||
-                app.packageName.lowercase().contains(q)
-            matchSource && matchState && matchQuery
-        }
-        when (sortMode) {
-            GuardSortMode.RSS_DESC -> list.sortedWith(
-                compareByDescending<GuardAppEntry> { it.rssKb ?: -1L }.thenBy { it.label.lowercase() }
-            )
-            GuardSortMode.NAME_ASC -> list.sortedBy { it.label.lowercase() }
-            GuardSortMode.STATE -> list.sortedWith(
-                compareByDescending<GuardAppEntry> { it.isRunning }
-                    .thenByDescending { it.isManaged }
-                    .thenBy { it.label.lowercase() }
-            )
-        }
-    }
-
-    VisionContentList {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    QuestSegmentedControl(
-                        labels = GuardAppSourceFilter.entries.map { it.label },
-                        selected = sourceFilter.ordinal,
-                        onSelect = { onSourceFilterChange(GuardAppSourceFilter.entries[it]) }
-                    )
-                    QuestSegmentedControl(
-                        labels = GuardSortMode.entries.map { it.label },
-                        selected = sortMode.ordinal,
-                        onSelect = { onSortModeChange(GuardSortMode.entries[it]) }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GuardAppStateFilter.entries.forEach { f ->
-                        QuestButton(
-                            label = f.label,
-                            size = QuestButtonSize.Small,
-                            selected = stateFilter == f,
-                            onClick = { onStateFilterChange(f) }
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            VisionGroup(title = "${sourceFilter.label}应用 (${filtered.size})") {
-                if (filtered.isEmpty()) {
-                    VisionRow(
-                        title = "没有匹配的应用",
-                        subtitle = "尝试切换「第三方 / 系统 / 全部」或清空搜索条件"
-                    )
-                } else {
-                    filtered.forEach { app ->
-                        GuardAppRow(app = app, onClick = { onSelectApp(app) })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GuardAppRow(
-    app: GuardAppEntry,
-    onClick: () -> Unit
-) {
-    val iconBitmap = rememberAppIconBitmap(app.packageName)
-    val rssText = when {
-        app.rssKb == null -> "内存未知"
-        app.rssKb == 0L -> "已休眠"
-        else -> "${app.rssKb / 1024} MB"
-    }
-    val statusBadgeColor = when {
-        app.isProtected -> Color(0xFF34D399)
-        app.isManaged && app.isRunning -> Color(0xFFFBBF24)
-        app.isManaged -> Color(0xFF38BDF8)
-        else -> VisionTokens.TextTertiary
-    }
-    val statusBadgeText = when {
-        app.isProtected -> app.protectionReason.label
-        app.isManaged -> "已纳管 · ${app.policyLevel.shortLabel}"
-        else -> "未纳管"
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (iconBitmap != null) {
-            Image(
-                bitmap = iconBitmap,
-                contentDescription = app.label,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Apps, null, tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = app.label,
-                    color = VisionTokens.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (app.isRunning) {
-                    VisionStatusBadge("运行中 · $rssText", Color(0xFF38BDF8))
-                } else {
-                    Text(rssText, color = VisionTokens.TextTertiary, fontSize = 12.sp)
-                }
-            }
-            Text(
-                text = app.packageName,
-                color = VisionTokens.TextTertiary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        VisionStatusBadge(statusBadgeText, statusBadgeColor)
-        VisionChevronTrailing()
-    }
-}
-
-@Composable
-private fun AutomationTab(
-    config: OmniGuardConfig,
-    isBusy: Boolean,
-    isPrivileged: Boolean,
-    onUpdateConfig: ((OmniGuardConfig) -> OmniGuardConfig) -> Unit,
-    onRequestRestoreAll: () -> Unit
-) {
-    VisionContentList {
-        item {
-            VisionGroup(title = "黑域自适应纳管") {
-                VisionToggleRow(
-                    title = "新安装应用自动加入列表",
-                    subtitle = "监听新装第三方应用并自动纳管（自动跳过系统核心与已识别的 VPN 代理应用）",
-                    checked = config.autoEnrollNewApps,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(autoEnrollNewApps = v) } }
-                )
-                VisionRow(
-                    title = "默认压制等级",
-                    subtitle = "新纳管应用的默认处理策略",
-                    trailing = {
-                        QuestSegmentedControl(
-                            labels = GuardPolicyLevel.entries.map { it.shortLabel },
-                            selected = config.defaultPolicyLevel.ordinal,
-                            onSelect = { idx ->
-                                onUpdateConfig { it.copy(defaultPolicyLevel = GuardPolicyLevel.entries[idx]) }
-                            }
-                        )
-                    }
-                )
-            }
-        }
-
-        item {
-            VisionGroup(title = "自动压制与绿色守护式息屏休眠") {
-                VisionToggleRow(
-                    title = "启用自动后台压制",
-                    subtitle = "总开关默认关闭；建议先配合下方「仅预览」运行观察日志再正式放开",
-                    checked = config.autoEnabled,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(autoEnabled = v) } }
-                )
-                VisionToggleRow(
-                    title = "仅预览模式 (Dry-Run)",
-                    subtitle = "开启后自动规则只记录计划处理的包名到日志，不实际执行强停或待机",
-                    checked = config.dryRunOnly,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(dryRunOnly = v) } }
-                )
-                VisionRow(
-                    title = "退后台待机延迟",
-                    subtitle = "离开前台且窗口不可见后自动待机（单调时钟计时，切回立即取消）",
-                    trailing = {
-                        val opts = listOf(5, 10, 20, 30)
-                        val idx = opts.indexOf(config.autoStandbyMinutes).coerceAtLeast(0)
-                        QuestSegmentedControl(
-                            labels = opts.map { "${it}m" },
-                            selected = idx,
-                            onSelect = { i -> onUpdateConfig { it.copy(autoStandbyMinutes = opts[i]) } }
-                        )
-                    }
-                )
-                VisionToggleRow(
-                    title = "超长后台自动休眠强停",
-                    subtitle = "单独开关：达到下方时长后对 L3 策略应用执行 force-stop 回收物理内存",
-                    checked = config.autoHibernateEnabled,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(autoHibernateEnabled = v) } }
-                )
-                if (config.autoHibernateEnabled) {
-                    VisionRow(
-                        title = "超长后台强停时长",
-                        subtitle = "持续处于后台且不可见达到该时长后触发",
-                        trailing = {
-                            val opts = listOf(15, 30, 60)
-                            val idx = opts.indexOf(config.autoHibernateMinutes).coerceAtLeast(0)
-                            QuestSegmentedControl(
-                                labels = opts.map { "${it}m" },
-                                selected = idx,
-                                onSelect = { i -> onUpdateConfig { it.copy(autoHibernateMinutes = opts[i]) } }
-                            )
+                    onPreset = { preset ->
+                        prompt = GuardConfirmation(preset.label, preset.description +
+                            if (preset == GuardPreset.PREVIEW) "" else " 将开启自动执行并退出预览模式。", "应用预设") {
+                            guard.applyPreset(preset)
                         }
-                    )
-                }
-                VisionToggleRow(
-                    title = "息屏自动休眠（绿色守护模式）",
-                    subtitle = "头显摘下息屏持续一段时间后自动休眠名单内后台；亮屏立即取消",
-                    checked = config.screenOffHibernateEnabled,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(screenOffHibernateEnabled = v) } }
-                )
-                if (config.screenOffHibernateEnabled) {
-                    VisionRow(
-                        title = "息屏延迟时间",
-                        subtitle = "避免短时间摘戴头显误触发",
-                        trailing = {
-                            val opts = listOf(1, 2, 5)
-                            val idx = opts.indexOf(config.screenOffDelayMinutes).coerceAtLeast(0)
-                            QuestSegmentedControl(
-                                labels = opts.map { "${it}m" },
-                                selected = idx,
-                                onSelect = { i -> onUpdateConfig { it.copy(screenOffDelayMinutes = opts[i]) } }
-                            )
+                    },
+                    onRequestRestoreAll = {
+                        prompt = GuardConfirmation("还原后台限制", "暂停自动执行，解除守护设置的冻结、后台限制和待机。未通过回读的项目保留记录供重试。", "确认还原") {
+                            guard.updateConfig { it.copy(autoEnabled = false, dryRunOnly = true) }
+                            guard.restoreAllRestrictions { vm.showNotice(it) }
                         }
-                    )
-                }
-                VisionToggleRow(
-                    title = "低内存压力自动保护",
-                    subtitle = "当可用内存持续低于阈值时自动休眠占用最高的纳管后台（带冷却防抖）",
-                    checked = config.lowMemGuardEnabled,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(lowMemGuardEnabled = v) } }
-                )
-                if (config.lowMemGuardEnabled) {
-                    VisionRow(
-                        title = "低内存触发阈值",
-                        subtitle = "读取 /proc/meminfo MemAvailable（零开销）",
-                        trailing = {
-                            val opts = listOf(1500, 1800, 2200)
-                            val idx = opts.indexOf(config.lowMemThresholdMb).coerceAtLeast(1)
-                            QuestSegmentedControl(
-                                labels = opts.map { "${it}MB" },
-                                selected = idx,
-                                onSelect = { i -> onUpdateConfig { it.copy(lowMemThresholdMb = opts[i]) } }
-                            )
-                        }
-                    )
-                }
-            }
-        }
-
-        item {
-            VisionGroup(title = "安全与恢复") {
-                VisionRow(
-                    title = "一键还原所有后台与待机限制",
-                    subtitle = "撤销已下发的待机状态与 AppOps RUN_ANY_IN_BACKGROUND 限制",
-                    trailing = {
-                        VisionGlassActionButton(
-                            label = "立即还原",
-                            icon = Icons.Rounded.RestartAlt,
-                            enabled = isPrivileged && !isBusy,
-                            onClick = onRequestRestoreAll
-                        )
                     }
                 )
+                OmniGuardTab.LOGS -> GuardEmbeddedLogsPane(logs) { guard.clearLogs() }
             }
         }
     }
-}
 
-@Composable
-private fun LogsTab(
-    logs: List<GuardActionLogItem>,
-    onClearLogs: () -> Unit
-) {
-    val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
-    VisionContentList {
-        item {
-            VisionGroup(title = "执行记录 (${logs.size})") {
-                if (logs.isEmpty()) {
-                    VisionRow(
-                        title = "暂无执行日志",
-                        subtitle = "执行手动休眠、待机或开启仅预览自动模式后，每条操作都会在此留痕"
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        VisionGlassActionButton(
-                            label = "清空日志",
-                            icon = Icons.Rounded.DeleteOutline,
-                            onClick = onClearLogs
-                        )
-                    }
-                    logs.forEach { log ->
-                        val badgeColor = when (log.outcome) {
-                            GuardActionOutcome.VERIFIED -> Color(0xFF34D399)
-                            GuardActionOutcome.COMMAND_OK -> Color(0xFF38BDF8)
-                            GuardActionOutcome.DRY_RUN -> Color(0xFFFBBF24)
-                            GuardActionOutcome.SKIPPED -> VisionTokens.TextTertiary
-                            GuardActionOutcome.FAILED -> Color(0xFFF87171)
-                        }
-                        val memDelta = if (log.memBeforeKb != null && log.memAfterKb != null) {
-                            val d = (log.memAfterKb - log.memBeforeKb) / 1024L
-                            val sign = if (d >= 0) "+" else ""
-                            " · 可用内存 ${log.memBeforeKb / 1024}→${log.memAfterKb / 1024}MB ($sign${d}MB)"
-                        } else ""
-                        VisionRow(
-                            title = "${log.appLabel} · ${log.action}",
-                            subtitle = "${fmt.format(Date(log.timestampMs))} · ${log.trigger} · ${log.detail}$memDelta",
-                            trailing = { VisionStatusBadge(log.outcome.label, badgeColor) }
-                        )
+    Box(Modifier.fillMaxSize()) {
+        if (embedded) SpatialScanStageContainer(
+            phase = when {
+                scanJob != null -> SpatialScanPhase.SCANNING
+                complete -> SpatialScanPhase.RESULTS
+                else -> SpatialScanPhase.IDLE
+            },
+            title = "智能休眠后台进程\n释放头显可用运行内存",
+            subtitle = "检测高占用后台与内存水位，保护前台游戏、音频与 VPN",
+            accentPrimary = Color(0xFF38BDF8), accentSecondary = Color(0xFF818CF8),
+            emblemStyle = EmblemStyle.GUARD_SHIELD,
+            features = listOf(
+                ScanFeatureHighlight(Icons.Rounded.Bedtime, "后台休眠", "检测运行中的第三方应用"),
+                ScanFeatureHighlight(Icons.Rounded.Shield, "保护检查", "跳过可见窗口、音频与 VPN"),
+                ScanFeatureHighlight(Icons.Rounded.AutoMode, "自动规则", "按需选择三种预设")
+            ),
+            scanningTitle = "正在检测后台进程…",
+            scanningDetail = "正在读取可用内存、进程 RSS 与受保护服务",
+            onStartScan = ::scan, onCancelScan = { scanJob?.cancel() },
+            secondaryActionLabel = "直接进入", onSecondaryAction = { SpatialScanSession.markCompleted("omniguard") },
+            resultsContent = body
+        ) else body()
+
+        prompt?.let { p ->
+            BackHandler { prompt = null }
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .62f)).clickable { prompt = null },
+                contentAlignment = Alignment.Center) {
+                Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().background(Color(0xFF172439), RoundedCornerShape(22.dp))
+                    .clickable { }.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(p.title, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                    Text(p.message, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        color = Color.White, fontSize = 15.sp, lineHeight = 22.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CleanActionBtn("取消") { prompt = null }
+                        CleanActionBtn(p.confirm, primary = true, enabled = !busy) { prompt = null; p.action() }
                     }
                 }
             }
@@ -817,113 +251,131 @@ private fun LogsTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppDetailDialog(
+private fun GuardDetail(
     app: GuardAppEntry,
-    isPrivileged: Boolean,
-    isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onToggleManaged: () -> Unit,
-    onToggleProtected: () -> Unit,
-    onSetPolicy: (GuardPolicyLevel) -> Unit,
-    onRunAction: (String) -> Unit,
-    onOpenApp: () -> Unit
+    guard: OmniGuardController,
+    privileged: Boolean,
+    busy: Boolean,
+    config: OmniGuardConfig,
+    protectionReady: Boolean,
+    confirm: (GuardConfirmation) -> Unit,
+    notify: (String) -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        QuestPrompt(
-            title = app.label,
-            message = buildString {
-                append(app.packageName)
-                append(if (app.isSystemApp) " · 系统应用" else " · 第三方应用")
-                if (app.rssKb != null && app.rssKb > 0L) append(" · 约 ${app.rssKb / 1024} MB RSS")
-                if (app.isProtected) append("\n保护原因：${app.protectionReason.label}")
-            },
-            containerColor = VisionTokens.PromptSurface,
-            modifier = Modifier.widthIn(min = 420.dp, max = 560.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (!app.protectionReason.isHardLock) {
-                    Text("管理状态与策略", color = VisionTokens.TextSecondary, fontSize = 13.sp)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        QuestButton(
-                            label = if (app.isManaged) "移出智域守护" else "加入智域守护",
-                            size = QuestButtonSize.Small,
-                            selected = app.isManaged,
-                            onClick = onToggleManaged
-                        )
-                        QuestButton(
-                            label = if (app.isUserProtected) "取消允许后台" else "允许后台(保护)",
-                            size = QuestButtonSize.Small,
-                            selected = app.isUserProtected,
-                            onClick = onToggleProtected
-                        )
-                    }
-                    QuestSegmentedControl(
-                        labels = GuardPolicyLevel.entries.map { it.label },
-                        selected = app.policyLevel.ordinal,
-                        onSelect = { onSetPolicy(GuardPolicyLevel.entries[it]) }
-                    )
+    val pkg = app.packageName
+    var detail by remember(pkg) { mutableStateOf<GuardAppLiveDetail?>(null) }
+    var revision by remember(pkg) { mutableIntStateOf(0) }
+    LaunchedEffect(pkg, privileged, busy, revision) {
+        if (!privileged) detail = null
+        else if (!busy) {
+            try {
+                detail = guard.inspectAppDetail(pkg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                detail = null
+                notify("未能读取应用状态")
+            }
+        }
+    }
+    val live = detail
+    val locked = !app.canConfigure
+    val canAct = !locked && !app.isProtected && privileged && protectionReady && !busy && !config.dryRunOnly
+    val tracked = pkg in config.frozenPackages
+    val levels = GuardPolicyLevel.entries.filter {
+        if (app.isSystemApp && app.sharedUid) it == GuardPolicyLevel.STANDBY
+        else it != GuardPolicyLevel.FREEZE || (!app.isGame && !app.isSystemApp)
+    }
+    fun run(action: String) {
+        guard.executeSingleAction(pkg, action) {
+            notify(it)
+            revision++
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(app.suggestion, color = Color(0xFFBAE6FD), fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+        Text(pkg, color = Color.White.copy(alpha = .7f), fontSize = 13.sp)
+        fun mb(kb: Long?) = kb?.let { "${it / 1024} MB" } ?: "未知"
+        val wake = when (live?.holdsWakeLock) { true -> "持有"; false -> "未持有"; null -> "未知" }
+        Text("RSS ${mb(app.rssKb)}   ·   PSS ${mb(live?.pssKb)}   ·   活跃服务 ${live?.serviceCount ?: "未知"}   ·   唤醒锁 $wake",
+            color = Color.White, fontSize = 14.sp)
+        Text("后台权限 ${live?.backgroundMode ?: "未知"}   ·   待机分组 ${live?.standbyBucket ?: "未知"}   ·   自启 ${live?.bootMode ?: "未核实"}",
+            color = Color.White, fontSize = 14.sp)
+        if (live?.bootMode == "allow" && app.isGame && !app.isProtected && !locked) {
+            Text("建议禁自启 · 可在智能优化中复核", color = Color(0xFFFBBF24))
+        }
+        val status = when {
+            locked -> "此应用受保护，守护不会处理"
+            app.isProtected -> "${app.protectionReason.label} · 可调整名单，保护期间跳过执行"
+            app.isSystemApp && !app.isManaged -> "默认不处理。手动加入后从 L1 待机开始，不支持冻结。"
+            !privileged -> "仅供查看 · 请先连接 Shizuku 或本机 ADB"
+            !protectionReady -> "保护状态未核实，已暂停限制操作"
+            config.dryRunOnly -> "仅预览 · 请在自动规则中确认开启实际执行"
+            else -> null
+        }
+        if (app.isSystemApp && app.sharedUid) {
+            Text("此应用与其他组件共享 UID，仅提供单包待机，避免限制其他组件。", color = Color(0xFFFBBF24), fontSize = 13.sp)
+        }
+        status?.let { Text(it, color = Color(0xFFFBBF24), fontSize = 13.sp) }
+        if (!locked) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CleanActionBtn(if (app.isManaged) "移出守护" else "加入守护",
+                    enabled = !busy) {
+                    if (app.isSystemApp && !app.isManaged) {
+                        confirm(GuardConfirmation("加入系统应用", "${app.label}（$pkg）将使用 L1 待机。系统服务可能中断，影响桌面、追踪或通知。移出守护不会自动撤销已执行的限制。", "确认加入") {
+                            guard.toggleManaged(pkg)
+                        })
+                    } else guard.toggleManaged(pkg)
                 }
-
-                if (isPrivileged && !app.protectionReason.isHardLock) {
-                    Text("立即执行", color = VisionTokens.TextSecondary, fontSize = 13.sp)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        QuestButton(
-                            label = "休眠强停",
-                            size = QuestButtonSize.Small,
-                            enabled = !isBusy,
-                            leadingIcon = { tint -> Icon(Icons.Rounded.Stop, null, tint = tint, modifier = Modifier.size(15.dp)) },
-                            onClick = { onRunAction("hibernate") }
-                        )
-                        QuestButton(
-                            label = "进入待机",
-                            size = QuestButtonSize.Small,
-                            enabled = !isBusy,
-                            leadingIcon = { tint -> Icon(Icons.Rounded.PauseCircleOutline, null, tint = tint, modifier = Modifier.size(15.dp)) },
-                            onClick = { onRunAction("standby") }
-                        )
-                        QuestButton(
-                            label = "解除待机",
-                            size = QuestButtonSize.Small,
-                            enabled = !isBusy,
-                            leadingIcon = { tint -> Icon(Icons.Rounded.PlayArrow, null, tint = tint, modifier = Modifier.size(15.dp)) },
-                            onClick = { onRunAction("unstandby") }
-                        )
-                        QuestButton(
-                            label = "禁止后台",
-                            size = QuestButtonSize.Small,
-                            enabled = !isBusy,
-                            onClick = { onRunAction("restrict_bg") }
-                        )
-                        QuestButton(
-                            label = "恢复后台",
-                            size = QuestButtonSize.Small,
-                            enabled = !isBusy,
-                            onClick = { onRunAction("restore_bg") }
-                        )
+                CleanActionBtn(if (app.isUserProtected) "取消保护" else "保持后台运行", enabled = !busy) {
+                    guard.toggleUserProtected(pkg)
+                }
+                CleanActionBtn("刷新详情", enabled = !busy) { revision++ }
+            }
+            if (!app.isProtected && !app.isFrozen && (!app.isSystemApp || app.isManaged)) {
+                Text("单独策略 · ${app.policyLevel.label}", color = Color.White, fontSize = 15.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    levels.forEach { level ->
+                        CleanActionBtn(level.label, primary = level == app.policyLevel, enabled = !busy && protectionReady) {
+                            if (app.isSystemApp && level != GuardPolicyLevel.STANDBY) {
+                                confirm(GuardConfirmation("调整系统应用策略", "${app.label} 将使用 ${level.label}，可能中断后台任务和通知。", "确认设置") {
+                                    guard.setAppPolicy(pkg, level)
+                                })
+                            } else if (level == GuardPolicyLevel.FREEZE) {
+                                confirm(GuardConfirmation("设为冻结策略", "冻结期间无法正常运行或接收通知。仅对本应用生效。", "确认设置") {
+                                    guard.setAppPolicy(pkg, level)
+                                })
+                            } else guard.setAppPolicy(pkg, level)
+                        }
                     }
+                }
+                Text(when {
+                    app.isSystemApp && app.sharedUid -> "L1 降低唤醒频率。"
+                    app.isSystemApp -> "L1 降低唤醒频率，L2 限制后台运行，L3 同时强停进程。"
+                    else -> "L1 降低唤醒频率，L2 限制后台运行，L3 同时强停进程。L4 冻结仅用于非游戏应用。"
+                }, color = Color.LightGray, fontSize = 13.sp)
+                CleanActionBtn("立即执行 · ${app.policyLevel.shortLabel}", primary = true,
+                    enabled = canAct && app.policyLevel in levels) {
+                    val action = when (app.policyLevel) {
+                        GuardPolicyLevel.STANDBY -> "standby"
+                        GuardPolicyLevel.RESTRICT_BG -> "restrict_bg"
+                        GuardPolicyLevel.HIBERNATE -> "hibernate"
+                        GuardPolicyLevel.FREEZE -> "freeze"
+                    }
+                    confirm(GuardConfirmation(app.policyLevel.label, "${app.label} 的后台任务或通知可能中断。执行前将再次检查保护状态。", "确认执行") { run(action) })
                 }
             }
-            QuestSeparator()
-            Column(Modifier.fillMaxWidth()) {
-                QuestPromptAction(
-                    label = "打开应用",
-                    role = QuestPromptRole.PRIMARY,
-                    onClick = onOpenApp
-                )
-                QuestPromptAction(
-                    label = "关闭",
-                    role = QuestPromptRole.SECONDARY,
-                    onClick = onDismiss
-                )
+            if (privileged) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (tracked) {
+                    CleanActionBtn("解除冻结", enabled = !busy) { run("unfreeze") }
+                    CleanActionBtn("解冻并启动", enabled = canAct) {
+                        guard.thawAndLaunch(pkg) { notify(it) }
+                    }
+                } else if (!app.isFrozen) {
+                    CleanActionBtn("打开应用", enabled = !busy) { guard.openApp(pkg) }
+                    if (pkg in config.standbyPackages) CleanActionBtn("解除待机", enabled = !busy) { run("unstandby") }
+                    if (pkg in config.restrictedBgTrackedPackages) CleanActionBtn("恢复后台", enabled = !busy) { run("restore_bg") }
+                }
             }
         }
     }

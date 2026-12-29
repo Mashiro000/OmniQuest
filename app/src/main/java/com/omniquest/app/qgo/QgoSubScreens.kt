@@ -71,8 +71,8 @@ internal fun QgoProfilesTab(
 ) {
     val scope = rememberCoroutineScope()
     val installedPkgs = remember(apps) { apps.map { it.packageName }.toSet() }
-    val catalog = remember(questModel, config.cloudCatalog) {
-        (config.cloudCatalog + QgoPresetCatalog.builtInGameCatalog(questModel)).distinctBy { it.packageName }
+    val catalog = remember(questModel, config.cloudCatalog, apps) {
+        (config.cloudCatalog + QgoPresetCatalog.forInstalledApps(questModel, apps)).distinctBy { it.packageName }
     }
     var showCloudSyncModal by remember { mutableStateOf(false) }
 
@@ -130,7 +130,7 @@ internal fun QgoProfilesTab(
                 ) {
                     catalog.forEachIndexed { idx, entry ->
                         val isInstalled = entry.packageName in installedPkgs
-                        val best = entry.tiers.values.firstOrNull()
+                        val best = entry.tiers[QgoPresetCatalog.recommendedTier(entry.packageName, entry.gameTitle)] ?: entry.tiers.values.firstOrNull()
                         VisionRow(
                             title = entry.gameTitle,
                             subtitle = "${best?.compactSummary().orEmpty()} · ${entry.notes}",
@@ -148,7 +148,7 @@ internal fun QgoProfilesTab(
                                     if (!isInstalled) VisionStatusBadge("未安装", VisionTokens.TextSecondary)
                                     if (best != null) {
                                         VisionGlassActionButton("导入", style = if (isInstalled) VisionButtonStyle.Primary else VisionButtonStyle.Secondary, onClick = {
-                                            controller.saveGameProfile(best)
+                                            controller.saveGameProfile(best.copy(packageName = entry.packageName))
                                             onNotice("已导入 ${entry.gameTitle} 推荐配置 (${best.tier.badge})")
                                         })
                                     }
@@ -251,8 +251,8 @@ internal fun QgoRecordingTab(
                     title = "视频码率",
                     valueLabel = "${draft.bitrateMbps} Mbps",
                     value = draft.bitrateMbps.toFloat(),
-                    valueRange = 5f..50f,
-                    steps = 8,
+                    valueRange = 15f..100f,
+                    steps = 16,
                     showDivider = true,
                     onValueChange = { draft = draft.copy(bitrateMbps = (it / 5f).roundToInt() * 5) }
                 )
@@ -376,8 +376,9 @@ internal fun QgoHudTab(
                             subtitle = "${fmt.format(Date(rep.startTimeMs))} · $minStr · 均 ${String.format(Locale.US, "%.1f", rep.avgFps)} FPS · 1% Low ${String.format(Locale.US, "%.1f", rep.onePercentLowFps)} · ${String.format(Locale.US, "%.1f", rep.avgPowerWatts)}W",
                             showDivider = idx < config.sessionReports.take(10).lastIndex,
                             onClick = { inspectingReport = rep },
-                            trailing = { VisionChevronTrailing("${rep.maxSocTempC.roundToInt()}℃") }
+                            trailing = { VisionChevronTrailing(if (rep.maxSocTempC > 0) "${rep.maxSocTempC.roundToInt()}℃" else "温度未知") }
                         )
+                    QgoAdviceRow(rep, config, controller, onNotice)
                     }
                 }
             }
@@ -444,13 +445,6 @@ internal fun QgoToolsDiagTab(
                                 }
                             })
                         }
-                    )
-                    VisionToggleRow(
-                        title = "启动游戏前自动清理后台内存",
-                        subtitle = "配合 Auto-Detect 与一键启动使用",
-                        checked = config.autoCleanRamOnLaunch,
-                        showDivider = true,
-                        onCheckedChange = { v -> controller.updateConfig { it.copy(autoCleanRamOnLaunch = v) } }
                     )
                     VisionToggleRow(
                         title = "高温自动降档保护（当前阈值 ${config.thermalThresholdC}℃）",
@@ -649,6 +643,13 @@ internal fun QgoSettingsTab(
                         onCheckedChange = { v -> controller.updateConfig { it.copy(autoDetectEnabled = v) } }
                     )
                     VisionToggleRow(
+                        title = "启动游戏前联动 OmniGuard",
+                        subtitle = "通过 OmniGuard 休眠未受保护的 2D 后台，尊重预览模式",
+                        checked = config.autoCleanRamOnLaunch,
+                        showDivider = true,
+                        onCheckedChange = { v -> controller.updateConfig { it.copy(autoCleanRamOnLaunch = v) } }
+                    )
+                    VisionToggleRow(
                         title = "退出游戏自动恢复 Horizon Home 配置",
                         subtitle = "关闭后将清空覆写恢复系统默认",
                         checked = config.autoRestoreHome,
@@ -663,7 +664,7 @@ internal fun QgoSettingsTab(
                     )
                     VisionRow(
                         title = "无障碍毫秒级检测通道",
-                        subtitle = if (runtime.accessibilityAutoDetectReady) "已连接（毫秒级响应）" else "未启用（当前使用后台轮询兜底）",
+                        subtitle = runtime.detectionChannel,
                         trailing = {
                             if (!runtime.accessibilityAutoDetectReady) {
                                 VisionGlassActionButton("一键启用", VisionButtonStyle.Primary, onClick = { vm.enableKeyMapperServiceViaShizuku() })

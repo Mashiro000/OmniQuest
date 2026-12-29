@@ -27,11 +27,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,7 +51,8 @@ import java.util.concurrent.ConcurrentHashMap
  * Survives closing [PhoneCastMainWindow] so independent phone app windows & HomeScreen tab stay alive.
  */
 class PhoneCastController(
-    private val context: Context
+    private val context: Context,
+    private val allowAutoConnect: () -> Boolean
 ) {
     companion object {
         private const val TAG = "OmniLinkController"
@@ -78,6 +83,7 @@ class PhoneCastController(
     }
     val adbClient = RemoteAdbClient(adbKeyDir, sslContextProvider = { getOrCreateWirelessKey().sslContext })
 
+    private val configLock = Mutex()
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<PhoneCastConfig> = _config.asStateFlow()
 
@@ -99,6 +105,7 @@ class PhoneCastController(
     private var pairingDiscoveryListener: NsdManager.DiscoveryListener? = null
     private var monitorJob: Job? = null
     private var autoReconnectJob: Job? = null
+    private var autoConnectLoopJob: Job? = null
     private var toastJob: Job? = null
 
     init {
@@ -135,10 +142,7 @@ class PhoneCastController(
         }
         startMdnsDiscovery()
         if (_config.value.autoConnectOnLaunch) {
-            scope.launch {
-                delay(1800L)
-                tryAutoConnectSavedDevice()
-            }
+            ensureAutoConnect(initialDelayMs = 1200L)
         }
     }
 
@@ -151,18 +155,51 @@ class PhoneCastController(
     private fun loadConfig(): PhoneCastConfig {
         val file = File(context.filesDir, CONFIG_FILE)
         if (!file.exists()) return PhoneCastConfig()
-        return runCatching { json.decodeFromString<PhoneCastConfig>(file.readText()) }.getOrElse { PhoneCastConfig() }
+        val loaded = runCatching { json.decodeFromString<PhoneCastConfig>(android.util.AtomicFile(file).readFully().decodeToString()) }.getOrElse { PhoneCastConfig() }
+        // One-time migration: older builds could leave saved devices with autoConnect=false
+        // even when global autoConnectOnLaunch is true, blocking silent reconnect on launch.
+        val migPrefs = context.getSharedPreferences("omnilink_ui_prefs", Context.MODE_PRIVATE)
+        if (!migPrefs.getBoolean("migrated_saved_auto_connect_v1", false)) {
+            migPrefs.edit().putBoolean("migrated_saved_auto_connect_v1", true).apply()
+            if (loaded.autoConnectOnLaunch && loaded.savedDevices.any { !it.autoConnect } && loaded.savedDevices.none { it.pairedTcpIdentity }) {
+                val migrated = loaded.copy(savedDevices = loaded.savedDevices.map { it.copy(autoConnect = true) })
+                persistConfig(migrated)
+                return migrated
+            }
+        }
+        return loaded
     }
 
     private var streamReloadJob: Job? = null
 
+    private suspend fun persistLatestConfig() = configLock.withLock { persistConfig(_config.value) }
+
+    private fun persistConfig(value: PhoneCastConfig) {
+        val file = android.util.AtomicFile(File(context.filesDir, CONFIG_FILE))
+        runCatching {
+            val bytes = json.encodeToString(value).encodeToByteArray()
+            val stream = file.startWrite()
+            try {
+                stream.write(bytes)
+                file.finishWrite(stream)
+            } catch (e: Exception) {
+                file.failWrite(stream)
+                throw e
+            }
+        }.onFailure { Log.w(TAG, "Failed to save OmniLink settings", it) }
+    }
+
+    @Synchronized
     fun updateConfig(transform: (PhoneCastConfig) -> PhoneCastConfig) {
         val prev = _config.value
         val updated = transform(prev)
         _config.value = updated
         sessions.values.forEach { it.updateMasterVolume(updated.masterVolume) }
         scope.launch {
-            runCatching { File(context.filesDir, CONFIG_FILE).writeText(json.encodeToString(updated)) }
+            persistLatestConfig()
+        }
+        if (!prev.autoConnectOnLaunch && updated.autoConnectOnLaunch) {
+            ensureAutoConnect(initialDelayMs = 300L)
         }
         val streamChanged = prev.maxSize != updated.maxSize ||
             prev.maxFps != updated.maxFps ||
@@ -345,17 +382,22 @@ class PhoneCastController(
                             }
                             rt.copy(discoveredDevices = (filtered + item).sortedBy { it.isPairingService })
                         }
-                        // Auto-connect if this discovered service matches a previously saved autoConnect device!
-                        if (!isPairing && !_runtime.value.connected && !_runtime.value.connecting && !manualDisconnectRequested) {
-                            val matched = _config.value.savedDevices.firstOrNull { saved ->
-                                saved.autoConnect && (
+                        // Auto-connect if this discovered service matches a previously saved device!
+                        if (!isPairing && _config.value.autoConnectOnLaunch && !_runtime.value.connected && !_runtime.value.connecting && !manualDisconnectRequested) {
+                            val savedList = _config.value.savedDevices
+                            val matched = savedList.firstOrNull { saved ->
+                                (saved.autoConnect || savedList.none { it.autoConnect }) && (
                                     (saved.mDnsServiceName.isNotBlank() && saved.mDnsServiceName == item.serviceName) ||
                                         saved.host == item.host
                                     )
                             }
                             if (matched != null) {
                                 Log.i(TAG, "Auto-connecting matched mDNS device ${item.serviceName} at $host:$port")
-                                connectToPhone(host, port, mDnsServiceName = item.serviceName, isAuto = true)
+                                if (allowAutoConnect()) {
+                                    connectToPhone(host, port, mDnsServiceName = item.serviceName, isAuto = true)
+                                } else {
+                                    ensureAutoConnect(initialDelayMs = 1000L)
+                                }
                             }
                         }
                     }
@@ -364,27 +406,58 @@ class PhoneCastController(
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 _runtime.update { rt ->
-                    rt.copy(discoveredDevices = rt.discoveredDevices.filterNot { it.serviceName == serviceInfo.serviceName })
+                    rt.copy(discoveredDevices = rt.discoveredDevices.filterNot { it.serviceName == serviceInfo.serviceName && it.isPairingService == isPairing })
                 }
             }
         }
 
-    fun tryAutoConnectSavedDevice() {
-        if (_runtime.value.connected || _runtime.value.connecting || manualDisconnectRequested) return
-        val candidate = _config.value.savedDevices
-            .filter { it.autoConnect }
-            .maxByOrNull { it.lastConnectedMs }
-            ?: return
-        // Prefer freshly discovered mDNS port if available
-        val discovered = _runtime.value.discoveredDevices.firstOrNull { d ->
-            !d.isPairingService && (
-                (candidate.mDnsServiceName.isNotBlank() && d.serviceName == candidate.mDnsServiceName) ||
-                    d.host == candidate.host
+    /**
+     * Automatically connects to the most recently connected saved phone when the app launches,
+     * resumes HomeScreen, or opens OmniFiles — even if the user never opens the OmniLink page.
+     * Waits briefly if Shizuku activation is in progress and retries with gentle backoff.
+     */
+    fun ensureAutoConnect(initialDelayMs: Long = 0L) {
+        if (!_config.value.autoConnectOnLaunch || manualDisconnectRequested) return
+        if (_runtime.value.connected || _runtime.value.connecting) return
+        if (_config.value.savedDevices.isEmpty()) return
+        if (autoConnectLoopJob?.isActive == true) return
+        autoConnectLoopJob = scope.launch {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            // Wait up to ~15s if Shizuku activation is currently running
+            var waited = 0
+            while (!allowAutoConnect() && waited < 30) {
+                delay(500L)
+                waited++
+                if (!_config.value.autoConnectOnLaunch || manualDisconnectRequested || _runtime.value.connected) return@launch
+            }
+            val retryDelays = listOf(0L, 2_500L, 5_000L, 10_000L)
+            for (d in retryDelays) {
+                if (d > 0L) delay(d)
+                if (!_config.value.autoConnectOnLaunch || manualDisconnectRequested) return@launch
+                if (_runtime.value.connected || _runtime.value.connecting) return@launch
+                val savedList = _config.value.savedDevices
+                val candidate = (savedList.filter { it.autoConnect }.ifEmpty { savedList })
+                    .maxByOrNull { it.lastConnectedMs }
+                    ?: return@launch
+                val discovered = _runtime.value.discoveredDevices.firstOrNull { dev ->
+                    !dev.isPairingService && (
+                        (candidate.mDnsServiceName.isNotBlank() && dev.serviceName == candidate.mDnsServiceName) ||
+                            dev.host == candidate.host
+                        )
+                }
+                val ok = connectToPhoneSuspend(
+                    host = discovered?.host ?: candidate.host,
+                    port = discovered?.port ?: candidate.port,
+                    mDnsServiceName = discovered?.serviceName ?: candidate.mDnsServiceName,
+                    isAuto = true
                 )
+                if (ok) return@launch
+            }
         }
-        val targetHost = discovered?.host ?: candidate.host
-        val targetPort = discovered?.port ?: candidate.port
-        connectToPhone(targetHost, targetPort, mDnsServiceName = discovered?.serviceName ?: candidate.mDnsServiceName, isAuto = true)
+    }
+
+    fun tryAutoConnectSavedDevice() {
+        ensureAutoConnect(initialDelayMs = 0L)
     }
 
     private fun scheduleAutoReconnect() {
@@ -421,7 +494,8 @@ class PhoneCastController(
         host: String,
         pairingPort: Int,
         pairingCode: String,
-        knownConnectPort: Int? = null
+        knownConnectPort: Int? = null,
+        jumpHome: Boolean = true
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanHost = host.trim()
         val cleanCode = pairingCode.filter { it.isDigit() }
@@ -460,28 +534,40 @@ class PhoneCastController(
         }
         result.onSuccess {
             showToast("无线配对成功！正在自动连接手机...")
-            // Automatically connect to the phone's discovered TLS connect port (or user-provided connect port)
-            val discoveredConnect = _runtime.value.discoveredDevices.firstOrNull {
-                !it.isPairingService && it.host == cleanHost
-            }
-            val connectPort = discoveredConnect?.port ?: knownConnectPort
-            if (connectPort != null && connectPort in 1..65535) {
-                delay(400L)
-                connectToPhoneSuspend(cleanHost, connectPort, discoveredConnect?.serviceName.orEmpty(), isAuto = false)
-            } else {
-                _runtime.update {
-                    it.copy(
-                        connecting = false,
-                        statusText = "配对成功，请输入无线调试主界面端口连接"
-                    )
-                }
-            }
+            updateConfig { it.copy(pendingPairedHost = cleanHost) }
+            scope.async { connectPairedPhone(cleanHost, pairingPort, knownConnectPort, jumpHome) }.await()
         }.onFailure { e ->
             val msg = e.message ?: "无线配对失败"
             _runtime.update { it.copy(connecting = false, statusText = "未连接手机", lastError = msg) }
             showToast(msg)
         }
         result
+    }
+
+    fun retryPairedPhone(manualPort: Int? = null) {
+        val host = _config.value.pendingPairedHost ?: return
+        if (_runtime.value.connecting || _runtime.value.connected) return
+        scope.launch {
+            if (manualPort != null && manualPort in 1..65535) {
+                connectToPhoneSuspend(host, manualPort, "", isAuto = false, jumpHome = false)
+            } else connectPairedPhone(host, null, null)
+        }
+    }
+
+    private suspend fun connectPairedPhone(host: String, pairingPort: Int?, knownPort: Int?, jumpHome: Boolean = false) {
+        _runtime.update { it.copy(connecting = true, statusText = "已配对，正在寻找连接端口…", lastError = null) }
+        if (pairingPort == null || _runtime.value.discoveredDevices.connectionFor(host, pairingPort) == null) startMdnsDiscovery()
+        val target = withTimeoutOrNull(6500L) {
+            runtime.mapNotNull { it.discoveredDevices.connectionFor(host, pairingPort) }.first()
+        }
+        val port = target?.port ?: knownPort?.takeIf { it in 1..65535 && it != pairingPort && it != 5555 }
+        if (port == null) {
+            _runtime.update { it.copy(connecting = false, statusText = "已配对，尚未连接",
+                lastError = "未发现无线调试端口。可填写手机无线调试首页的端口。") }
+            return
+        }
+        delay(400L)
+        connectToPhoneSuspend(host, port, target?.serviceName.orEmpty(), isAuto = false, jumpHome = jumpHome)
     }
 
     fun connectToPhone(host: String, port: Int, mDnsServiceName: String = "", isAuto: Boolean = false) {
@@ -494,8 +580,13 @@ class PhoneCastController(
         host: String,
         port: Int,
         mDnsServiceName: String,
-        isAuto: Boolean
+        isAuto: Boolean,
+        jumpHome: Boolean = true
     ): Boolean {
+        if (isAuto && !allowAutoConnect()) return false
+        if (isAuto && port == 5555 && _config.value.savedDevices.any {
+                it.host == host && it.pairedTcpIdentity && !it.autoConnect
+            }) return false
         if (host.isBlank() || port !in 1..65535) {
             _runtime.update { it.copy(lastError = "请输入有效的 IP 与端口") }
             return false
@@ -510,7 +601,11 @@ class PhoneCastController(
             )
         }
 
-        val res = adbClient.connect(host, port, timeoutMs = 8_000)
+        val saved = _config.value.savedDevices.firstOrNull { it.host == host }
+        val pairedTcp = port == 5555 && (_config.value.pendingPairedHost == host || saved?.pairedTcpIdentity == true)
+        val res = adbClient.connect(host, port, timeoutMs = 8_000, pairedSigner = if (pairedTcp) {
+            { token -> getOrCreateWirelessKey().sign(token) }
+        } else null)
         if (res.isFailure) {
             val err = res.exceptionOrNull()?.message ?: "连接失败"
             _runtime.update {
@@ -556,6 +651,10 @@ class PhoneCastController(
             }
         }
 
+        if (!adbClient.isConnected) {
+            _runtime.update { it.copy(connecting = false, connected = false, lastError = "手机连接已断开，请重试") }
+            return false
+        }
         // Save / update trusted device record
         val existing = _config.value.savedDevices.firstOrNull {
             (serial.isNotBlank() && it.serial == serial) || it.host == host
@@ -569,15 +668,18 @@ class PhoneCastController(
             host = host,
             port = port,
             mDnsServiceName = mDnsServiceName.ifBlank { existing?.mDnsServiceName.orEmpty() },
+            pairedTcpIdentity = pairedTcp,
             pinnedTcpIp5555 = existing?.pinnedTcpIp5555 ?: (port == 5555),
-            autoConnect = existing?.autoConnect ?: true,
+            autoConnect = if (pairedTcp) existing?.autoConnect == true else if (isAuto) (existing?.autoConnect ?: true) else true,
             lastConnectedMs = System.currentTimeMillis()
         )
         updateConfig { cfg ->
             val others = cfg.savedDevices.filterNot { it.id == record.id }
-            cfg.copy(savedDevices = (listOf(record) + others).take(10))
+            cfg.copy(savedDevices = (listOf(record) + others).take(10),
+                pendingPairedHost = cfg.pendingPairedHost?.takeUnless { it == host })
         }
 
+        persistLatestConfig()
         _runtime.update {
             it.copy(
                 connected = true,
@@ -591,14 +693,62 @@ class PhoneCastController(
         }
         showToast("OmniLink 已连接 $model")
 
+        // Stop mDNS discovery once connected to eliminate Wi-Fi multicast jitter during 60fps casting
+        stopMdnsDiscovery()
+
+        // Keep device awake even on wireless battery (extend screen_off_timeout to 30min + stayon)
+        // so the phone NEVER auto-blanks or locks while connected to OmniLink!
+        if (_config.value.stayAwakeWhileConnected) {
+            scope.launch {
+                runCatching {
+                    val prev = adbClient.execShell("settings get system screen_off_timeout", timeoutMs = 3_000L)
+                        .getOrNull()?.trim()?.toLongOrNull()
+                    if (prev != null && prev in 5_000L..1_799_999L && savedScreenOffTimeoutMs == null) {
+                        savedScreenOffTimeoutMs = prev
+                    }
+                    adbClient.execShell("settings put system screen_off_timeout 1800000", timeoutMs = 3_000L)
+                    adbClient.execShell("svc power stayon true", timeoutMs = 3_000L)
+                    appliedStayOnPower = true
+                }
+            }
+        }
+        // If user enabled immediate screen-off on connect, turn off display on any active sessions
+        if (_config.value.turnScreenOffOnConnect) {
+            sessions.values.forEach { it.sendDisplayPower(false) }
+        }
+
         // Fetch phone apps list immediately
         refreshRemoteApps()
+
+        // Capture lightweight first-frame phone preview thumbnail for OmniLink gallery card
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val b64 = adbClient.execShell("screencap -p | base64 -w 0", timeoutMs = 6_000L)
+                    .getOrNull()?.trim().orEmpty()
+                if (b64.length > 100) {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val full = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (full != null) {
+                        val targetW = 240
+                        val targetH = (full.height.toFloat() / full.width.coerceAtLeast(1) * targetW)
+                            .toInt().coerceIn(240, 560)
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(full, targetW, targetH, true)
+                        if (scaled !== full) full.recycle()
+                        val dir = java.io.File(context.filesDir, "omnilink_previews").apply { mkdirs() }
+                        java.io.FileOutputStream(java.io.File(dir, "phone_${record.id}.jpg")).use { out ->
+                            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                        }
+                        scaled.recycle()
+                    }
+                }
+            }
+        }
 
         // Start telemetry & notification monitor loop
         startBackgroundMonitor()
 
         // Jump to HomeScreen Phone tab if enabled (and not silent reconnect)
-        if (_config.value.autoJumpHomeOnConnect && !isAuto) {
+        if (jumpHome && _config.value.autoJumpHomeOnConnect && !isAuto) {
             jumpToHomeScreenPhoneTab()
         }
 
@@ -611,8 +761,23 @@ class PhoneCastController(
         autoReconnectJob?.cancel()
         monitorJob?.cancel()
         val wasConnected = adbClient.isConnected
-        if (wasConnected && (_config.value.lockPhoneOnDisconnect || singleAppCompatApplied)) {
+        val shouldMuteBeforeDisconnect = _config.value.mutePhoneOnMirrorClose &&
+            sessions.values.any { it.mode == PhoneSessionMode.FULL_MIRROR }
+        val shouldRestoreStayOn = appliedStayOnPower
+        val restoreTimeout = savedScreenOffTimeoutMs
+        appliedStayOnPower = false
+        savedScreenOffTimeoutMs = null
+        if (wasConnected && (_config.value.lockPhoneOnDisconnect || shouldMuteBeforeDisconnect || singleAppCompatApplied || shouldRestoreStayOn || restoreTimeout != null)) {
             scope.launch {
+                if (shouldMuteBeforeDisconnect) {
+                    mutePhoneMediaVolume()
+                }
+                if (restoreTimeout != null) {
+                    runCatching { adbClient.execShell("settings put system screen_off_timeout $restoreTimeout", timeoutMs = 3_000L) }
+                }
+                if (shouldRestoreStayOn) {
+                    runCatching { adbClient.execShell("svc power stayon false", timeoutMs = 3_000L) }
+                }
                 if (_config.value.lockPhoneOnDisconnect) {
                     runCatching { adbClient.execShell("input keyevent 223") }
                 }
@@ -634,6 +799,68 @@ class PhoneCastController(
                 activeSessions = emptyList()
             )
         }
+    }
+
+    @Volatile
+    private var appliedStayOnPower: Boolean = false
+    @Volatile
+    private var savedScreenOffTimeoutMs: Long? = null
+
+    /**
+     * Blind-unlocks a phone whose lockscreen PIN/password page is hidden by Android FLAG_SECURE.
+     * Wakes the screen, swipes up to open the PIN/password pad, injects the password + Enter,
+     * and optionally turns the physical display back off afterward.
+     */
+    fun quickUnlockPhone(
+        password: String,
+        rememberPassword: Boolean = false,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!adbClient.isConnected) {
+            onResult(false, "未连接手机")
+            return
+        }
+        if (password.isBlank()) {
+            onResult(false, "请输入解锁密码或 PIN")
+            return
+        }
+        if (rememberPassword) {
+            updateConfig { it.copy(savedUnlockPassword = password) }
+        }
+        scope.launch {
+            val result = runCatching {
+                val w = _runtime.value.phoneScreenWidth.coerceAtLeast(720)
+                val h = _runtime.value.phoneScreenHeight.coerceAtLeast(1280)
+                adbClient.execShell("input keyevent 224", timeoutMs = 3_000L)
+                delay(220L)
+                adbClient.execShell(
+                    "input swipe ${w / 2} ${(h * 0.82f).toInt()} ${w / 2} ${(h * 0.25f).toInt()} 220",
+                    timeoutMs = 3_000L
+                )
+                delay(420L)
+                val escaped = password.replace("'", "'\\''")
+                adbClient.execShell("input text '$escaped'", timeoutMs = 4_000L)
+                delay(140L)
+                adbClient.execShell("input keyevent 66", timeoutMs = 3_000L)
+                if (_config.value.turnScreenOffOnConnect || _config.value.turnScreenOffOnMirror) {
+                    delay(650L)
+                    sessions.values.forEach { it.sendDisplayPower(false) }
+                }
+            }
+            if (result.isSuccess) {
+                showToast("已发送解锁密码")
+                onResult(true, "已发送解锁密码")
+            } else {
+                val msg = "解锁发送失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
+                showToast(msg)
+                onResult(false, msg)
+            }
+        }
+    }
+
+    fun clearSavedUnlockPassword() {
+        updateConfig { it.copy(savedUnlockPassword = "") }
+        showToast("已清除记住的解锁密码")
     }
 
     fun pinRemoteTcpIp5555() {
@@ -1098,13 +1325,57 @@ class PhoneCastController(
         }
     }
 
-    private fun launchMirrorWindowActivity(launcherContext: Context, sessionId: String) {
+    private fun launchMirrorWindowActivity(
+        launcherContext: Context,
+        sessionId: String,
+        widthOverride: Int = 0,
+        heightOverride: Int = 0
+    ) {
         val rt = _runtime.value
-        val pw = rt.phoneScreenWidth.coerceAtLeast(360)
-        val ph = rt.phoneScreenHeight.coerceAtLeast(360)
+        val sessionState = sessions[sessionId]?.state?.value
+        val rawW: Int
+        val rawH: Int
+        when {
+            widthOverride > 0 && heightOverride > 0 -> {
+                rawW = widthOverride
+                rawH = heightOverride
+            }
+            sessionState != null && sessionState.connected && sessionState.videoWidth > 0 && sessionState.videoHeight > 0 -> {
+                val swapped = sessionState.localRotationDeg == 90 || sessionState.localRotationDeg == 270
+                rawW = if (swapped) sessionState.videoHeight else sessionState.videoWidth
+                rawH = if (swapped) sessionState.videoWidth else sessionState.videoHeight
+            }
+            else -> {
+                rawW = rt.phoneScreenWidth
+                rawH = rt.phoneScreenHeight
+            }
+        }
+        val pw = rawW.coerceAtLeast(360)
+        val ph = rawH.coerceAtLeast(360)
+        val ratio = pw.toFloat() / ph.toFloat()
+        val shape = MirrorWindowShape.fromSize(pw, ph)
         val density = launcherContext.resources.displayMetrics.density
-        val targetHeightDp = 840f
-        val targetWidthDp = (targetHeightDp * pw.toFloat() / ph.toFloat()).coerceIn(360f, 840f)
+        val targetWidthDp: Float
+        val targetHeightDp: Float
+        when (shape) {
+            MirrorWindowShape.LANDSCAPE -> {
+                targetWidthDp = 840f
+                targetHeightDp = (targetWidthDp / ratio).coerceIn(340f, 640f)
+            }
+            MirrorWindowShape.UNFOLDED -> {
+                if (ratio >= 1f) {
+                    targetWidthDp = 820f
+                    targetHeightDp = (targetWidthDp / ratio).coerceIn(560f, 820f)
+                } else {
+                    targetHeightDp = 820f
+                    targetWidthDp = (targetHeightDp * ratio).coerceIn(560f, 820f)
+                }
+            }
+            MirrorWindowShape.PORTRAIT -> {
+                targetHeightDp = 840f
+                targetWidthDp = (targetHeightDp * ratio).coerceIn(340f, 620f)
+            }
+        }
         val opts = android.app.ActivityOptions.makeBasic().apply {
             setLaunchBounds(
                 android.graphics.Rect(
@@ -1115,11 +1386,43 @@ class PhoneCastController(
                 )
             )
         }
-        val intent = Intent(launcherContext, PhoneMirrorWindowActivity::class.java).apply {
+        val targetClass = when (shape) {
+            MirrorWindowShape.LANDSCAPE -> PhoneMirrorLandscapeWindowActivity::class.java
+            MirrorWindowShape.UNFOLDED -> when {
+                ratio <= 0.865f -> PhoneMirrorFoldableSlimWindowActivity::class.java
+                ratio <= 0.94f -> PhoneMirrorFoldablePortraitWindowActivity::class.java
+                ratio <= 1.06f -> PhoneMirrorFoldableWindowActivity::class.java
+                else -> PhoneMirrorFoldableWideWindowActivity::class.java
+            }
+            MirrorWindowShape.PORTRAIT -> when {
+                ratio <= 0.436f -> PhoneMirrorPortrait21x9WindowActivity::class.java
+                ratio <= 0.464f -> PhoneMirrorWindowActivity::class.java
+                ratio <= 0.505f -> PhoneMirrorPortrait19x9WindowActivity::class.java
+                else -> PhoneMirrorPortrait16x9WindowActivity::class.java
+            }
+        }
+        val intent = Intent(launcherContext, targetClass).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             putExtra(PhoneAppWindowActivity.EXTRA_SESSION_ID, sessionId)
         }
         launcherContext.startActivity(intent, opts.toBundle())
+    }
+
+    fun reopenMirrorWindowForOrientation(
+        currentActivity: PhoneAppWindowActivity,
+        sessionId: String,
+        effectiveWidth: Int,
+        effectiveHeight: Int
+    ) {
+        if (sessions[sessionId] == null) return
+        currentActivity.preserveSessionOnFinish = true
+        launchMirrorWindowActivity(
+            launcherContext = currentActivity,
+            sessionId = sessionId,
+            widthOverride = effectiveWidth,
+            heightOverride = effectiveHeight
+        )
+        currentActivity.finishAndRemoveTask()
     }
 
     private fun launchWindowActivity(launcherContext: Context, sessionId: String) {
@@ -1146,10 +1449,23 @@ class PhoneCastController(
             }
     }
 
+    private suspend fun mutePhoneMediaVolume() {
+        if (!adbClient.isConnected) return
+        runCatching {
+            adbClient.execShell(
+                "cmd media_session volume --stream 3 --set 0 >/dev/null 2>&1 || media volume --stream 3 --set 0 >/dev/null 2>&1",
+                timeoutMs = 3_000L
+            )
+        }
+    }
+
     @Synchronized
     fun closeSession(sessionId: String) {
         val s = sessions.remove(sessionId)
         s?.close()
+        if (s?.mode == PhoneSessionMode.FULL_MIRROR && _config.value.mutePhoneOnMirrorClose) {
+            scope.launch { mutePhoneMediaVolume() }
+        }
         if (audioOwnerId == sessionId) {
             val successor = sessions.values.firstOrNull {
                 it.mode != PhoneSessionMode.CAMERA_PIP && it.state.value.error == null
@@ -1169,6 +1485,9 @@ class PhoneCastController(
         sessions.clear()
         audioOwnerId = null
         all.forEach { it.close() }
+        if (all.any { it.mode == PhoneSessionMode.FULL_MIRROR } && _config.value.mutePhoneOnMirrorClose) {
+            scope.launch { mutePhoneMediaVolume() }
+        }
         scope.launch { restoreSingleAppCompatSettings() }
         publishSessionSummaries()
         if (!silent) showToast("已关闭全部手机应用窗口")
@@ -1386,7 +1705,8 @@ class PhoneCastController(
         val path: String,
         val isDirectory: Boolean,
         val sizeBytes: Long,
-        val modifiedText: String
+        val modifiedText: String,
+        val childCount: Int = 0
     )
 
     suspend fun execPhoneShell(command: String, timeoutMs: Long = 15_000L): Result<String> {
@@ -1394,91 +1714,50 @@ class PhoneCastController(
         return adbClient.execShell(command, timeoutMs = timeoutMs)
     }
 
-    suspend fun listRemoteDirectory(dirPath: String): Result<List<RemoteFileEntry>> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        val cleanDir = dirPath.trimEnd('/').ifBlank { "/" }
-        val escaped = cleanDir.replace("\"", "\\\"")
-        // Use stat/ls hybrid via POSIX sh so filenames with spaces & Chinese characters parse cleanly
-        val script = """
-            d="$escaped"
-            if [ ! -d "${'$'}d" ]; then exit 1; fi
-            cd "${'$'}d" 2>/dev/null || exit 1
-            for f in * .*; do
-              [ "${'$'}f" = "." ] || [ "${'$'}f" = ".." ] || [ "${'$'}f" = "*" ] || [ "${'$'}f" = ".*" ] && continue
-              [ ! -e "${'$'}f" ] && continue
-              if [ -d "${'$'}f" ]; then t="D"; else t="F"; fi
-              sz=${'$'}(stat -c %s "${'$'}f" 2>/dev/null || echo 0)
-              mt=${'$'}(stat -c %y "${'$'}f" 2>/dev/null | cut -d'.' -f1 || echo "")
-              printf '%s\t%s\t%s\t%s\n' "${'$'}t" "${'$'}sz" "${'$'}mt" "${'$'}f"
-            done
-        """.trimIndent()
-        val raw = adbClient.execShell(script, timeoutMs = 10_000L).getOrElse { return Result.failure(it) }
-        val entries = mutableListOf<RemoteFileEntry>()
-        for (line in raw.lineSequence()) {
-            val parts = line.split('\t')
-            if (parts.size < 4) continue
-            val isDir = parts[0] == "D"
-            val size = parts[1].trim().toLongOrNull() ?: 0L
-            val mod = parts[2].trim()
-            val name = parts[3]
-            if (name.isBlank() || name == "." || name == "..") continue
-            val fullPath = if (cleanDir == "/") "/$name" else "$cleanDir/$name"
-            entries += RemoteFileEntry(
-                name = name,
-                path = fullPath,
-                isDirectory = isDir,
-                sizeBytes = size,
-                modifiedText = mod
-            )
+    internal val files = PhoneTransport(context, this)
+
+    fun openForeground(window: Context) {
+        scope.launch {
+            val pkg = foreground(execPhoneShell("dumpsys activity activities").getOrNull().orEmpty())
+                ?: foreground(execPhoneShell("dumpsys window windows").getOrNull().orEmpty())
+            val home = execPhoneShell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME")
+                .getOrNull()?.trim()?.substringAfterLast('\n')?.substringBefore('/')
+            withContext(Dispatchers.Main) {
+                val reason = when {
+                    pkg == null || pkg == home || pkg == "com.android.systemui" || pkg.contains("launcher",true) ->
+                        "请先在手机镜像中打开一个应用"
+                    sessions.values.any { it.packageName == pkg && it.mode == PhoneSessionMode.SINGLE_APP } ->
+                        "该应用已在独立窗口中打开"
+                    sessions.size >= _config.value.maxConcurrentAppWindows.coerceIn(1,6) -> "已达到窗口上限，请先关闭一个窗口"
+                    else -> null
+                }
+                if (reason != null) android.widget.Toast.makeText(window,reason,android.widget.Toast.LENGTH_SHORT).show()
+                else if (pkg != null) openPhoneAppWindow(_runtime.value.remoteApps.find { it.packageName==pkg }
+                    ?: PhoneAppInfo(pkg,pkg),window)
+            }
         }
-        val sorted = entries.sortedWith(
-            compareByDescending<RemoteFileEntry> { it.isDirectory }
-                .thenBy { it.name.lowercase() }
-        )
-        return Result.success(sorted)
     }
 
-    suspend fun pullRemoteFile(remotePath: String, fileName: String): Result<File> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        val data = adbClient.pullBytes(remotePath).getOrElse { return Result.failure(it) }
-        val outDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "OmniLink"
-        ).apply { mkdirs() }
-        val outFile = File(outDir, fileName)
-        outFile.writeBytes(data)
-        showToast("已保存到 Quest: Download/OmniLink/$fileName")
-        return Result.success(outFile)
+    suspend fun listRemoteDirectory(dirPath: String) = withContext(Dispatchers.IO) {
+        runCatching { files.list(dirPath) }
     }
 
-    suspend fun pushFileToRemoteDir(localFile: File, remoteDir: String): Result<String> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        if (!localFile.exists()) return Result.failure(IllegalArgumentException("本地文件不存在"))
-        val cleanDir = remoteDir.trimEnd('/').ifBlank { "/sdcard" }
-        val remotePath = "$cleanDir/${localFile.name}"
-        val res = adbClient.pushBytes(localFile.readBytes(), remotePath)
-        if (res.isSuccess) {
-            sessions.values.firstOrNull()?.sendScanFile(remotePath)
-                ?: adbClient.execShell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://$remotePath")
-            showToast("已上传到手机: $remotePath")
-            return Result.success(remotePath)
+    suspend fun pullRemoteFile(remotePath: String, fileName: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            require(safeRelative(fileName) && '/' !in fileName)
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"OmniLink")
+            dir.mkdirs()
+            val size = files.shell("stat -c %s ${quote(storagePath(remotePath))}").trim().toLong()
+            File(dir,fileName).also { out -> protectedTransfer(context) { files.pull(remotePath,out,size) {} } }
         }
-        return Result.failure(res.exceptionOrNull() ?: IllegalStateException("上传失败"))
     }
 
-    suspend fun deleteRemotePath(remotePath: String): Result<Unit> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        val escaped = remotePath.replace("\"", "\\\"")
-        return adbClient.execShell("rm -rf \"$escaped\"").map { Unit }
-    }
-
-    suspend fun createRemoteDir(parentDir: String, folderName: String): Result<Unit> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        val cleanName = folderName.trim().replace("/", "_")
-        if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("文件夹名称不能为空"))
-        val cleanDir = parentDir.trimEnd('/').ifBlank { "/sdcard" }
-        val escaped = "$cleanDir/$cleanName".replace("\"", "\\\"")
-        return adbClient.execShell("mkdir -p \"$escaped\"").map { Unit }
+    suspend fun pushFileToRemoteDir(localFile: File, remoteDir: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val path = "$remoteDir/${localFile.name}"
+            protectedTransfer(context) { files.push(localFile,path) {} }
+            path
+        }
     }
 
     fun openPhoneFileManager(launcherContext: Context = context) {
@@ -1504,18 +1783,8 @@ class PhoneCastController(
     }
 
     suspend fun pushFileToPhone(localFile: File): Result<String> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        if (!localFile.exists()) return Result.failure(IllegalArgumentException("本地文件不存在"))
         adbClient.execShell("mkdir -p /sdcard/Download/OmniLink")
-        val remotePath = "/sdcard/Download/OmniLink/${localFile.name}"
-        val res = adbClient.pushBytes(localFile.readBytes(), remotePath)
-        if (res.isSuccess) {
-            sessions.values.firstOrNull()?.sendScanFile(remotePath)
-                ?: adbClient.execShell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://$remotePath")
-            showToast("已发送到手机: Download/OmniLink/${localFile.name}")
-            return Result.success(remotePath)
-        }
-        return Result.failure(res.exceptionOrNull() ?: IllegalStateException("发送失败"))
+        return pushFileToRemoteDir(localFile,"/sdcard/Download/OmniLink")
     }
 
     suspend fun listRecentPhoneDownloads(): List<String> {
@@ -1524,19 +1793,7 @@ class PhoneCastController(
         return raw.lineSequence().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("total") }.toList()
     }
 
-    suspend fun pullPhoneFileToQuest(fileName: String): Result<File> {
-        if (!adbClient.isConnected) return Result.failure(IllegalStateException("手机未连接"))
-        val remotePath = "/sdcard/Download/$fileName"
-        val data = adbClient.pullBytes(remotePath).getOrElse { return Result.failure(it) }
-        val outDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "OmniLink"
-        ).apply { mkdirs() }
-        val outFile = File(outDir, fileName)
-        outFile.writeBytes(data)
-        showToast("已保存到 Quest: Download/OmniLink/$fileName")
-        return Result.success(outFile)
-    }
+    suspend fun pullPhoneFileToQuest(fileName: String) = pullRemoteFile("/sdcard/Download/$fileName",fileName)
 
     // endregion
 
@@ -1549,3 +1806,7 @@ class PhoneCastController(
         }
     }
 }
+
+
+internal fun List<DiscoveredPhoneDevice>.connectionFor(host: String, pairingPort: Int?) =
+    lastOrNull { !it.isPairingService && it.host == host && it.port in 1..65535 && it.port != pairingPort }

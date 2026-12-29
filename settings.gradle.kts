@@ -27,6 +27,11 @@ include(":core:system")
 include(":core:shizuku-server")
 include(":core:installerx-hidden-api")
 include(":core:appops")
+include(":core:carplay")
+include(":core:androidauto")
+include(":core:hicar")
+include(":core:carlink")
+include(":core:carlife")
 
 include(":quest-ui")
 project(":quest-ui").projectDir = file(

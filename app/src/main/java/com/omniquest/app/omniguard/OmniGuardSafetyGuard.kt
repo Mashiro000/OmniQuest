@@ -42,13 +42,15 @@ object OmniGuardSafetyGuard {
         "com.facebook.orca.vr",
         "com.qualcomm.",
         "com.qti.",
-        "com.android.internal."
+        "com.android."
     )
 
     private val ACTIVITY_RECORD_PKG_REGEX = Regex("""ActivityRecord\{[^}]+\su\d+\s([a-zA-Z0-9._]+)/""")
     private val OWNER_UID_REGEX = Regex("""OwnerUid:\s*(\d+)""")
     private val ADMIN_UIDS_REGEX = Regex("""AdminUids:\s*\[([0-9,\s]+)]""")
     private val MEDIA_PKG_REGEX = Regex("""package=([a-zA-Z0-9._]+)""")
+    private val TOTAL_PSS_REGEX = Regex("""TOTAL\s+PSS:\s*(\d+)""")
+    private val TOTAL_ROW_REGEX = Regex("""^\s*TOTAL\s+(\d+)\s+""")
 
     fun isValidPackageName(pkg: String): Boolean =
         pkg.length in 3..160 && PACKAGE_REGEX.matches(pkg)
@@ -59,9 +61,23 @@ object OmniGuardSafetyGuard {
         return HARD_PROTECTED_PREFIXES.any { pkg.startsWith(it) }
     }
 
+    // Scope exceptions to background management. Cleaner and startup auditing keep their own safeguards.
+    fun guardCore(pkg: String, self: String): Boolean =
+        pkg == self || pkg in HARD_PROTECTED_EXACT ||
+            pkg == "com.oculus.accountscenter" || pkg == "com.oculus.vrprivacycheckup" ||
+            pkg.startsWith("com.meta.shell.") || pkg.startsWith("com.meta.environment.") ||
+            pkg.startsWith("com.facebook.spatial") || pkg.startsWith("com.android.") ||
+            pkg.startsWith("com.qualcomm.") || pkg.startsWith("com.qti.") ||
+            pkg == "com.oculus.vrshell" || pkg == "com.oculus.systemux" ||
+            pkg == "com.oculus.vrruntimeservice" || pkg == "com.oculus.guardian" ||
+            pkg == "com.oculus.horizon" || pkg.startsWith("horizonos.")
+
+    fun supportsGuard(pkg: String, self: String, system: Boolean): Boolean =
+        pkg != self && (system || !guardCore(pkg, self))
+
     fun detectStaticVpnPackages(context: Context): Set<String> = runCatching {
         val intent = Intent("android.net.VpnService")
-        val resolved = context.packageManager.queryIntentServices(intent, PackageManager.MATCH_ALL)
+        val resolved = context.packageManager.queryIntentServices(intent, PackageManager.MATCH_ALL or PackageManager.MATCH_DISABLED_COMPONENTS)
         resolved.mapNotNull { it.serviceInfo?.packageName }.filter { isValidPackageName(it) }.toSet()
     }.getOrDefault(emptySet())
 
@@ -96,10 +112,11 @@ object OmniGuardSafetyGuard {
         userProtectedPackages: Set<String>,
         dynamic: DynamicProtectionSnapshot,
         foregroundPackage: String = "",
-        launchTargetPackage: String? = null
+        launchTargetPackage: String? = null,
+        systemPackage: Boolean = false
     ): GuardProtectionReason {
         if (packageName == selfPackage) return GuardProtectionReason.SELF_APP
-        if (isHardProtectedSystemPackage(packageName, selfPackage)) return GuardProtectionReason.SYSTEM_CORE
+        if (!supportsGuard(packageName, selfPackage, systemPackage)) return GuardProtectionReason.SYSTEM_CORE
         if (packageName == launchTargetPackage) return GuardProtectionReason.LAUNCH_TARGET
         if (packageName in dynamic.activeVpnPackages) return GuardProtectionReason.VPN_ACTIVE
         if (packageName in dynamic.visiblePackages || (foregroundPackage.isNotBlank() && packageName == foregroundPackage)) {
@@ -110,7 +127,7 @@ object OmniGuardSafetyGuard {
         if (packageName in activeImePackages) return GuardProtectionReason.ACTIVE_IME
         if (packageName in enabledA11yPackages) return GuardProtectionReason.ACTIVE_A11Y
         if (packageName in userProtectedPackages) return GuardProtectionReason.USER_PROTECTED
-        if (packageName in staticVpnPackages && packageName !in ignoredStaticVpnPackages) {
+        if (packageName in staticVpnPackages) {
             return GuardProtectionReason.VPN_STATIC
         }
         return GuardProtectionReason.NONE
@@ -162,7 +179,7 @@ object OmniGuardSafetyGuard {
             if (pkgMatch != null) {
                 currentPkg = pkgMatch.groupValues[1]
             }
-            if (line.contains("state=PLAYING") && currentPkg != null) {
+            if ((line.contains("state=PLAYING") || line.contains("state=3,") || line.contains("state=BUFFERING")) && currentPkg != null) {
                 val pkg = currentPkg!!
                 if (isValidPackageName(pkg)) playing += pkg
             }
@@ -216,6 +233,37 @@ object OmniGuardSafetyGuard {
         )
     }
 
+    /**
+     * 解析 `dumpsys meminfo <pkg>` 输出中的精确 TOTAL PSS（单位 kB）。
+     */
+    fun parseTotalPssKb(output: String): Long? {
+        if (output.isBlank()) return null
+        TOTAL_PSS_REGEX.find(output)?.groupValues?.get(1)?.toLongOrNull()?.let { return it }
+        output.lineSequence().forEach { line ->
+            TOTAL_ROW_REGEX.find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { return it }
+        }
+        return null
+    }
+
     private fun extractKb(line: String): Long =
         line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+}
+
+internal fun projectionOwners(raw: String): Set<String>? {
+    if (raw.isBlank() || raw.contains("Permission Denial", true) || raw.contains("Can't find service")) return null
+    val names = Regex("""\b[a-zA-Z][\w]*(?:\.[\w]+)+\b""").findAll(raw)
+        .map { it.value }.filter { OmniGuardSafetyGuard.isValidPackageName(it) }.toSet()
+    return names.takeIf { it.isNotEmpty() || raw.contains("null", true) || raw.contains("none", true) }
+}
+
+internal fun playingAudioUids(raw: String): Set<Int>? {
+    if (raw.isBlank() || raw.contains("Permission Denial", true) || raw.contains("Can't find service")) return null
+    val uids = mutableSetOf<Int>()
+    val uid = Regex("""\b(?:u/pid|uid)[:= ]+(\d+)""", RegexOption.IGNORE_CASE)
+    for (line in raw.lineSequence()) {
+        if (!line.contains("state:started", true) && !line.contains("state=started", true)) continue
+        val number = uid.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (number >= 10000) uids += number
+    }
+    return uids
 }

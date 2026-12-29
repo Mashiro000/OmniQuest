@@ -229,6 +229,7 @@ internal class AccessibilityManagerController(
                     serviceClassName = cn.className,
                     appLabel = appLabel,
                     serviceLabel = svcLabel,
+                    usesGestures = WindowCompatibility.usesGestures(info.capabilities),
                     description = desc,
                     isSystemApp = isSystem,
                     isEnabled = isEnabled,
@@ -314,6 +315,37 @@ internal class AccessibilityManagerController(
     /**
      * 直接开启或关闭某个无障碍服务。
      */
+    private fun gestureIds(): Set<String> =
+        context.getSystemService(AccessibilityManager::class.java).installedAccessibilityServiceList
+            .filter { WindowCompatibility.usesGestures(it.capabilities) }
+            .mapTo(mutableSetOf()) { ComponentIdHelper.normalize(it.id) }
+
+    suspend fun setWindowCompatibility(enable: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        val result = writeMutex.withLock {
+            val cfg = _config.value
+            val active = ComponentIdHelper.parseColonList(readEnabledServicesRaw())
+            val gestures = gestureIds()
+            val restore = cfg.gestureSnapshot.filterTo(mutableSetOf()) {
+                it in gestures && getPackageState(ComponentIdHelper.packageOf(it)) == PkgState.ENABLED
+            }
+            val plan = WindowCompatibility.plan(active, if (enable) cfg.gestureSnapshot else restore, gestures, enable)
+            val paused = cfg.oneKeyPaused && active.isEmpty()
+            val target = if (paused) active else plan.enabled
+            val written = writeEnabledServices(ComponentIdHelper.joinColonList(target), target.isNotEmpty())
+            if (written.isFailure) return@withLock Result.failure<String>(written.exceptionOrNull()!!)
+            updateConfig { current ->
+                current.copy(windowCompatibility = enable, gestureSnapshot = plan.suspended,
+                    oneKeyPaused = paused, oneKeySnapshot = if (paused) (current.oneKeySnapshot + plan.enabled).distinct() else emptyList())
+            }
+            Result.success(if (enable) "窗口兼容模式已开启，已暂停 ${plan.suspended.size} 项手势服务" else "窗口兼容模式已关闭")
+        }
+        if (result.isSuccess) {
+            syncDaemonLifecycle()
+            refreshAll()
+        }
+        result
+    }
+
     suspend fun setServiceEnabled(componentId: String, enable: Boolean): Result<String> = withContext(Dispatchers.IO) {
         val norm = ComponentIdHelper.normalize(componentId)
         if (norm.isBlank()) return@withContext Result.failure(IllegalArgumentException("无效服务标识"))
@@ -333,6 +365,9 @@ internal class AccessibilityManagerController(
         }
 
         val writeRes = writeMutex.withLock {
+            if (enable && _config.value.windowCompatibility && norm in gestureIds()) {
+                return@withContext Result.failure(IllegalStateException("此服务可能影响窗口按钮，请先关闭窗口兼容模式"))
+            }
             val current = ComponentIdHelper.parseColonList(readEnabledServicesRaw())
             if (enable) {
                 current.add(norm)
@@ -343,6 +378,10 @@ internal class AccessibilityManagerController(
         }
 
         if (writeRes.isSuccess) {
+            if (enable && _config.value.oneKeyPaused) {
+                updateConfig { it.copy(oneKeyPaused = false, oneKeySnapshot = emptyList()) }
+                syncDaemonLifecycle()
+            }
             if (!enable) {
                 _crashedServices.value = _crashedServices.value.filterNot { ComponentIdHelper.matches(it, norm) }.toSet()
             }
@@ -375,6 +414,11 @@ internal class AccessibilityManagerController(
             cfg.copy(lockedServices = next)
         }
 
+        if (locked && _config.value.windowCompatibility && norm in gestureIds()) {
+            syncDaemonLifecycle()
+            refreshAll()
+            return@withContext Result.success("已保留锁定，窗口兼容模式下暂停手势服务")
+        }
         // 加锁时如果服务未开启且应用未冻结，顺带自动开启
         if (locked && getPackageState(ComponentIdHelper.packageOf(norm)) == PkgState.ENABLED) {
             val enabledSet = ComponentIdHelper.parseColonList(readEnabledServicesRaw())
@@ -468,44 +512,27 @@ internal class AccessibilityManagerController(
      * 一键暂停 / 恢复全部已启用的无障碍服务。
      */
     suspend fun toggleOneKeyPause(): Result<String> = withContext(Dispatchers.IO) {
-        val cfg = _config.value
-        if (!cfg.oneKeyPaused) {
-            val enabled = ComponentIdHelper.parseColonList(readEnabledServicesRaw()).toList()
-            if (enabled.isEmpty()) {
-                return@withContext Result.failure(IllegalStateException("当前没有正在运行的无障碍服务"))
+        val result = writeMutex.withLock {
+            val cfg = _config.value
+            val active = ComponentIdHelper.parseColonList(readEnabledServicesRaw())
+            val pause = active.isNotEmpty()
+            if (!pause && !cfg.oneKeyPaused) return@withLock Result.failure<String>(IllegalStateException("当前没有正在运行的无障碍服务"))
+            val requested = if (pause) emptySet() else cfg.oneKeySnapshot.filterTo(mutableSetOf()) {
+                getPackageState(ComponentIdHelper.packageOf(it)) == PkgState.ENABLED
             }
-            updateConfig { it.copy(oneKeyPaused = true, oneKeySnapshot = enabled) }
-            val res = writeMutex.withLock {
-                writeEnabledServices("", ensureMasterEnabled = false)
-            }
-            if (res.isSuccess) {
-                logStore.log("一键暂停", "已暂停 ${enabled.size} 个无障碍服务", AccessibilityLogLevel.WARN)
-                refreshAll()
-                Result.success("已一键暂停 ${enabled.size} 个服务")
-            } else {
-                updateConfig { it.copy(oneKeyPaused = false) }
-                Result.failure(res.exceptionOrNull() ?: IllegalStateException("暂停失败"))
-            }
-        } else {
-            val snapshot = cfg.oneKeySnapshot
-            updateConfig { it.copy(oneKeyPaused = false, oneKeySnapshot = emptyList()) }
-            val merged = ComponentIdHelper.parseColonList(readEnabledServicesRaw())
-            snapshot.forEach { id ->
-                if (getPackageState(ComponentIdHelper.packageOf(id)) == PkgState.ENABLED) {
-                    merged.add(id)
-                }
-            }
-            val res = writeMutex.withLock {
-                writeEnabledServices(ComponentIdHelper.joinColonList(merged), ensureMasterEnabled = true)
-            }
-            if (res.isSuccess) {
-                logStore.log("一键暂停", "已恢复 ${snapshot.size} 个无障碍服务", AccessibilityLogLevel.SUCCESS)
-                refreshAll()
-                Result.success("已恢复 ${snapshot.size} 个服务")
-            } else {
-                Result.failure(res.exceptionOrNull() ?: IllegalStateException("恢复失败"))
-            }
+            val plan = WindowCompatibility.plan(requested, cfg.gestureSnapshot,
+                if (cfg.windowCompatibility) gestureIds() else emptySet(), true)
+            val write = writeEnabledServices(ComponentIdHelper.joinColonList(plan.enabled), plan.enabled.isNotEmpty())
+            if (write.isFailure) return@withLock Result.failure<String>(write.exceptionOrNull()!!)
+            updateConfig { it.copy(oneKeyPaused = pause, oneKeySnapshot = active.toList(), gestureSnapshot = plan.suspended) }
+            Result.success(if (pause) "已暂停 ${active.size} 个服务" else "已恢复 ${plan.enabled.size} 个服务")
         }
+        result.onSuccess {
+            logStore.log("一键暂停", it, AccessibilityLogLevel.SUCCESS)
+            syncDaemonLifecycle()
+            refreshAll()
+        }
+        result
     }
 
     /**
@@ -616,7 +643,8 @@ internal class AccessibilityManagerController(
                     if (cfg.localDisableGlobalEnabled) addAll(cfg.localDisableServices)
                 }
 
-                val toRepair = parsedCrashed.filter { crashedId ->
+                val blocked = if (cfg.windowCompatibility) gestureIds() else emptySet()
+                val toRepair = (parsedCrashed - blocked).filter { crashedId ->
                     forceRepairAll || tracked.any { ComponentIdHelper.matches(it, crashedId) }
                 }
 
@@ -690,6 +718,7 @@ internal class AccessibilityManagerController(
             if (cfg.localDisableGlobalEnabled) addAll(cfg.localDisableServices)
         }
 
+        if (cfg.windowCompatibility) managed.removeAll(gestureIds())
         val fgPkg = _foregroundPackage.value
         val addedForKeepAlive = ArrayList<String>()
         val addedForWhitelist = ArrayList<String>()
@@ -760,8 +789,9 @@ internal class AccessibilityManagerController(
         }
 
         val newRaw = ComponentIdHelper.joinColonList(currentServices)
-        if (newRaw != currentRaw) {
+        if (currentServices != ComponentIdHelper.parseColonList(currentRaw)) {
             val writeRes = writeMutex.withLock {
+                if (_config.value != cfg || readEnabledServicesRaw() != currentRaw) return@withContext
                 writeEnabledServices(newRaw, ensureMasterEnabled = currentServices.isNotEmpty())
             }
             if (writeRes.isSuccess) {
@@ -922,15 +952,15 @@ internal class AccessibilityManagerController(
     }
 
     private suspend fun writeEnabledServices(value: String, ensureMasterEnabled: Boolean): Result<Unit> {
+        if (ComponentIdHelper.parseColonList(value) == ComponentIdHelper.parseColonList(readEnabledServicesRaw())) {
+            return Result.success(Unit)
+        }
         isSelfWriting = true
         return try {
             if (hasWriteSecureSettings()) {
                 val direct = runCatching {
-                    Settings.Secure.putString(
-                        context.contentResolver,
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                        value
-                    )
+                    check(Settings.Secure.putString(context.contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, value))
                     if (ensureMasterEnabled) {
                         Settings.Secure.putString(
                             context.contentResolver,
@@ -990,6 +1020,7 @@ internal class AccessibilityManagerController(
             ).orEmpty()
         }.getOrDefault("")
 
+    @Synchronized
     private fun updateConfig(transform: (AccessibilityManagerConfig) -> AccessibilityManagerConfig) {
         val updated = transform(_config.value)
         _config.value = updated

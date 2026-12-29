@@ -39,6 +39,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.omniquest.app.appvolume.AppVolumePopupWindowActivity
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -91,6 +94,9 @@ internal class KeyMapperController(
 
     @Volatile
     private var activeMacroJob: Job? = null
+
+    @Volatile
+    private var lastCleanBackgroundAtMs: Long = 0L
     private val _waitingOverlayRule = MutableStateFlow<String?>(null)
     val waitingOverlayRule = _waitingOverlayRule.asStateFlow()
     private var overlayDecision: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
@@ -101,6 +107,21 @@ internal class KeyMapperController(
     val runningRuleIds = _runningRuleIds.asStateFlow()
 
     val shortcutRegistry = KeyShortcutRegistry(context, { _config.value }, ::selectShortcutProfile)
+    val appActionDiscovery = AppActionDiscovery(context, ::runPrivileged)
+
+    private val undoStack = ArrayDeque<KeyMapperConfig>()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    fun undoLastChange(): Boolean {
+        val previous = undoStack.removeLastOrNull() ?: return false
+        _canUndo.value = undoStack.isNotEmpty()
+        resetMappingSession()
+        _config.value = previous
+        store.save(previous)
+        recomputeConflicts()
+        return true
+    }
 
     private fun selectShortcutProfile(id: String) = switchSceneManually(id)
 
@@ -109,11 +130,19 @@ internal class KeyMapperController(
     private var layerTimeout: Job? = null
     private var lockedSceneId: String? = null
     private var recoveryVisible = false
+    internal val detectingKeys = MutableStateFlow(false)
+    private val authorizationWindow = MutableStateFlow(false)
+
+    internal fun setAuthorizationWindow(visible: Boolean) {
+        if (authorizationWindow.value == visible) return
+        authorizationWindow.value = visible
+        if (visible) resetMappingSession()
+    }
     private val inputPresses = KeyPressReset()
     private val gamepadMotionMapper = GamepadMotionMapper()
     private val geteventParser = GeteventGamepadParser()
     private var privilegedGamepadJob: Job? = null
-    private var manuallyDisabled = false
+    private var recordingTimeout: Job? = null
     private val recentA11yEvents = HashMap<Pair<Int, Int>, Long>()
 
     private fun KeyMapperConfig.withRule(rule: KeyMappingRule): KeyMapperConfig {
@@ -124,8 +153,38 @@ internal class KeyMapperController(
         return copy(rules = rules, recentActionTypes = recent)
     }
 
-    private fun resetMappingSession() {
-        stopRecordingKey()
+    private val safetyChord = VolumeSafetyChord()
+    private val emergencyTimeout = Runnable {
+        if (safetyChord.nextDeadline()?.let { it <= SystemClock.uptimeMillis() } == true && config.value.needsKeyFilter()) {
+            val saved = emergencyPause()
+            Toast.makeText(context, if (saved) "已暂停全部按键映射" else "已暂停，但保存失败", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun trackVolume(device: String, key: Int, action: Int) {
+        if (key != KeyEvent.KEYCODE_VOLUME_UP && key != KeyEvent.KEYCODE_VOLUME_DOWN) return
+        if (!config.value.needsKeyFilter()) return
+        safetyChord.update(device, key, action, SystemClock.uptimeMillis())
+        mainHandler.removeCallbacks(emergencyTimeout)
+        safetyChord.nextDeadline()?.let { mainHandler.postAtTime(emergencyTimeout, it) }
+    }
+
+    internal fun emergencyPause(): Boolean {
+        setDryRunConfig(false, false, null)
+        detectingKeys.value = false
+        val paused = config.value.copy(paused = true)
+        _config.value = paused
+        undoStack.clear()
+        _canUndo.value = false
+        serviceRef?.get()?.setKeyFiltering(false)
+        stopPrivilegedGamepadMonitor()
+        return runCatching { store.saveEmergencyPause(paused) }.getOrDefault(false)
+    }
+
+    private fun resetMappingSession(keepRecording: Boolean = false) {
+        safetyChord.reset()
+        mainHandler.removeCallbacks(emergencyTimeout)
+        if (!keepRecording) stopRecordingKey()
         exitLayer()
         inputPresses.invalidateHeld()
         gamepadMotionMapper.reset()
@@ -180,17 +239,26 @@ internal class KeyMapperController(
             }
         }, mainHandler)
         recomputeConflicts()
-        scope.launch {
-            shizuku.status.collect { status ->
-                _runtimeState.update { it.copy(shizukuConnected = status.connected || commandGateway.isConnected) }
-                if (status.connected) onPrivilegedBackendReady()
-            }
+        val inputRequested = combine(config, runtimeState, detectingKeys) { cfg, rt, detecting ->
+            cfg.needsKeyFilter(rt.isRecordingKey, rt.dryRunEnabled, detecting = detecting)
+        }.distinctUntilChanged()
+        scope.launch(Dispatchers.Main.immediate) {
+            combine(inputRequested, AppVolumePopupWindowActivity.popupVisibility, authorizationWindow) { requested, popup, protected ->
+                !protected && (requested || popup)
+            }.distinctUntilChanged().collect { serviceRef?.get()?.setKeyFiltering(it) }
         }
         scope.launch {
-            commandGateway.connectionState.collect {
-                val connected = commandGateway.isConnected || shizuku.status.value.connected
-                _runtimeState.update { it.copy(shizukuConnected = connected) }
-                if (connected) onPrivilegedBackendReady()
+            combine(inputRequested, shizuku.status, commandGateway.connectionState) { requested, status, _ ->
+                Triple(requested, status.connected, commandGateway.isConnected)
+            }.distinctUntilChanged().collect { (mapping, privileged, connected) ->
+                refreshServiceState()
+                if (mapping && (privileged || connected) && !isAccessibilityServiceEnabledInSettings()) {
+                    enableAccessibilityViaPrivilegedBridge(silent = true)
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (privileged && mapping) startPrivilegedGamepadMonitor()
+                    else stopPrivilegedGamepadMonitor()
+                }
             }
         }
     }
@@ -275,19 +343,6 @@ internal class KeyMapperController(
         }
     }
 
-    private suspend fun onPrivilegedBackendReady() {
-        refreshServiceState()
-        if (!manuallyDisabled && !_config.value.masterEnabled) {
-            updateConfig { it.copy(masterEnabled = true) }
-        }
-        if (_config.value.masterEnabled && !isAccessibilityServiceEnabledInSettings()) {
-            enableAccessibilityViaPrivilegedBridge(silent = true)
-        }
-        if (_config.value.masterEnabled && shizuku.status.value.connected) {
-            startPrivilegedGamepadMonitor()
-        }
-    }
-
     suspend fun enableAccessibilityViaPrivilegedBridge(silent: Boolean = false): Result<String> =
         withContext(Dispatchers.IO) {
             val pkg = context.packageName
@@ -323,7 +378,7 @@ internal class KeyMapperController(
             val merged = mergeAccessibilityServices(existingRaw, fullComponent, shortComponent).replace("'", "")
             val cmd = "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true" +
                 " && appops set $pkg WRITE_SETTINGS allow 2>/dev/null || true" +
-                " && appops set $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true" +
+                (if (QuestNavState.isXrHeadset()) "" else " && appops set $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true") +
                 " && settings put secure enabled_accessibility_services '$merged'" +
                 " && settings put secure accessibility_enabled 1"
             val result = runPrivileged(cmd)
@@ -477,6 +532,9 @@ internal class KeyMapperController(
         val previous = _config.value
         val updated = transform(previous)
         if (updated == previous) return
+        if (undoStack.size >= 20) undoStack.removeFirst()
+        undoStack.addLast(previous)
+        _canUndo.value = true
         if (updated.rules != previous.rules || updated.scenes != previous.scenes ||
             updated.activeSceneId != previous.activeSceneId || updated.paused != previous.paused ||
             updated.masterEnabled != previous.masterEnabled
@@ -493,17 +551,11 @@ internal class KeyMapperController(
     }
 
     fun setMasterEnabled(enabled: Boolean) {
-        manuallyDisabled = !enabled
         updateConfig { it.copy(masterEnabled = enabled) }
         if (enabled) {
             if (!isAccessibilityServiceEnabledInSettings()) {
                 scope.launch { enableAccessibilityViaPrivilegedBridge(silent = false) }
             }
-            if (shizuku.status.value.connected) {
-                startPrivilegedGamepadMonitor()
-            }
-        } else {
-            stopPrivilegedGamepadMonitor()
         }
     }
 
@@ -1027,10 +1079,16 @@ internal class KeyMapperController(
     fun startRecordingKey(onKeyCaptured: (keyCode: Int, deviceId: String, deviceName: String) -> Unit) {
         resetMappingSession()
         keyRecordCallback = onKeyCaptured
+        recordingTimeout = scope.launch(Dispatchers.Main.immediate) {
+            delay(30_000)
+            stopRecordingKey()
+        }
         _runtimeState.update { it.copy(isRecordingKey = true) }
     }
 
     fun stopRecordingKey() {
+        recordingTimeout?.cancel()
+        recordingTimeout = null
         keyRecordCallback = null
         lastRecordedPress = null
         _runtimeState.update { it.copy(isRecordingKey = false) }
@@ -1048,7 +1106,8 @@ internal class KeyMapperController(
         deviceName: String
     ): Boolean {
         val callback = keyRecordCallback ?: return false
-        if (action == KeyEvent.ACTION_DOWN && repeatCount == 0 && keyCode > 0 && !KeyProtection.binding(keyCode).unsupported) {
+        if (!canRecordKey(keyCode, action)) return false
+        if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) {
             val press = RecordedPress(deviceId, keyCode, downTime)
             if (press != lastRecordedPress) {
                 lastRecordedPress = press
@@ -1064,6 +1123,8 @@ internal class KeyMapperController(
         captureRecordingKeyCode(event.keyCode, event.action, event.repeatCount, event.downTime, deviceId, deviceName)
 
     fun handleActivityKeyEvent(event: KeyEvent): Boolean {
+        if (event.repeatCount == 0) trackVolume("android:${event.deviceId}", event.keyCode, event.action)
+        if (authorizationWindow.value) return false
         val (devId, devName) = resolveEventDevice(event)
         val now = SystemClock.elapsedRealtime()
         val seenInA11y = synchronized(recentA11yEvents) {
@@ -1084,6 +1145,7 @@ internal class KeyMapperController(
     }
 
     fun handleActivityGenericMotionEvent(event: MotionEvent): Boolean {
+        if (authorizationWindow.value) return false
         if (!GamepadMotionMapper.isGamepadMotionSource(event.source)) return false
         val (devId, devName) = resolveInputDevice(event.device, event.deviceId)
         val transitions = gamepadMotionMapper.processMotionEvent(event, devId)
@@ -1113,11 +1175,15 @@ internal class KeyMapperController(
     }
 
     internal fun onAccessibilityServiceConnected(service: OmniKeyMapperAccessibilityService) {
-        resetMappingSession()
+        resetMappingSession(keepRecording = true)
         serviceRef = WeakReference(service)
+        val rt = runtimeState.value
+        service.setKeyFiltering(!authorizationWindow.value && config.value.needsKeyFilter(
+            rt.isRecordingKey, rt.dryRunEnabled, AppVolumePopupWindowActivity.isPopupVisible, detectingKeys.value
+        ))
         refreshServiceState()
         evaluateAutoSceneSwitch("监听服务连接")
-        if (_config.value.masterEnabled && shizuku.status.value.connected) {
+        if (_config.value.needsKeyFilter() && shizuku.status.value.connected) {
             startPrivilegedGamepadMonitor()
         }
     }
@@ -1129,6 +1195,7 @@ internal class KeyMapperController(
     internal fun onAccessibilityServiceDisconnected(service: OmniKeyMapperAccessibilityService) {
         if (serviceRef?.get() !== service) return
         serviceRef = null
+        setAuthorizationWindow(false)
         resetMappingSession()
         refreshServiceState()
     }
@@ -1140,6 +1207,8 @@ internal class KeyMapperController(
     }
 
     internal fun handleAccessibilityKeyEvent(event: KeyEvent): Boolean {
+        if (event.repeatCount == 0) trackVolume("android:${event.deviceId}", event.keyCode, event.action)
+        if (authorizationWindow.value) return false
         val (devId, devName) = resolveEventDevice(event)
         recordDetectedKey(event, devId, devName, "Accessibility")
         synchronized(recentA11yEvents) {
@@ -1250,6 +1319,10 @@ internal class KeyMapperController(
                 shizuku.streamShellLines("getevent -l") { line ->
                     val parsedList = geteventParser.parseLine(line)
                     for (ev in parsedList) {
+                        if (ev.keyCode == KeyEvent.KEYCODE_VOLUME_UP || ev.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                            mainHandler.post { trackVolume(ev.devicePath, ev.keyCode, ev.action) }
+                            continue
+                        }
                         val now = SystemClock.elapsedRealtime()
                         val alreadySeenInA11y = synchronized(recentA11yEvents) {
                             val ts = recentA11yEvents[ev.keyCode to ev.action]
@@ -1260,6 +1333,7 @@ internal class KeyMapperController(
                         val devName = devNames[ev.devicePath].orEmpty().ifBlank { ev.devicePath }
                         val devId = "evdev:${ev.devicePath}"
                         mainHandler.post {
+                            if (authorizationWindow.value) return@post
                             recordDetectedKeyCode(
                                 keyCode = ev.keyCode,
                                 action = ev.action,
@@ -1437,7 +1511,7 @@ internal class KeyMapperController(
         env: KeyEnvironmentSnapshot,
         sceneName: String
     ) {
-        if (KeyProtection.unsupportedReason(rule) != null || recoveryVisible) return
+        if (authorizationWindow.value || KeyProtection.unsupportedReason(rule) != null || recoveryVisible) return
         if (triggerKeyCode > 0 && (_config.value.paused || !_config.value.masterEnabled)) return
         val specs = if (isRelease) rule.releaseActions else rule.actions
         if (specs.isEmpty()) return
@@ -1542,7 +1616,66 @@ internal class KeyMapperController(
         }
         val service = serviceRef?.get()
         return when (spec.actionType) {
-            KeyActionType.OPEN_HOME, KeyActionType.OPEN_LINK, KeyActionType.OPEN_BOOST,
+            KeyActionType.OMNI_FEATURE -> {
+                val feature = OmniFeatureRegistry.findById(spec.textOrUrl.trim())
+                if (feature == null) {
+                    Triple(false, "未找到功能 ${spec.textOrUrl}", null)
+                } else {
+                    val res = withContext(Dispatchers.Main.immediate) { feature.execute(context) }
+                    if (res.isSuccess) Triple(true, res.getOrDefault(feature.title), null)
+                    else Triple(false, res.exceptionOrNull()?.message ?: "执行失败", if (feature.requiresPrivilegedShell) "shizuku" else null)
+                }
+            }
+            KeyActionType.LAUNCH_ACTIVITY -> {
+                val pkg = spec.targetPackage.trim()
+                val cls = spec.textOrUrl.trim()
+                if (!KeyShortcutRegistry.packagePattern.matches(pkg) || cls.isBlank()) {
+                    Triple(false, "应用页面参数无效", null)
+                } else {
+                    val intent = Intent().apply {
+                        if (spec.intentAction.isNotBlank()) action = spec.intentAction.trim()
+                        setClassName(pkg, cls)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val direct = withContext(Dispatchers.Main.immediate) {
+                        runCatching { context.startActivity(intent); true }
+                    }
+                    if (direct.isSuccess) {
+                        Triple(true, "已打开 ${spec.targetAppLabel.ifBlank { cls.substringAfterLast('.') }}", null)
+                    } else {
+                        val safeCls = cls.replace("'", "")
+                        val res = runPrivileged("am start -n '$pkg/$safeCls'")
+                        if (res.isSuccess) Triple(true, "已通过 Shizuku 打开 ${spec.targetAppLabel.ifBlank { cls.substringAfterLast('.') }}", null)
+                        else Triple(false, "打开页面失败，可能需要 Shizuku 或页面已变更", "shizuku")
+                    }
+                }
+            }
+            KeyActionType.STOP_APP -> {
+                val pkg = spec.targetPackage.trim()
+                if (!KeyShortcutRegistry.packagePattern.matches(pkg)) {
+                    Triple(false, "应用包名无效", null)
+                } else {
+                    val res = runPrivileged("am force-stop '$pkg'")
+                    if (res.isSuccess) Triple(true, "已关闭 ${spec.targetAppLabel.ifBlank { pkg }}", null)
+                    else Triple(false, "关闭应用需要 Shizuku 或本地 ADB", "shizuku")
+                }
+            }
+            KeyActionType.CLEAN_BACKGROUND -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (shouldDebounceCleanBackground(now, lastCleanBackgroundAtMs)) {
+                    Triple(true, "后台清理冷却中，请稍后再试", null)
+                } else {
+                    lastCleanBackgroundAtMs = now
+                    val res = com.omniquest.app.OmniContainer.get(context).omniGuard.cleanBackgroundNow("keymapper")
+                    mainHandler.post {
+                        android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    if (res.missingPrivilege) Triple(false, res.message, "shizuku")
+                    else Triple(true, res.message, null)
+                }
+            }
+            KeyActionType.OPEN_HOME, KeyActionType.OPEN_LINK, KeyActionType.OPEN_BOOST, KeyActionType.OPEN_GUARD,
+            KeyActionType.OPEN_CLEANER, KeyActionType.OPEN_SPACE_LENS,
             KeyActionType.OPEN_TOOL, KeyActionType.OPEN_SETTINGS, KeyActionType.STOP_CAST,
             KeyActionType.START_MONITOR, KeyActionType.STOP_MONITOR, KeyActionType.SWITCH_SCENE,
             KeyActionType.ACTIVITY_INTENT, KeyActionType.APP_SHORTCUT -> error("Shortcut catalog entry missing")
@@ -1822,6 +1955,13 @@ internal class KeyMapperController(
 
     companion object {
         const val VOLUME_OVERLAY_HOTKEY_RULE_ID = "appvolume_global_overlay_hotkey"
+        const val CLEAN_BACKGROUND_DEBOUNCE_MS = 3_000L
+
+        internal fun shouldDebounceCleanBackground(
+            nowElapsedMs: Long,
+            lastRunElapsedMs: Long,
+            windowMs: Long = CLEAN_BACKGROUND_DEBOUNCE_MS
+        ): Boolean = lastRunElapsedMs > 0L && (nowElapsedMs - lastRunElapsedMs) in 0 until windowMs
 
         internal fun mergeAccessibilityServices(
             existing: String,

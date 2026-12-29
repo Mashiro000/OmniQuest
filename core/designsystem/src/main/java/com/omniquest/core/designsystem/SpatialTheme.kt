@@ -62,7 +62,7 @@ data class SpatialTokens(
 val LocalSpatialTokens = compositionLocalOf {
     buildSpatialTokens(
         isDark = true,
-        glassOpacity = 0.72f,
+        glassOpacity = 0.50f,
         blurStrength = 1.0f,
         lowOverheadMode = false,
         animationsEnabled = true,
@@ -168,7 +168,7 @@ private val SpatialTypography = Typography(
 @Composable
 fun OmniQuestSpatialTheme(
     themeMode: String = "DARK",
-    glassOpacity: Float = 0.72f,
+    glassOpacity: Float = 0.50f,
     blurStrength: Float = 1.0f,
     lowOverheadMode: Boolean = false,
     animationsEnabled: Boolean = true,

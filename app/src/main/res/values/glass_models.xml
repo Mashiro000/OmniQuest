@@ -1,0 +1,10 @@
+<resources>
+    <item name="ic_glass_app_manager" type="id" />
+    <item name="ic_glass_background_guard" type="id" />
+    <item name="ic_glass_cleaner" type="id" />
+    <item name="ic_glass_cleaner_tools" type="id" />
+    <item name="ic_glass_game_tuning" type="id" />
+    <item name="ic_glass_smart_overview" type="id" />
+    <item name="ic_glass_space_lens" type="id" />
+    <item name="ic_glass_startup" type="id" />
+</resources>

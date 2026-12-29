@@ -177,6 +177,7 @@ class RealTelemetryCollector(
             batteryCurrentMa = currentMa,
             estimatedRemainingMinutes = estMinutes,
             socTempC = cachedThermal.second.takeIf { it > 0f } ?: batteryTempC,
+            socTempAvailable = cachedThermal.second > 0f,
             thermalStatusCode = cachedThermal.first,
             thermalStatusLabel = thermalLabel,
             cpuUsagePercent = cpuUsage,

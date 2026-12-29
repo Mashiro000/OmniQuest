@@ -141,6 +141,8 @@ data class DeviceTelemetry(
     val batteryCurrentMa: Int = 0,
     val estimatedRemainingMinutes: Int? = null,
     val socTempC: Float = 0f,
+    /** True only when the SoC thermal sysfs/ADB reading was actually available. */
+    val socTempAvailable: Boolean = false,
     val thermalStatusCode: Int = 0,
     val thermalStatusLabel: String = "正常",
     val cpuUsagePercent: Float? = null,

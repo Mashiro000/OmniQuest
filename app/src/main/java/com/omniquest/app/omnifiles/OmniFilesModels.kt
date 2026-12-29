@@ -31,6 +31,10 @@ enum class OmniFileTag(val label: String, val colorArgb: Long) {
 }
 
 sealed class OmniFileLocation(val id: String, val title: String) {
+    data class PhoneDevice(val deviceId: String,val deviceName: String,val remotePath: String="/sdcard") :
+        OmniFileLocation("phone:$deviceId:$remotePath",if(remotePath=="/sdcard") deviceName else remotePath.substringAfterLast('/')) {
+        val path get() = PHONE_PREFIX + deviceId + remotePath
+    }
     data object Recents : OmniFileLocation("recents", "最近项目")
     data object Screenshots : OmniFileLocation("screenshots", "截图与录屏")
     data object Downloads : OmniFileLocation("downloads", "下载")
@@ -96,6 +100,7 @@ data class OmniFilesConfig(
     val sortAscending: Boolean = true,
     val showHidden: Boolean = false,
     val favoritesExpanded: Boolean = true,
+    val devicesExpanded: Boolean = true,
     val locationsExpanded: Boolean = true,
     val tagsExpanded: Boolean = true,
     val fileTags: Map<String, Set<String>> = emptyMap(),
@@ -162,3 +167,15 @@ data class OmniFileConflictRequest(
     val isFolderMerge: Boolean
         get() = sourceIsDirectory && targetIsDirectory
 }
+
+// Virtual paths keep selection, drag-and-drop and clipboard identities distinct from Quest paths.
+internal const val PHONE_PREFIX = "/@phone/"
+internal fun String.onPhone() = startsWith(PHONE_PREFIX)
+internal fun String.phoneId() = removePrefix(PHONE_PREFIX).substringBefore('/')
+internal fun String.remotePath() = removePrefix(PHONE_PREFIX + phoneId())
+internal fun String.criticalPhoneFolder() = onPhone() && remotePath().lowercase() in setOf(
+    "/sdcard/android","/sdcard/dcim","/sdcard/download","/sdcard/pictures","/sdcard/music",
+    "/sdcard/movies","/sdcard/documents","/sdcard/alarms","/sdcard/notifications","/sdcard/ringtones")
+internal fun OmniFileClipboard.validFor(id: String?) = paths.all { !it.onPhone() || it.phoneId()==id }
+internal fun OmniFileClipboard.afterPaste(completed: Set<String>): OmniFileClipboard? =
+    if (!isMove) this else copy(paths=paths.filterNot { it in completed }).takeIf { it.paths.isNotEmpty() }

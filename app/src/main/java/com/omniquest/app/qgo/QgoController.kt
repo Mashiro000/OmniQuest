@@ -27,7 +27,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.omniquest.app.omniguard.GuardBatchSummary
 
 /**
  * OmniQuest × QGO 核心优化控制器：
@@ -44,7 +46,9 @@ internal class QgoController(
     private val questModel: QuestModel,
     private val appVolume: AppVolumeController,
     private val keyMapper: KeyMapperController,
-    private val telemetryProvider: suspend () -> DeviceTelemetry
+    private val telemetryProvider: suspend () -> DeviceTelemetry,
+    private val windowProbe: suspend () -> String?,
+    private val omniGuardCleaner: (suspend (targetPackage: String?) -> GuardBatchSummary)? = null
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -64,7 +68,11 @@ internal class QgoController(
     val applyLogs: StateFlow<List<QgoApplyLog>> = _applyLogs.asStateFlow()
 
     private var autoHudOpenedForPkg: String? = null
-    private var lastAutoAppliedPkg: String? = null
+    private val transition = Mutex()
+    private val properties = Mutex()
+    private var gameCaptureActive = false
+    private var sessionTargetHz: Int? = null
+    @Volatile private var lastAutoAppliedPkg: String? = null
     private var lastGuardTriggeredMs: Long = 0L
     private var activeSessionJob: Job? = null
     private var activeSessionPkg: String? = null
@@ -88,19 +96,41 @@ internal class QgoController(
         }
         scope.launch {
             keyMapper.runtimeState.collect { km ->
-                _runtime.update {
-                    it.copy(
-                        accessibilityAutoDetectReady = km.fullyActive,
-                        currentForegroundPackage = km.foregroundPackage
-                    )
+                _runtime.update { it.copy(accessibilityAutoDetectReady = km.fullyActive) }
+            }
+        }
+        scope.launch {
+            val user = android.os.Process.myUserHandle().hashCode()
+            while (isActive) {
+                val observing = config.value.autoDetectEnabled || lastAutoAppliedPkg != null ||
+                    runtime.value.isRecordingSession
+                val channel = when {
+                    !observing -> "自动识别已关闭"
+                    keyMapper.runtimeState.value.fullyActive -> "无障碍事件"
+                    !commandGateway.isConnected -> "等待授权"
+                    else -> {
+                        val focused = kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                            windowProbe()?.let { QgoForeground.parse(it, user) }
+                        }
+                        when {
+                            keyMapper.runtimeState.value.fullyActive -> "无障碍事件"
+                            focused == null -> "窗口状态未知"
+                            else -> {
+                                onForegroundPackageChanged(focused)
+                                "窗口检测"
+                            }
+                        }
+                    }
                 }
+                _runtime.update { it.copy(detectionChannel = channel) }
+                delay(if (observing) 1500L else 3000L)
             }
         }
         // 高温 / 低电自动降档守护循环（每 15 秒检查一次，仅在游戏优化生效时工作）
         scope.launch {
             while (isActive) {
                 delay(15_000L)
-                runCatching { evaluateThermalAndBatteryGuard() }
+                runCatching { transition.withLock { evaluateThermalAndBatteryGuard() } }
             }
         }
     }
@@ -110,7 +140,7 @@ internal class QgoController(
         return runCatching { json.decodeFromString<QgoConfig>(raw) }.getOrDefault(QgoConfig())
     }
 
-    fun updateConfig(transform: (QgoConfig) -> QgoConfig) {
+    @Synchronized fun updateConfig(transform: (QgoConfig) -> QgoConfig) {
         val next = transform(_config.value)
         _config.value = next
         runCatching { json.encodeToString(next) }.getOrNull()?.let {
@@ -123,118 +153,94 @@ internal class QgoController(
     fun onForegroundPackageChanged(packageName: String) {
         if (packageName.isBlank() || packageName == context.packageName) return
         _runtime.update { it.copy(currentForegroundPackage = packageName) }
-        val cfg = _config.value
-        if (!cfg.autoDetectEnabled || !commandGateway.isConnected) return
-        if (packageName == lastAutoAppliedPkg) return
-
-        val isHome = packageName.contains("vrshell", true) || packageName.contains("launcher", true)
-        if (isHome) {
-            if (activeSessionPkg != null) {
-                stopSessionRecordingAndSave()
-            }
-            if (lastAutoAppliedPkg != null) {
-                lastAutoAppliedPkg = null
-                scope.launch {
-                    if (autoHudOpenedForPkg != null) {
-                        toggleHud(show = false)
-                        autoHudOpenedForPkg = null
-                    }
-                    if (cfg.autoRestoreHome && cfg.homeProfile.tier != QgoTier.ORIGINAL) {
-                        applyProfileInternal(cfg.homeProfile, "Horizon Home", "返回主界面自动应用 Home 配置")
-                    } else {
-                        resetOptimizationProps("返回主界面自动复位")
-                    }
-                }
-            }
-            return
-        }
-
-        val bound = cfg.gameProfiles[packageName] ?: return
-        lastAutoAppliedPkg = packageName
+        val home = packageName in setOf("com.oculus.vrshell", "com.oculus.launcher", "com.meta.shell.home")
+        if (!home && packageName !in config.value.gameProfiles) return
         scope.launch {
-            val label = resolveAppLabel(packageName)
-            if (cfg.autoCleanRamOnLaunch) {
-                cleanBackgroundMemory()
-            }
-            applyProfileInternal(bound, label, "Auto-Detect 自动应用")
-            if (cfg.autoRecordSession) {
-                startSessionRecording(packageName, label, bound.tier.badge)
+            transition.withLock {
+                if (runtime.value.currentForegroundPackage != packageName) return@withLock
+                if (home) {
+                    finishGame()
+                } else if (config.value.autoDetectEnabled && commandGateway.isConnected && packageName != lastAutoAppliedPkg) {
+                    val profile = config.value.gameProfiles[packageName] ?: return@withLock
+                    startGame(packageName, resolveAppLabel(packageName), profile)
+                }
             }
         }
     }
 
-    // endregion
+    private suspend fun finishGame() {
+        stopSessionRecordingAndSave()
+        if (lastAutoAppliedPkg == null) return
+        if (autoHudOpenedForPkg != null) {
+            toggleHud(false)
+            autoHudOpenedForPkg = null
+        }
+        if (!commandGateway.isConnected) {
+            _runtime.update { it.copy(verification = "等待授权恢复 Home 与录屏参数") }
+            return
+        }
+        val cfg = config.value
+        val homeOk = if (cfg.autoRestoreHome && cfg.homeProfile.tier != QgoTier.ORIGINAL)
+            applyProfileInternal(cfg.homeProfile, "Horizon Home", "自动恢复 Home").isSuccess
+        else resetOptimizationProps("返回主界面自动复位").isSuccess
+        val captureOk = !gameCaptureActive || writeCapture(cfg.captureSettings).isSuccess
+        if (captureOk) gameCaptureActive = false
+        if (homeOk && captureOk) lastAutoAppliedPkg = null
+        else _runtime.update { it.copy(verification = "Home 或录屏恢复未通过回读") }
+    }
 
-    // region Core Optimization Apply & Read-back Verification
+    private suspend fun startGame(pkg: String, label: String, profile: QgoGameProfile?): Boolean {
+        if (lastAutoAppliedPkg != null && lastAutoAppliedPkg != pkg) finishGame()
+        val cfg = config.value
+        if (profile?.cleanOnLaunch ?: cfg.autoCleanRamOnLaunch) cleanBackgroundMemory(pkg)
+        lastAutoAppliedPkg = pkg
+        val graphicsOk = profile == null || applyProfileInternal(profile, label, "启动游戏").isSuccess
+        val captureOk = if (profile?.capture != null) {
+            gameCaptureActive = true
+            writeCapture(profile.capture.copy(activeOverride = true)).isSuccess
+        } else if (gameCaptureActive) {
+            writeCapture(cfg.captureSettings).isSuccess.also { if (it) gameCaptureActive = false }
+        } else true
+        if (!captureOk) _runtime.update { it.copy(verification = "游戏录屏参数未通过回读") }
+        if (cfg.autoRecordSession) {
+            startSessionRecording(pkg, label, if (graphicsOk) profile?.tier?.badge ?: "默认" else "未验证")
+        }
+        return graphicsOk && captureOk
+    }
 
     suspend fun applyGameProfile(
         profile: QgoGameProfile,
         appLabel: String,
         reason: String = "手动应用"
     ): Result<QgoApplyLog> = withContext(Dispatchers.IO) {
-        applyProfileInternal(profile, appLabel, reason)
+        transition.withLock { applyProfileInternal(profile, appLabel, reason) }
     }
 
     suspend fun launchGameWithProfile(packageName: String, appLabel: String): Result<String> = withContext(Dispatchers.IO) {
-        val cfg = _config.value
-        if (cfg.autoCleanRamOnLaunch && commandGateway.isConnected) {
-            cleanBackgroundMemory()
+        if (!com.omniquest.app.omniguard.OmniGuardSafetyGuard.isValidPackageName(packageName))
+            return@withContext Result.failure(IllegalArgumentException("无效包名"))
+        transition.withLock {
+            val profile = config.value.gameProfiles[packageName]
+            val prepared = commandGateway.isConnected && startGame(packageName, appLabel, profile)
+            val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launch = if (intent != null) runCatching { context.startActivity(intent) }
+            else commandGateway.runShell("monkey -p $packageName -c android.intent.category.LAUNCHER 1", "QGO")
+            if (launch.isFailure) {
+                finishGame()
+                Result.failure(launch.exceptionOrNull()!!)
+            } else {
+                Result.success(if (prepared) "已请求启动 $appLabel，画质变更需游戏冷启动"
+                    else "已请求启动 $appLabel，未验证调校参数，请检查授权与回读")
+            }
         }
-        val coldStopped = forceStopForColdStartIfEligible(packageName, appLabel)
-        val profile = cfg.gameProfiles[packageName]
-        if (profile != null && commandGateway.isConnected) {
-            val applyReason = if (coldStopped) "冷启动前强停旧进程并写入属性" else "启动游戏前写入属性"
-            applyProfileInternal(profile, appLabel, applyReason)
-        }
-        if (cfg.autoRecordSession) {
-            startSessionRecording(packageName, appLabel, profile?.tier?.badge ?: "默认")
-        }
-        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (intent != null) {
-            mainHandler.post { runCatching { context.startActivity(intent) } }
-            Result.success(if (coldStopped) "已冷启动 $appLabel（旧进程已结束，参数将在 VrApi 初始化时生效）" else "已启动 $appLabel")
-        } else {
-            commandGateway.runShell("monkey -p $packageName -c android.intent.category.LAUNCHER 1", "QGO")
-                .map { if (coldStopped) "已通过 Shizuku 冷启动 $appLabel" else "已通过 Shizuku 启动 $appLabel" }
-        }
-    }
-
-    /**
-     * 仅针对非系统/非自身的第三方目标应用执行 `am force-stop`，确保 OpenXR/VrApi 重新初始化并读取新属性。
-     */
-    private suspend fun forceStopForColdStartIfEligible(packageName: String, appLabel: String): Boolean {
-        if (!commandGateway.isConnected) return false
-        if (packageName.isBlank() || packageName == context.packageName || packageName == QgoConfig.PACKAGE_HOME) return false
-        val isSystem = runCatching {
-            val flags = context.packageManager.getApplicationInfo(packageName, 0).flags
-            (flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                (flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-        }.getOrDefault(false)
-        if (isSystem) return false
-
-        val stopRes = commandGateway.forceStopPackage(packageName)
-        if (stopRes.isSuccess) {
-            delay(250L)
-            appendLog(
-                QgoApplyLog(
-                    packageName = packageName,
-                    appLabel = appLabel,
-                    profileBadge = "冷启动",
-                    reason = "已执行 am force-stop 结束旧进程，确保 VrApi 重新读取画质属性",
-                    success = true
-                )
-            )
-            return true
-        }
-        return false
     }
 
     private suspend fun applyProfileInternal(
         profile: QgoGameProfile,
         appLabel: String,
         reason: String
-    ): Result<QgoApplyLog> {
+    ): Result<QgoApplyLog> = properties.withLock {
         if (!commandGateway.isConnected) {
             return Result.failure(IllegalStateException("内置 Shizuku 与本地 ADB 均未连接，无法写入画质参数"))
         }
@@ -246,9 +252,9 @@ internal class QgoController(
         if (profile.tier == QgoTier.ORIGINAL) {
             OCULUS_OPT_KEYS.forEach { applied[it] = "" }
         } else {
-            if (profile.resolutionPercent != 100 || profile.customWidth != null) {
-                applied["debug.oculus.textureWidth"] = profile.resolvedWidth(questModel).toString()
-                applied["debug.oculus.textureHeight"] = profile.resolvedHeight(questModel).toString()
+            if (profile.resolutionPercent != 100 || profile.customWidth != null || profile.customHeight != null) {
+                applied["debug.oculus.textureWidth"] = profile.resolvedWidth(questModel).coerceIn(512, 4096).toString()
+                applied["debug.oculus.textureHeight"] = profile.resolvedHeight(questModel).coerceIn(512, 4096).toString()
             } else {
                 applied["debug.oculus.textureWidth"] = ""
                 applied["debug.oculus.textureHeight"] = ""
@@ -285,12 +291,13 @@ internal class QgoController(
                 appliedProps = applied,
                 success = false
             )
+            _runtime.update { it.copy(verification = "画质写入失败") }
             appendLog(errLog)
             return Result.failure(exec.exceptionOrNull() ?: IllegalStateException("写入失败"))
         }
 
         // 回读验证
-        val readCmd = applied.keys.joinToString("; ") { k -> "echo \"$k=\$(getprop $k)\"" }
+        val readCmd = applied.keys.joinToString(" && ") { k -> "printf '$k=' && getprop $k" }
         val readOut = commandGateway.runShell(readCmd, "QGO").getOrDefault("")
         readOut.lines().forEach { line ->
             val idx = line.indexOf('=')
@@ -303,6 +310,17 @@ internal class QgoController(
                     warnings += "$k 回读不一致（期望「$exp」，实际「$v」）"
                 }
             }
+        }
+
+        if (!verifiedProperties(applied, verified)) {
+            val error = "画质回读未通过：" + applied.keys.filter { verified[it] != applied[it] }
+                .joinToString { it.removePrefix("debug.oculus.") }
+            appendLog(QgoApplyLog(packageName = profile.packageName, appLabel = appLabel,
+                profileBadge = profile.tier.badge, reason = error, appliedProps = applied,
+                verifiedProps = verified, warnings = warnings, success = false))
+            _runtime.update { it.copy(verification = error, liveOculusProps = verified, activeAppliedPackage = null,
+                activeAppliedBadge = "未验证") }
+            return Result.failure(IllegalStateException(error))
         }
 
         // 模块 8：OmniQuest 三方超融合联动（音量 + 按键映射 + 性能 HUD）
@@ -339,6 +357,10 @@ internal class QgoController(
             it.copy(
                 activeAppliedPackage = if (profile.tier == QgoTier.ORIGINAL) null else profile.packageName,
                 activeAppliedBadge = if (profile.tier == QgoTier.ORIGINAL) "原始默认" else "$appLabel · ${profile.tier.badge}",
+                verification = if (profile.tier == QgoTier.ORIGINAL) "系统默认 · 已回读" else
+                    profile.copy(refreshRateHz = verified["debug.oculus.refreshRate"]?.toIntOrNull(),
+                        cpuLevel = verified["debug.oculus.cpuLevel"]?.toIntOrNull(),
+                        gpuLevel = verified["debug.oculus.gpuLevel"]?.toIntOrNull()).compactSummary() + " · 已回读",
                 liveOculusProps = verified
             )
         }
@@ -349,27 +371,14 @@ internal class QgoController(
     }
 
     suspend fun resetOptimizationProps(reason: String = "一键恢复系统默认"): Result<String> = withContext(Dispatchers.IO) {
-        val res = commandGateway.resetOptimizationProps()
-        if (res.isSuccess) {
-            _runtime.update { it.copy(activeAppliedPackage = null, activeAppliedBadge = "系统默认") }
-            refreshLiveOculusProps()
-            appendLog(
-                QgoApplyLog(
-                    packageName = QgoConfig.PACKAGE_HOME,
-                    appLabel = "全部应用",
-                    profileBadge = "默认",
-                    reason = reason,
-                    success = true
-                )
-            )
-        }
-        res
+        applyProfileInternal(QgoGameProfile(QgoConfig.PACKAGE_HOME, QgoTier.ORIGINAL),
+            "系统默认", reason).map { "已回读默认画质" }
     }
 
     suspend fun refreshLiveOculusProps(): Map<String, String> = withContext(Dispatchers.IO) {
         if (!commandGateway.isConnected) return@withContext emptyMap()
         val allKeys = OCULUS_OPT_KEYS + OCULUS_CAPTURE_KEYS
-        val cmd = allKeys.joinToString("; ") { k -> "echo \"$k=\$(getprop $k)\"" }
+        val cmd = allKeys.joinToString(" && ") { k -> "printf '$k=' && getprop $k" }
         val raw = commandGateway.runShell(cmd, "QGO").getOrDefault("")
         val map = linkedMapOf<String, String>()
         raw.lines().forEach { line ->
@@ -385,33 +394,28 @@ internal class QgoController(
     // region Recording & System Tweaks (模块 5 & 7)
 
     suspend fun applyCaptureSettings(settings: QgoCaptureSettings): Result<String> = withContext(Dispatchers.IO) {
-        val w = settings.width.coerceIn(480, 3840)
-        val h = settings.height.coerceIn(480, 2160)
-        val bps = settings.bitrateMbps.coerceIn(2, 50) * 1_000_000
-        val fullRate = if (settings.fullRateCapture) 1 else 0
-        val eye = settings.eyeMode.propValue
-        val cmd = listOf(
-            "setprop debug.oculus.capture.width $w",
-            "setprop debug.oculus.capture.height $h",
-            "setprop debug.oculus.capture.bitrate $bps",
-            "setprop debug.oculus.fullRateCapture $fullRate",
-            "setprop debug.oculus.screenCaptureEye $eye"
-        ).joinToString(" && ")
-        val res = commandGateway.runShell(cmd, "QGO_CAPTURE")
-        if (res.isSuccess) {
-            updateConfig { it.copy(captureSettings = settings.copy(activeOverride = true)) }
-            refreshLiveOculusProps()
-        }
-        res
+        val active = settings.copy(activeOverride = true)
+        writeCapture(active).onSuccess { updateConfig { it.copy(captureSettings = active) } }
     }
 
     suspend fun resetCaptureSettings(): Result<String> = withContext(Dispatchers.IO) {
-        val res = commandGateway.resetCaptureConfig()
-        if (res.isSuccess) {
-            updateConfig { it.copy(captureSettings = QgoCaptureSettings(activeOverride = false)) }
-            refreshLiveOculusProps()
-        }
-        res
+        writeCapture(QgoCaptureSettings()).onSuccess { updateConfig { it.copy(captureSettings = QgoCaptureSettings()) } }
+    }
+
+    private suspend fun writeCapture(settings: QgoCaptureSettings): Result<String> = properties.withLock {
+        if (!commandGateway.isConnected) return Result.failure(IllegalStateException("需要连接 Shizuku 或 ADB"))
+        val values = if (settings.activeOverride) listOf(
+            settings.width.coerceIn(480, 3840).toString(),
+            settings.height.coerceIn(480, 2160).toString(),
+            (settings.bitrateMbps.coerceIn(15, 100) * 1_000_000).toString(),
+            if (settings.fullRateCapture) "1" else "0", settings.eyeMode.propValue.toString()
+        ) else List(OCULUS_CAPTURE_KEYS.size) { "" }
+        val expected = OCULUS_CAPTURE_KEYS.zip(values).toMap()
+        val cmd = expected.entries.joinToString(" && ") { (k, v) -> "setprop $k '$v'" }
+        val res = commandGateway.runShell(cmd, "QGO_CAPTURE")
+        if (res.isFailure || !verifiedProperties(expected, refreshLiveOculusProps()))
+            Result.failure(IllegalStateException("录屏属性写入或回读失败"))
+        else Result.success("录屏参数已回读")
     }
 
     suspend fun setProximitySensorDisabled(disabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
@@ -453,8 +457,8 @@ internal class QgoController(
 
     // region RAM Cleaner, Thermal/Low-Battery Guard & Session Report (纯 Shizuku 免 Root 增强)
 
-    /** 一键清理后台进程释放内存（纯 Shizuku `am kill-all` + 真实内存差值统计）。 */
-    suspend fun cleanBackgroundMemory(): Result<RamCleanResult> = withContext(Dispatchers.IO) {
+    /** 一键清理后台进程释放内存（只经 OmniGuard 安全护栏，记录真实内存差值）。 */
+    suspend fun cleanBackgroundMemory(targetPackage: String? = null): Result<RamCleanResult> = withContext(Dispatchers.IO) {
         if (!commandGateway.isConnected) {
             return@withContext Result.failure(IllegalStateException("需要连接内置 Shizuku 才能清理后台内存"))
         }
@@ -462,7 +466,8 @@ internal class QgoController(
         val beforeInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         val beforeMb = (beforeInfo.availMem / (1024 * 1024)).toInt()
 
-        val res = commandGateway.runShell("am kill-all", "OMNIBOOST_RAM")
+        val guard = omniGuardCleaner ?: return@withContext Result.failure(IllegalStateException("未接入后台守护"))
+        val res = runCatching { guard(targetPackage) }
         delay(350L)
         val afterInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         val afterMb = (afterInfo.availMem / (1024 * 1024)).toInt()
@@ -473,7 +478,10 @@ internal class QgoController(
                 RamCleanResult(
                     freedMb = freed,
                     availAfterMb = afterMb,
-                    killedHint = if (freed > 0) "已释放 ${freed} MB 内存，当前可用 ${afterMb} MB" else "已清理后台缓存，当前可用 ${afterMb} MB"
+                    killedHint = res.getOrThrow().let { batch ->
+                        batch.observationError ?: if (batch.dryRun) "仅预览，未休眠" else
+                            "已验证 ${batch.verifiedCount} · 跳过 ${batch.skippedCount} · 失败 ${batch.failedCount}"
+                    } + " · 可用内存 ${beforeMb} → ${afterMb} MB"
                 )
             )
         } else {
@@ -496,12 +504,12 @@ internal class QgoController(
         val currentProfile = cfg.gameProfiles[activePkg]
         val currentTier = currentProfile?.tier ?: QgoTier.CUSTOM
 
-        if (cfg.thermalGuardEnabled && t.socTempC >= cfg.thermalThresholdC && currentTier != QgoTier.BATTERY && currentTier != QgoTier.BALANCED) {
+        if (cfg.thermalGuardEnabled && t.socTempAvailable && t.socTempC >= cfg.thermalThresholdC && currentTier != QgoTier.BATTERY && currentTier != QgoTier.BALANCED) {
             lastGuardTriggeredMs = now
             val stepDown = QgoPresetCatalog.buildTierProfile(activePkg, QgoTier.BALANCED, questModel)
             val label = resolveAppLabel(activePkg)
-            applyProfileInternal(stepDown, label, "高温自动降档 (SoC ${t.socTempC.toInt()}℃)")
-            showToast("OmniBoost 温控保护：SoC ${t.socTempC.toInt()}℃ → 已平滑降档为均衡")
+            if (applyProfileInternal(stepDown, label, "高温自动降档 (SoC ${t.socTempC.toInt()}℃)").isSuccess)
+                showToast("OmniBoost 温控保护：SoC ${t.socTempC.toInt()}℃ → 已平滑降档为均衡")
             return
         }
 
@@ -509,14 +517,16 @@ internal class QgoController(
             lastGuardTriggeredMs = now
             val batteryProf = QgoPresetCatalog.buildTierProfile(activePkg, QgoTier.BATTERY, questModel)
             val label = resolveAppLabel(activePkg)
-            applyProfileInternal(batteryProf, label, "低电量自动切换续航 (${t.batteryPercent}%)")
-            showToast("OmniBoost 低电保护：电量 ${t.batteryPercent}% → 已切换续航档")
+            if (applyProfileInternal(batteryProf, label, "低电量自动切换续航 (${t.batteryPercent}%)").isSuccess)
+                showToast("OmniBoost 低电保护：电量 ${t.batteryPercent}% → 已切换续航档")
         }
     }
 
     /** 开始单局帧率与功耗录制。 */
-    fun startSessionRecording(packageName: String, appLabel: String, profileBadge: String) {
-        activeSessionJob?.cancel()
+    @Synchronized fun startSessionRecording(packageName: String, appLabel: String, profileBadge: String) {
+        if (activeSessionPkg != null) stopSessionRecordingAndSave()
+        sessionTargetHz = if (profileBadge != "未验证") config.value.gameProfiles[packageName]?.refreshRateHz
+            ?.takeIf { it in questModel.supportedRefreshRates } else null
         activeSessionPkg = packageName
         activeSessionLabel = appLabel
         activeSessionBadge = profileBadge
@@ -530,7 +540,9 @@ internal class QgoController(
             var firstBatCaptured = false
             while (isActive) {
                 val t = runCatching { telemetryProvider() }.getOrNull()
-                if (t != null) {
+                if (t != null) synchronized(this@QgoController) {
+                    if (!isActive) return@launch
+                    if (sessionTargetHz == null) sessionTargetHz = t.currentRefreshRateHz.toInt().takeIf { it in questModel.supportedRefreshRates }
                     if (!firstBatCaptured) {
                         activeSessionStartBat = t.batteryPercent
                         activeSessionEndBat = t.batteryPercent
@@ -539,7 +551,7 @@ internal class QgoController(
                         activeSessionEndBat = t.batteryPercent
                     }
                     t.fps?.takeIf { it > 1f }?.let { sessionFpsSamples.add(it) }
-                    if (t.socTempC > 0f) sessionTempSamples.add(t.socTempC)
+                    if (t.socTempAvailable && t.socTempC > 0f) sessionTempSamples.add(t.socTempC)
                     val powerW = kotlin.math.abs(t.batteryVoltageMv.toFloat() * t.batteryCurrentMa.toFloat()) / 1_000_000f
                     if (powerW > 0.05f) sessionPowerSamples.add(powerW)
                 }
@@ -549,7 +561,7 @@ internal class QgoController(
     }
 
     /** 结束单局录制并生成复盘报告（计算平均 FPS、1% Low 帧、最高温度与平均功耗）。 */
-    fun stopSessionRecordingAndSave(): QgoSessionReport? {
+    @Synchronized fun stopSessionRecordingAndSave(): QgoSessionReport? {
         activeSessionJob?.cancel()
         activeSessionJob = null
         val pkg = activeSessionPkg ?: return null
@@ -585,6 +597,7 @@ internal class QgoController(
             maxSocTempC = maxSoc,
             avgPowerWatts = avgPower,
             startBatteryPercent = activeSessionStartBat,
+            targetHz = sessionTargetHz,
             endBatteryPercent = activeSessionEndBat
         )
         updateConfig { cfg ->
@@ -601,18 +614,29 @@ internal class QgoController(
 
     // region Profile / Folder / Cloud Sync / Backup CRUD
 
-    fun saveGameProfile(profile: QgoGameProfile) {
-        updateConfig { cfg ->
-            if (profile.packageName == QgoConfig.PACKAGE_HOME) {
-                cfg.copy(homeProfile = profile)
-            } else {
-                cfg.copy(gameProfiles = cfg.gameProfiles + (profile.packageName to profile))
+    fun saveGameProfile(profile: QgoGameProfile) = updateConfig { it.savePlan(profile) }
+
+    fun applyRecommendations(packages: Collection<String>): Set<String> {
+        val candidates = packages.distinct().mapNotNull { pkg ->
+            val info = runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.getOrNull()
+                ?: return@mapNotNull null
+            if (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0) return@mapNotNull null
+            QgoPresetCatalog.recommendation(pkg, resolveAppLabel(pkg), questModel)
+        }
+        val added = mutableSetOf<String>()
+        updateConfig { current ->
+            candidates.fold(current) { cfg, profile ->
+                if (profile.packageName in cfg.gameProfiles) cfg else cfg.savePlan(profile).also {
+                    if (profile.packageName in it.gameProfiles) added += profile.packageName
+                }
             }
         }
+        return added
     }
 
     fun removeGameProfile(packageName: String) {
-        updateConfig { cfg -> cfg.copy(gameProfiles = cfg.gameProfiles - packageName) }
+        updateConfig { cfg -> cfg.copy(gameProfiles = cfg.gameProfiles - packageName,
+            savedPlans = cfg.savedPlans - packageName, activePlans = cfg.activePlans - packageName) }
     }
 
     fun createFolder(name: String) {
@@ -667,9 +691,16 @@ internal class QgoController(
 
     fun importBackupJson(raw: String): Result<String> = runCatching {
         val incoming = json.decodeFromString<QgoConfig>(raw)
+        require(incoming.gameProfiles.all { (pkg, profile) -> profile.packageName == pkg })
+        require(incoming.savedPlans.all { (pkg, plans) ->
+            plans.size in 1..4 && plans.all { (name, profile) -> name.isNotBlank() && name.length <= 24 && profile.packageName == pkg } &&
+                plans[incoming.activePlans[pkg]] == incoming.gameProfiles[pkg]
+        })
         updateConfig { cur ->
             cur.copy(
                 gameProfiles = cur.gameProfiles + incoming.gameProfiles,
+                savedPlans = (cur.savedPlans - incoming.gameProfiles.keys) + incoming.savedPlans,
+                activePlans = (cur.activePlans - incoming.gameProfiles.keys) + incoming.activePlans.filterKeys { it in incoming.savedPlans },
                 folders = (cur.folders + incoming.folders).distinctBy { it.id },
                 homeProfile = incoming.homeProfile,
                 captureSettings = incoming.captureSettings

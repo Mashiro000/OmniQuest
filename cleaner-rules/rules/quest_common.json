@@ -1,0 +1,66 @@
+{
+  "id": "quest_common",
+  "name": "Quest 平台通用规则",
+  "version": "v2.5.0",
+  "updatedAt": "2026-12-18",
+  "changelog": "v2：规则改用 APP_DATA + pathGlob + ownership；Quest 浏览器 / 投屏 / OmniQuest 自身缓存。",
+  "minSchemaVersion": 2,
+  "rules": [
+    {
+      "id": "quest_browser_cache",
+      "name": "Quest 浏览器 WebView 缓存",
+      "version": 1,
+      "category": "APP_CACHE",
+      "root": "APP_DATA",
+      "match": {
+        "packageNames": [
+          "com.oculus.browser"
+        ],
+        "pathGlob": "Android/data/com.oculus.browser/cache/**|Android/data/com.oculus.browser/code_cache/**",
+        "ownership": "INSTALLED"
+      },
+      "risk": "SAFE",
+      "description": "可重建的网页图片与脚本缓存",
+      "impact": "下次打开网页重新加载静态资源，不影响书签与登录态",
+      "enabled": true
+    },
+    {
+      "id": "quest_cast_temp",
+      "name": "Quest 投屏与录制临时缓存",
+      "version": 1,
+      "category": "QUEST_JUNK",
+      "root": "APP_DATA",
+      "match": {
+        "packageNames": [
+          "com.oculus.metacam",
+          "com.oculus.vrshell"
+        ],
+        "pathGlob": "Android/data/com.oculus.metacam/cache/**|Android/data/com.oculus.metacam/code_cache/**|Android/data/com.oculus.vrshell/cache/**|Android/data/com.oculus.vrshell/code_cache/**",
+        "ownership": "INSTALLED"
+      },
+      "risk": "SAFE",
+      "description": "已结束的投屏或录制过程临时缓冲",
+      "impact": "不影响 Oculus/VideoShots 已保存的成品录屏与截图",
+      "enabled": true
+    },
+    {
+      "id": "omniquest_self_cache",
+      "name": "OmniQuest 自身运行缓存",
+      "version": 1,
+      "category": "QUEST_JUNK",
+      "root": "APP_DATA",
+      "match": {
+        "packageNames": [
+          "com.mashiro.omniquest",
+          "com.mashiro.omniquest.debug"
+        ],
+        "pathGlob": "Android/data/com.mashiro.omniquest/cache/**|Android/data/com.mashiro.omniquest/code_cache/**|Android/data/com.mashiro.omniquest.debug/cache/**|Android/data/com.mashiro.omniquest.debug/code_cache/**",
+        "ownership": "INSTALLED"
+      },
+      "risk": "SAFE",
+      "description": "OmniQuest 临时图像与诊断缓存",
+      "impact": "删除后按需重建，不影响应用配置",
+      "enabled": true
+    }
+  ]
+}

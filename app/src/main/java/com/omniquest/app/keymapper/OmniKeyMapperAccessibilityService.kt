@@ -18,6 +18,16 @@ class OmniKeyMapperAccessibilityService : AccessibilityService() {
     private fun controllerOrNull(): KeyMapperController? =
         (application as? OmniQuestApplication)?.container?.keyMapper
 
+    internal fun setKeyFiltering(enabled: Boolean) {
+        val info = serviceInfo ?: return
+        val mask = android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        val flags = if (enabled) info.flags or mask else info.flags and mask.inv()
+        if (flags != info.flags) {
+            info.flags = flags
+            serviceInfo = info
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.i(TAG, "AccessibilityService connected")
@@ -28,6 +38,9 @@ class OmniKeyMapperAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val rawPkg = event.packageName?.toString().orEmpty().trim()
+            controllerOrNull()?.setAuthorizationWindow(
+                isAuthorizationWindow(rawPkg, event.className?.toString().orEmpty())
+            )
             val resolvedPkg = when {
                 rawPkg.isNotBlank() && rawPkg != "android" -> rawPkg
                 else -> runCatching { rootInActiveWindow?.packageName?.toString().orEmpty().trim() }
@@ -40,7 +53,7 @@ class OmniKeyMapperAccessibilityService : AccessibilityService() {
                 "foregroundPackage=$resolvedPkg (raw=$rawPkg, isSystemHome=${KeyMapperEngine.isSystemHomePackage(resolvedPkg)})"
             )
             val container = (application as? OmniQuestApplication)?.container
-            container?.publishForegroundPackage(resolvedPkg)
+            container?.publishForegroundPackage(resolvedPkg, fromAccessibility = true)
         }
     }
 

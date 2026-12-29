@@ -112,6 +112,10 @@ private val commonActionTypes = listOf(
     KeyActionType.OPEN_HOME,
     KeyActionType.OPEN_LINK,
     KeyActionType.OPEN_BOOST,
+    KeyActionType.OPEN_GUARD,
+    KeyActionType.OPEN_CLEANER,
+    KeyActionType.OPEN_SPACE_LENS,
+    KeyActionType.CLEAN_BACKGROUND,
     KeyActionType.SWITCH_SCENE
 )
 
@@ -131,6 +135,10 @@ private fun actionsForTab(tab: UnifiedActionTab): List<KeyActionType> = when (ta
         KeyActionType.START_MONITOR,
         KeyActionType.STOP_MONITOR,
         KeyActionType.STOP_CAST,
+        KeyActionType.CLEAN_BACKGROUND,
+        KeyActionType.OPEN_GUARD,
+        KeyActionType.OPEN_CLEANER,
+        KeyActionType.OPEN_SPACE_LENS,
         KeyActionType.OPEN_TOOL,
         KeyActionType.OPEN_SETTINGS
     )
@@ -208,6 +216,10 @@ internal fun KeyRuleEditorScreen(
     var stopPropagation by remember(initialRule.id) { mutableStateOf(initialRule.stopPropagation) }
 
     var recordingTarget by remember { mutableStateOf<String?>(null) }
+    val runtime by controller.runtimeState.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(runtime.isRecordingKey) {
+        if (!runtime.isRecordingKey) recordingTarget = null
+    }
     var showMoreGestures by remember(initialRule.id) { mutableStateOf(initialRule.triggerType in extraGestures) }
     var actionTab by remember { mutableStateOf(UnifiedActionTab.COMMON) }
     var actionSearch by remember { mutableStateOf("") }
@@ -223,13 +235,15 @@ internal fun KeyRuleEditorScreen(
     }
 
     fun startRecord(target: String) {
+        if (target == "trigger" && triggerType == KeyTriggerType.COMBO) triggerKeys = emptyList()
         recordingTarget = target
         controller.startRecordingKey { captured, _, _ ->
             if (target == "trigger") {
-                if (triggerType == KeyTriggerType.COMBO || triggerType == KeyTriggerType.SEQUENCE) {
-                    if (captured !in triggerKeys || triggerType == KeyTriggerType.SEQUENCE) {
-                        triggerKeys = (triggerKeys + captured).take(4)
-                    }
+                if (triggerType == KeyTriggerType.COMBO) {
+                    triggerKeys = triggerKeys.recordComboKey(captured)
+                    if (triggerKeys.hasCompleteCombo()) stopRecord()
+                } else if (triggerType == KeyTriggerType.SEQUENCE) {
+                    triggerKeys = (triggerKeys + captured).take(4)
                 } else {
                     triggerKeys = listOf(captured)
                     stopRecord()
@@ -386,13 +400,15 @@ internal fun KeyRuleEditorScreen(
                                         )
                                         Column {
                                             Text(
-                                                text = if (isRecTrigger) "正在录制：请按下实体键或手柄按键…" else if (triggerKeys.isEmpty()) "点此录制按键" else "已选：${KeyCodeCatalog.formatTriggerKeys(triggerKeys)}",
+                                                text = if (isRecTrigger && triggerType == KeyTriggerType.COMBO) comboRecordingLabel(triggerKeys)
+                                                else if (isRecTrigger) "正在录制：请按下实体键或手柄按键…" else if (triggerKeys.isEmpty()) "点此录制按键" else "已选：${KeyCodeCatalog.formatTriggerKeys(triggerKeys)}",
                                                 color = VisionTokens.TextPrimary,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = if (isRecTrigger) "录制期间已屏蔽返回与焦点移动，再次点击停止" else "支持 Quest 音量键、蓝牙/USB 手柄按键、十字键与扳机 LT/RT",
+                                                text = if (isRecTrigger && triggerType == KeyTriggerType.COMBO) "请按两个不同的键，R1 和 RB 是同一个键。"
+                                                else if (isRecTrigger) "录制期间已屏蔽返回与焦点移动，再次点击停止" else "支持 Quest 音量键、蓝牙/USB 手柄按键、十字键与扳机 LT/RT",
                                                 color = VisionTokens.TextSecondary,
                                                 fontSize = 12.sp
                                             )

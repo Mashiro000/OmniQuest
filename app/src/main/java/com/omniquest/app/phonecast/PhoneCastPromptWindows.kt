@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.HorizontalDivider
@@ -69,11 +70,25 @@ internal object OmniLinkPromptLauncher {
     const val EXTRA_HOST = "omnilink_host"
     const val EXTRA_PORT = "omnilink_port"
     const val EXTRA_CONNECT_PORT = "omnilink_connect_port"
+    const val EXTRA_HOST_NAME = "omnilink_host_name"
 
     fun launchConnectWindow(context: Context, initialHost: String = "", initialPort: String = "") {
         launchStandalone(context, PhoneConnectWindowActivity::class.java, "connect") {
             putExtra(EXTRA_HOST, initialHost)
             putExtra(EXTRA_PORT, initialPort)
+        }
+    }
+
+    fun launchDesktopPairWindow(
+        context: Context,
+        initialHost: String = "",
+        initialPort: String = "45880",
+        hostName: String = ""
+    ) {
+        launchStandalone(context, DesktopPairWindowActivity::class.java, "desktop-pair") {
+            putExtra(EXTRA_HOST, initialHost)
+            putExtra(EXTRA_PORT, initialPort)
+            putExtra(EXTRA_HOST_NAME, hostName)
         }
     }
 
@@ -454,6 +469,212 @@ class PhoneConnectWindowActivity : ComponentActivity() {
                     emphasized = false,
                     defaultAction = false,
                     modifier = Modifier.fillMaxWidth(),
+                    onClick = { finishAndRemoveTask() }
+                )
+            }
+        }
+    }
+}
+
+
+/**
+ * Standalone VisionOS Code Alert window for Desktop (Mac / Windows) Companion 6-digit Pairing.
+ * Visually and structurally identical to PhonePairWindowActivity.
+ */
+class DesktopPairWindowActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureQuestGlass()
+        MacCompanionClient.ensureInit(this)
+        val initialHost = intent.getStringExtra(OmniLinkPromptLauncher.EXTRA_HOST).orEmpty()
+        val initialPort = intent.getStringExtra(OmniLinkPromptLauncher.EXTRA_PORT).orEmpty().ifBlank { "45880" }
+        val initialName = intent.getStringExtra(OmniLinkPromptLauncher.EXTRA_HOST_NAME).orEmpty()
+
+        setContent {
+            val desktopState by MacCompanionClient.state.collectAsState()
+
+            var host by rememberSaveable { mutableStateOf(initialHost) }
+            var port by rememberSaveable { mutableStateOf(initialPort) }
+            var hostName by rememberSaveable { mutableStateOf(initialName) }
+            var code by rememberSaveable { mutableStateOf("") }
+            var manualFields by rememberSaveable { mutableStateOf(initialHost.isBlank()) }
+            var submitted by rememberSaveable { mutableStateOf(false) }
+
+            val pairing = submitted && desktopState.connecting
+            val errorMessage = if (submitted) desktopState.lastError else null
+
+            BackHandler(enabled = !pairing) { finishAndRemoveTask() }
+
+            LaunchedEffect(Unit) {
+                MacCompanionClient.startDiscovery(this@DesktopPairWindowActivity)
+            }
+
+            // Close automatically once paired & connected
+            LaunchedEffect(submitted, desktopState.connected) {
+                if (submitted && desktopState.connected) {
+                    finishAndRemoveTask()
+                }
+            }
+
+            // Auto-fill discovered desktop host if none was passed
+            val discovered = desktopState.discoveredHosts.firstOrNull {
+                host.isBlank() || it.host == host.trim()
+            } ?: desktopState.discoveredHosts.firstOrNull()
+
+            LaunchedEffect(discovered?.host, discovered?.port) {
+                if (discovered != null && !pairing && host.isBlank()) {
+                    host = discovered.host
+                    port = discovered.port.toString()
+                    hostName = discovered.displayName
+                    manualFields = false
+                }
+            }
+
+            val endpointReady = host.isNotBlank() && port.toIntOrNull() in 1..65535
+
+            OmniLinkStandalonePromptRoot {
+                Box(
+                    Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                errorMessage != null -> Color(0x2EFF4245)
+                                endpointReady -> Color(0x2E30D158)
+                                else -> Color(0x2E5AC8FA)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Computer,
+                        contentDescription = null,
+                        tint = when {
+                            errorMessage != null -> PromptRedColor
+                            endpointReady -> Color(0xFF30D158)
+                            else -> Color(0xFF5AC8FA)
+                        },
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "首次配对电脑",
+                    color = PromptLabelColor,
+                    fontSize = 19.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = when {
+                        endpointReady -> {
+                            val label = hostName.ifBlank { "${host.trim()}:$port" }
+                            "已发现 $label，请输入电脑小帮手中的 6 位配对码（后续自动免码连接）"
+                        }
+                        else -> "请在 Mac 或 Windows 小帮手「连接电脑」页面开启局域网广播，或下方手动输入 IP"
+                    },
+                    color = PromptDescColor,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    textAlign = TextAlign.Center
+                )
+                errorMessage?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = err,
+                        color = PromptRedColor,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                if (manualFields) {
+                    Spacer(Modifier.height(12.dp))
+                    QuestTextField(
+                        value = host,
+                        onValueChange = { host = it; submitted = false },
+                        label = "电脑 IP",
+                        placeholder = "电脑 IP（如 192.168.31.50）",
+                        enabled = !pairing,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    QuestTextField(
+                        value = port,
+                        onValueChange = { port = it.filter { c -> c in '0'..'9' }.take(5); submitted = false },
+                        label = "端口",
+                        placeholder = "默认 45880",
+                        enabled = !pairing,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                QuestVerificationCodeField(
+                    value = code,
+                    label = "六位配对码",
+                    textColor = PromptLabelColor,
+                    onChange = { code = it; submitted = false }
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (manualFields) "收起手动输入" else "手动填 IP/端口",
+                        color = Color(0xFF5AC8FA),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !pairing, role = Role.Button) { manualFields = !manualFields }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "重新扫描",
+                        color = Color(0xFF5AC8FA),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !pairing, role = Role.Button) {
+                                submitted = false
+                                MacCompanionClient.startDiscovery(this@DesktopPairWindowActivity)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(thickness = 1.dp, color = PromptDividerColor)
+                Spacer(Modifier.height(10.dp))
+                val canSubmit = !pairing && endpointReady && code.length == 6
+                QuestPromptAction(
+                    label = if (pairing) "配对中…" else "配对并连接",
+                    color = if (canSubmit) PromptLabelColor else PromptDescColor.copy(alpha = 0.45f),
+                    emphasized = true,
+                    defaultAction = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = canSubmit,
+                    onClick = {
+                        val pNum = port.toIntOrNull() ?: 45880
+                        submitted = true
+                        MacCompanionClient.pair(
+                            context = this@DesktopPairWindowActivity,
+                            host = host.trim(),
+                            port = pNum,
+                            code = code
+                        )
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                QuestPromptAction(
+                    label = "取消",
+                    color = PromptDescColor,
+                    emphasized = false,
+                    defaultAction = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !pairing,
                     onClick = { finishAndRemoveTask() }
                 )
             }

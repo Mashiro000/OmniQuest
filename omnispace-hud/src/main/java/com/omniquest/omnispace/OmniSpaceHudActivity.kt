@@ -55,9 +55,11 @@ import com.meta.spatial.runtime.SceneMesh
 import com.meta.spatial.runtime.SceneObject
 import com.meta.spatial.runtime.SceneTexture
 import com.meta.spatial.runtime.SessionState
+import com.meta.spatial.runtime.StereoMode
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
+import com.meta.spatial.toolkit.MediaPanelRenderOptions
 import com.meta.spatial.toolkit.Hittable
 import com.meta.spatial.toolkit.MediaPanelSettings
 import com.meta.spatial.toolkit.Mesh
@@ -159,7 +161,7 @@ class OmniSpaceHudActivity : AppSystemActivity() {
     private val launchReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val kind = intent.getStringExtra(Spatial.KIND) ?: return
-            if (kind !in listOf(Spatial.PHONE, Spatial.MIRROR, Spatial.QUEST)) return
+            if (kind !in listOf(Spatial.PHONE, Spatial.MIRROR, Spatial.QUEST, Spatial.QUEST_STEREO)) return
             openSpatialApp(
                 SpatialApp(
                     kind,
@@ -204,6 +206,16 @@ class OmniSpaceHudActivity : AppSystemActivity() {
             QuestAppPanelEntity.HEIGHT,
             widthMeters = QUEST_WIDTH,
             heightMeters = QUEST_HEIGHT,
+        ),
+        // True binocular stereoscopic Quest panel: hardware sends LEFT half ONLY to left eye
+        // and RIGHT half ONLY to right eye (no double image on Quest 3!).
+        videoPanel(
+            R.id.stereo_quest_panel,
+            QuestAppPanelEntity.WIDTH * 2,
+            QuestAppPanelEntity.HEIGHT,
+            widthMeters = QUEST_WIDTH,
+            heightMeters = QUEST_HEIGHT,
+            stereoMode = StereoMode.LeftRight,
         ),
         panel(R.id.left_controls, CONTROLS_WIDTH, 0.052f, 1200f, animatedLayer = true) { AppControls(0) },
         panel(R.id.right_controls, CONTROLS_WIDTH, 0.052f, 1200f, animatedLayer = true) { AppControls(1) },
@@ -260,6 +272,7 @@ class OmniSpaceHudActivity : AppSystemActivity() {
         height: Int,
         widthMeters: Float,
         heightMeters: Float,
+        stereoMode: StereoMode = StereoMode.None,
     ): PanelRegistration =
         VideoSurfacePanelRegistration(
             registrationId = id,
@@ -278,6 +291,7 @@ class OmniSpaceHudActivity : AppSystemActivity() {
                 MediaPanelSettings(
                     shape = QuadShapeOptions(width = widthMeters, height = heightMeters),
                     display = PixelDisplayOptions(width = width, height = height),
+                    rendering = MediaPanelRenderOptions(stereoMode = stereoMode),
                 )
             },
             panelSetup = { sceneObject, entity ->
@@ -310,11 +324,13 @@ class OmniSpaceHudActivity : AppSystemActivity() {
             }
         }
 
+    private val stereoEnabled = arrayOf(mutableStateOf(false), mutableStateOf(false))
+
     @Composable
     private fun AppControls(index: Int) {
         windowRevision[index].value
         val window = appWindows[index]
-        if (window != null && window.app.kind != Spatial.QUEST && controls[index].value == window.title) {
+        if (window != null && window.app.kind != Spatial.QUEST && window.app.kind != Spatial.QUEST_STEREO && controls[index].value == window.title) {
             PhoneHudToolbar(
                 state = phoneStates[index].value,
                 moreExpanded = moreOpen[index].value,
@@ -326,12 +342,32 @@ class OmniSpaceHudActivity : AppSystemActivity() {
             )
             return
         }
+        val isStereoApp = window?.app?.kind == Spatial.QUEST_STEREO
+        val stereoOn = stereoEnabled[index].value
         Row(
-            Modifier.fillMaxSize().background(Color(0xEB222E3A), RoundedCornerShape(18.dp)).padding(start = 12.dp),
+            Modifier.fillMaxSize().background(Color(0xEB222E3A), RoundedCornerShape(18.dp)).padding(start = 12.dp, end = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(controls[index].value, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(controls[index].value, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (isStereoApp && window != null) {
+                TextButton(
+                    onClick = {
+                        val next = !stereoOn
+                        stereoEnabled[index].value = next
+                        appBridge.command(window.binding.token, Spatial.CMD_STEREO, if (next) 1 else 0)
+                    },
+                    modifier = Modifier.background(
+                        if (stereoOn) Color(0xFF0A84FF) else Color(0x33FFFFFF),
+                        RoundedCornerShape(12.dp),
+                    ),
+                ) {
+                    Text(
+                        if (stereoOn) "3D 视差 开" else "3D 视差",
+                        color = Color.White,
+                    )
+                }
+            }
             TextButton(onClick = { appWindows[index]?.open = false }) { Text("关闭") }
         }
     }
@@ -707,7 +743,12 @@ class OmniSpaceHudActivity : AppSystemActivity() {
         }
         val pivot = Entity.create(listOf(TransformParent(place), Transform()))
         val isQuest = app.kind == Spatial.QUEST
-        val id = if (isQuest) R.id.quest_panel else R.id.phone_panel
+        val isQuestStereo = app.kind == Spatial.QUEST_STEREO
+        val id = when {
+            isQuestStereo -> R.id.stereo_quest_panel
+            isQuest -> R.id.quest_panel
+            else -> R.id.phone_panel
+        }
         val entity = createPanel(pivot, id, Vector3(0f), MeshCollision.LineTest)
         entity.setComponents(IsdkGrabbable(responsiveness = GRAB_RESPONSIVENESS), IsdkPanelGrabHandle())
         val binding = if (isQuest) {
@@ -715,6 +756,7 @@ class OmniSpaceHudActivity : AppSystemActivity() {
         } else {
             OmniLinkPanelEntity(entity, appBridge, app)
         }
+        stereoEnabled[index].value = false
         // Keep the bottom control bar co-planar (z = 0f) with the app window!
         val controlPosition = Vector3(0f, CONTROLS_Y, 0f)
         val control = createPanel(entity, if (index == 0) R.id.left_controls else R.id.right_controls, controlPosition, MeshCollision.LineTest)
@@ -722,7 +764,7 @@ class OmniSpaceHudActivity : AppSystemActivity() {
         controls[index].value = title
         phoneStates[index].value = PhoneHudState(singleApp = app.kind == Spatial.PHONE)
         moreOpen[index].value = false
-        val menu = if (isQuest) null else createPanel(
+        val menu = if (isQuest || isQuestStereo) null else createPanel(
             entity,
             if (index == 0) R.id.left_more else R.id.right_more,
             Vector3(0f, MENU_Y, MENU_Z),
@@ -983,6 +1025,7 @@ class OmniSpaceHudActivity : AppSystemActivity() {
         )
         appBridge.connect(hostPackage())
         appBridge.requestCatalog()
+        handleStereoLaunchIntent(intent)
         if (!ambientLight.hasCameraPermission() && !cameraPermissionRequested) {
             cameraPermissionRequested = true
             val perms = (ambientLight.requiredPermissions().toList() + FloorDepthCoverageModel.USE_SCENE_PERMISSION).distinct().toTypedArray()
@@ -1064,6 +1107,26 @@ class OmniSpaceHudActivity : AppSystemActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleStereoLaunchIntent(intent)
+    }
+
+    private fun handleStereoLaunchIntent(intent: Intent?) {
+        val kind = intent?.getStringExtra(Spatial.KIND) ?: return
+        if (kind != Spatial.QUEST_STEREO) return
+        val app = SpatialApp(
+            kind,
+            intent.getStringExtra(Spatial.PACKAGE).orEmpty(),
+            intent.getStringExtra(Spatial.ACTIVITY).orEmpty(),
+            intent.getStringExtra(Spatial.LABEL).orEmpty(),
+        )
+        if (app.packageName.isBlank() || app.activity.isBlank()) return
+        if (hudAnchor != null && adapter?.isPoseAvailable == true) {
+            openSpatialApp(app)
+        } else {
+            mainHandler.postDelayed({
+                if (hudAnchor != null) openSpatialApp(app)
+            }, 900L)
+        }
     }
 
     override fun onRecenter(isUserInitiated: Boolean) {

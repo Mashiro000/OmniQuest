@@ -22,7 +22,7 @@ class ShizukuBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val app = context.applicationContext as? OmniQuestApplication ?: return
-        if (!app.container.shizuku.restoreOnBoot.value) return
+        if (!app.container.shizuku.restoreWithRoot || !app.container.shizuku.restoreOnBoot.value) return
         val job = JobInfo.Builder(SHIZUKU_RECOVERY_JOB, ComponentName(context, ShizukuRecoveryJob::class.java))
             .setRequiredNetworkType(if (app.container.shizuku.restoreWithRoot) JobInfo.NETWORK_TYPE_NONE else JobInfo.NETWORK_TYPE_ANY)
             .setMinimumLatency(10_000)
@@ -38,11 +38,10 @@ class ShizukuRecoveryJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         val controller = (application as OmniQuestApplication).container.shizuku
-        if (!controller.restoreOnBoot.value || controller.status.value.connected) return false
+        if (!controller.restoreWithRoot || controller.activating.value || !controller.restoreOnBoot.value || controller.status.value.connected) return false
         running = CoroutineScope(Dispatchers.Main).launch {
             try {
-                if (controller.restoreWithRoot) controller.startRoot()
-                else controller.startWireless(controller.discoverPort(pairing = false))
+                controller.startRoot()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

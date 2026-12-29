@@ -9,12 +9,23 @@ android {
     namespace = "com.omniquest.app"
     compileSdk = 36
 
+    // 本地构建可选注入 CarPlay 离线 MFi 凭证（与 DiPlay 官方一致，不提交至 Git）
+    val localCarPlayAuthAssets = providers.environmentVariable("DIPLAY_AUTH_ASSETS_DIR")
+        .orNull?.let { file(it).canonicalFile }
+        ?: file("local-auth-assets").takeIf { it.isDirectory }
+    if (localCarPlayAuthAssets != null) {
+        sourceSets.getByName("main").assets.srcDir(localCarPlayAuthAssets)
+    }
+
     defaultConfig {
         applicationId = "com.mashiro.omniquest"
+        val ruleKey = providers.gradleProperty("cleanerRulePublicKey").orNull.orEmpty()
+        require(ruleKey.isEmpty() || ruleKey.matches(Regex("[A-Za-z0-9+/]{43}=")))
+        buildConfigField("String", "CLEANER_RULE_KEY", "\"$ruleKey\"")
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 5
+        versionName = "2.0.0"
 
         // Quest 2 / Pro / 3 / 3S 仅需 arm64-v8a，剔除 x86 / x86_64 / armeabi-v7a 原生库
         ndk {
@@ -79,11 +90,18 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.mockito:mockito-core:5.12.0")
+    implementation("androidx.media3:media3-exoplayer:1.9.2")
+    implementation("net.i2p.crypto:eddsa:0.3.0")
+    implementation("org.whispersystems:curve25519-java:0.5.0")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.80")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
     compileOnly(project(":core:installerx-hidden-api"))
     implementation(project(":core:model"))
     implementation(project(":core:designsystem"))
@@ -93,6 +111,11 @@ dependencies {
     implementation(project(":core:system"))
     implementation(project(":core:shizuku-server"))
     implementation(project(":core:appops"))
+    implementation(project(":core:carplay"))
+    implementation(project(":core:androidauto"))
+    implementation(project(":core:hicar"))
+    implementation(project(":core:carlink"))
+    implementation(project(":core:carlife"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

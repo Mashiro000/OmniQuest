@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -80,6 +81,8 @@ import dev.questui.QuestToggle
  * - 分组标题位于卡片外部（19sp SemiBold），卡片内部采用 Inset Grouped Table（Color(0x1F000000) + 1dp 细分隔线）
  * - 干净克制的控件密度，拒绝堆砌彩色标签与冗余按钮
  */
+internal val LocalVelvetSurfaceMode = staticCompositionLocalOf { false }
+
 internal object VisionTokens {
     val TextPrimary = Color(0xF5FFFFFF)
     val TextSecondary = Color(0xA6FFFFFF)
@@ -456,11 +459,12 @@ internal fun VisionHeroStatusCard(
     trailing: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null
 ) {
+    val velvet = LocalVelvetSurfaceMode.current
     Box(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(VisionTokens.TableSurface)
+            .background(if (velvet) Color.White.copy(alpha = 0.11f) else VisionTokens.TableSurface)
     ) {
         Row(
             Modifier
@@ -520,20 +524,31 @@ internal fun VisionGroup(
     trailingHeader: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val velvet = LocalVelvetSurfaceMode.current
     Column {
         if (!title.isNullOrBlank() || trailingHeader != null) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 8.dp),
+                    .padding(start = 6.dp, end = 8.dp, bottom = if (velvet) 8.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (!title.isNullOrBlank()) {
-                    QuestSectionHeader(
-                        title = title,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (velvet) {
+                        Text(
+                            text = title,
+                            color = Color.White.copy(alpha = 0.76f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        QuestSectionHeader(
+                            title = title,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
@@ -544,7 +559,7 @@ internal fun VisionGroup(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(VisionTokens.TableSurface),
+                .background(if (velvet) Color.White.copy(alpha = 0.09f) else VisionTokens.TableSurface),
             content = content
         )
     }

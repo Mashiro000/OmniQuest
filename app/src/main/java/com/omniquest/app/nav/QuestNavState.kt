@@ -16,13 +16,18 @@ import kotlinx.coroutines.flow.asStateFlow
  * 因此用它做一层极薄的进程内状态桥：导航栏写，主窗口读。
  */
 object QuestNavState {
-    /** 当前选中的一级分类（冷启动默认进入工具台）。 */
-    var category: TopLevelCategory by mutableStateOf(TopLevelCategory.Tools)
+    /** 当前选中的一级分类（冷启动默认进入设备智能总览，可在设置中自定义）。 */
+    var category: TopLevelCategory by mutableStateOf(TopLevelCategory.Overview)
         private set
 
     /** 当前选中的二级分类（分类内的小节 id）。 */
-    var subSection: String by mutableStateOf("home")
+    var subSection: String by mutableStateOf("device")
         private set
+
+    /** 「后台与服务」页内当前选中的子 Tab：0=后台守护，1=自启动管理，2=无障碍管理。 */
+    var backgroundServiceTab: Int by mutableStateOf(0)
+
+    private var startupLandingApplied: Boolean = false
 
     private val lastSections = mutableMapOf<TopLevelCategory, String>()
 
@@ -59,9 +64,10 @@ object QuestNavState {
      * 所以主窗口把主题参数写进来，导航窗口照着建同一套 tokens。
      */
     var themeMode: String by mutableStateOf("DARK")
-    var glassOpacity: Float by mutableStateOf(0.72f)
+    var glassOpacity: Float by mutableStateOf(0.50f)
     var blurStrength: Float by mutableStateOf(1.0f)
     var lowOverheadMode: Boolean by mutableStateOf(false)
+    var liteGlassIcons: Boolean by mutableStateOf(false)
     var animationsEnabled: Boolean by mutableStateOf(true)
     var glassSpecularHighlight: Boolean by mutableStateOf(false)
     var ambientColor: androidx.compose.ui.graphics.Color? by mutableStateOf(null)
@@ -71,6 +77,7 @@ object QuestNavState {
         glassOpacity: Float,
         blurStrength: Float,
         lowOverheadMode: Boolean,
+        liteGlassIcons: Boolean,
         animationsEnabled: Boolean,
         glassSpecularHighlight: Boolean,
         ambientColor: androidx.compose.ui.graphics.Color? = null
@@ -79,6 +86,7 @@ object QuestNavState {
         this.glassOpacity = glassOpacity
         this.blurStrength = blurStrength
         this.lowOverheadMode = lowOverheadMode
+        this.liteGlassIcons = liteGlassIcons
         this.animationsEnabled = animationsEnabled
         this.glassSpecularHighlight = glassSpecularHighlight
         this.ambientColor = ambientColor
@@ -89,21 +97,62 @@ object QuestNavState {
     /** 供 `am start --es screen xxx` 这类深链跳转使用。 */
     val deepLink: StateFlow<String?> = _deepLink.asStateFlow()
 
+    fun resolveStartupLanding(settings: com.omniquest.core.model.AppSettingsState): Pair<TopLevelCategory, String> {
+        return when (settings.effectiveStartupLandingPage()) {
+            com.omniquest.core.model.StartupLandingPage.OVERVIEW_DEVICE -> TopLevelCategory.Overview to "device"
+            com.omniquest.core.model.StartupLandingPage.TOOLS_HOME -> TopLevelCategory.Tools to "home"
+            com.omniquest.core.model.StartupLandingPage.CLEANER -> TopLevelCategory.Overview to "cleaner"
+            com.omniquest.core.model.StartupLandingPage.GUARD -> TopLevelCategory.Overview to "omniguard_hub"
+            com.omniquest.core.model.StartupLandingPage.GAME_TUNING -> TopLevelCategory.Overview to "qgo_hub"
+            com.omniquest.core.model.StartupLandingPage.REMEMBER_LAST -> {
+                val cat = TopLevelCategory.entries.firstOrNull { it.id == settings.lastVisitedCategory }
+                    ?: TopLevelCategory.Overview
+                val sec = settings.lastVisitedSubSection.takeIf { id -> cat.subNav.any { it.id == id } || (cat == TopLevelCategory.Overview && id == "monitor") }
+                    ?: cat.subNav.first().id
+                cat to sec
+            }
+        }
+    }
+
+    fun applyStartupLandingIfNeeded(settings: com.omniquest.core.model.AppSettingsState) {
+        if (startupLandingApplied) return
+        startupLandingApplied = true
+        val (cat, sec) = resolveStartupLanding(settings)
+        navigate(cat, sec)
+    }
+
+    fun markExplicitNavigation() {
+        startupLandingApplied = true
+    }
+
     fun select(categoryId: String) {
+        startupLandingApplied = true
         when (categoryId) {
             "connect" -> navigate(TopLevelCategory.Tools, "phonecast")
             "system" -> navigate(TopLevelCategory.Tools, "home")
             "keymapper" -> navigate(TopLevelCategory.Tools, "keymapper")
             "appvolume" -> navigate(TopLevelCategory.Tools, "appvolume")
-            "qgo" -> navigate(TopLevelCategory.Tools, "qgo")
+            "qgo", "qgo_hub", "optimizer" -> navigate(TopLevelCategory.Overview, "qgo_hub")
+            "omniguard", "omniguard_hub" -> {
+                backgroundServiceTab = 0
+                navigate(TopLevelCategory.Overview, "omniguard_hub")
+            }
+            "startup" -> {
+                navigate(TopLevelCategory.Overview, "apps")
+            }
+            "accessibility" -> {
+                navigate(TopLevelCategory.Overview, "accessibility")
+            }
+            "cleaner" -> navigate(TopLevelCategory.Overview, "cleaner")
+            "spacelens" -> navigate(TopLevelCategory.Overview, "spacelens")
             "phonecast" -> navigate(TopLevelCategory.Tools, "phonecast")
             "install", "installerx", "shizuku", "files" -> navigate(TopLevelCategory.Tools, "home")
             "apps", "launcher" -> navigate(TopLevelCategory.Overview, "apps")
+            "status" -> navigate(TopLevelCategory.Overview, "status")
             "usage" -> navigate(TopLevelCategory.Overview, "usage")
             "performance", "monitor" -> navigate(TopLevelCategory.Overview, "monitor")
             "benchmark" -> navigate(TopLevelCategory.Overview, "benchmark")
             "report" -> navigate(TopLevelCategory.Overview, "report")
-            "optimizer" -> navigate(TopLevelCategory.Tools, "qgo")
             else -> select(TopLevelCategory.byId(categoryId))
         }
     }

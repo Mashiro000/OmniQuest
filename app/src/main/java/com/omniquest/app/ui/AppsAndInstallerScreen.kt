@@ -21,26 +21,36 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +67,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,7 +132,11 @@ fun AppsAndInstallerScreen(vm: OmniQuestViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AppManagerContent(vm: OmniQuestViewModel) {
+internal fun AppManagerContent(
+    vm: OmniQuestViewModel,
+    embeddedMasterDetail: Boolean = false,
+    onBack: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val apps by vm.apps.collectAsState()
     val loading by vm.appsLoading.collectAsState()
@@ -137,6 +153,7 @@ internal fun AppManagerContent(vm: OmniQuestViewModel) {
     var query by remember { mutableStateOf("") }
     var mainTab by remember { mutableIntStateOf(0) } // 0:全部 1:VR·MR 2:2D 3:收藏 4:系统
     var sourceFilter by remember { mutableIntStateOf(0) } // 0:全部来源 1:官方 2:第三方 3:未知 4:高频
+    var sortMode by remember { mutableIntStateOf(0) } // 0:名称 1:大小 2:高频
     var selectedApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var permissionApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var confirmUninstall by remember { mutableStateOf<InstalledAppInfo?>(null) }
@@ -144,10 +161,12 @@ internal fun AppManagerContent(vm: OmniQuestViewModel) {
     val userApps = remember(apps) { apps.filter { !it.isSystemApp } }
     val vrCount = remember(userApps) { userApps.count { it.displayType == AppDisplayType.VR } }
     val mrCount = remember(userApps) { userApps.count { it.displayType == AppDisplayType.MR } }
+    val flat2dCount = remember(userApps) { userApps.count { it.displayType == AppDisplayType.FLAT_2D } }
+    val systemCount = remember(apps) { apps.count { it.isSystemApp } }
     val optimizedCount = remember(userApps) { userApps.count { it.boundProfileId != null } }
     val favCount = remember(userApps) { userApps.count { it.isFavorite } }
 
-    val filtered = remember(apps, query, mainTab, sourceFilter) {
+    val filtered = remember(apps, query, mainTab, sourceFilter, sortMode) {
         apps.filter { app ->
             val matchMain = when (mainTab) {
                 0 -> !app.isSystemApp
@@ -167,96 +186,322 @@ internal fun AppManagerContent(vm: OmniQuestViewModel) {
                 app.effectiveLabel.contains(query, true) ||
                 app.packageName.contains(query, true)
             matchMain && matchSource && matchQuery
+        }.let { list ->
+            when (sortMode) {
+                1 -> list.sortedByDescending { it.apkSizeBytes }
+                2 -> list.sortedWith(compareByDescending<InstalledAppInfo> { it.launchCount }.thenByDescending { it.totalUsageMs })
+                else -> list.sortedBy { it.effectiveLabel.lowercase() }
+            }
         }
     }
 
-    VisionContentList {
-        item(key = "apps_hero") {
-            VisionHeroStatusCard(
-                icon = Icons.Rounded.Apps,
-                accent = VisionTokens.Blue,
-                title = "已安装 ${userApps.size} 个应用",
-                badgeText = if (loading) "扫描中" else "共 ${apps.size}",
-                subtitle = "VR $vrCount · MR $mrCount · 已优化 $optimizedCount · 收藏 $favCount",
-                trailing = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        VisionGlassActionButton(
-                            label = "全局权限",
-                            style = VisionButtonStyle.Secondary,
-                            icon = Icons.Rounded.Security,
-                            onClick = { openToolWindow(context, "appops") }
+    if (embeddedMasterDetail) {
+        val navItems = remember(userApps.size, vrCount, mrCount, flat2dCount, favCount, systemCount) {
+            listOf(
+                MasterDetailNavItem("0", "全部应用", Icons.Rounded.Apps, "${userApps.size}"),
+                MasterDetailNavItem("1", "VR · MR", Icons.Rounded.SportsEsports, "${vrCount + mrCount}"),
+                MasterDetailNavItem("2", "2D 应用", Icons.Rounded.Layers, "$flat2dCount"),
+                MasterDetailNavItem("3", "我的收藏", Icons.Rounded.Star, if (favCount > 0) "$favCount" else ""),
+                MasterDetailNavItem("4", "系统组件", Icons.Rounded.Memory, "$systemCount"),
+                MasterDetailNavItem("5", "自启动管理", Icons.Rounded.PowerSettingsNew, "")
+            )
+        }
+        val tabMeta = when (mainTab) {
+            1 -> "VR · MR 应用" to "原生头显游戏与混合现实应用，支持画质联动与一键启动。"
+            2 -> "2D 应用" to "侧载工具与日常 2D 空间应用，支持权限管理与提取 APK。"
+            3 -> "我的收藏" to "已标星置顶的常用应用列表。"
+            4 -> "系统组件" to "Horizon OS 内置组件与系统服务，操作前请谨慎确认。"
+            else -> "全部应用" to "共 ${userApps.size} 个用户应用 · VR $vrCount · MR $mrCount · 已优化 $optimizedCount"
+        }
+        val sourceLabels = listOf("全部来源", "官方", "第三方", "未知", "高频")
+
+        SpatialMasterDetailShell(
+            sectionTitle = when {
+                selectedApp != null -> selectedApp!!.effectiveLabel
+                mainTab == 5 -> "自启动管理"
+                else -> "应用管理"
+            },
+            backLabel = if (selectedApp != null) "返回列表" else "返回",
+            onBack = {
+                if (selectedApp != null) selectedApp = null
+                else onBack?.invoke()
+            },
+            topBarTrailing = {
+                if (mainTab == 5) {
+                    // Self-contained header controls inside AppManagerStartupPane
+                } else if (selectedApp == null) {
+                    Row(
+                        modifier = Modifier
+                            .width(176.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.White.copy(alpha = 0.09f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.54f),
+                            modifier = Modifier.size(14.dp)
                         )
-                        VisionCircleGlassButton(contentDescription = "刷新应用列表", onClick = { vm.refreshApps() }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(19.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (query.isEmpty()) {
+                                Text("搜索应用或包名…", color = Color.White.copy(alpha = 0.42f), fontSize = 12.sp)
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                                cursorBrush = SolidColor(Color.White),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (query.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除",
+                                tint = Color.White.copy(alpha = 0.56f),
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { query = "" }
+                            )
+                        }
+                    }
+                    CleanActionBtn("安装应用") { openToolWindow(context, "installerx") }
+                    CleanActionBtn("全局权限") { openToolWindow(context, "appops") }
+                    CleanActionBtn(if (loading) "刷新中" else "刷新", enabled = !loading) { vm.refreshApps() }
+                } else {
+                    CleanActionBtn("权限控制") { permissionApp = selectedApp }
+                }
+            },
+            navItems = navItems,
+            selectedId = mainTab.toString(),
+            onSelectNav = { id ->
+                selectedApp = null
+                mainTab = id.toIntOrNull() ?: 0
+            }
+        ) {
+            val detail = selectedApp
+            if (mainTab == 5) {
+                AppManagerStartupPane(vm = vm)
+            } else if (detail != null) {
+                AppDetailRightPane(
+                    app = detail,
+                    vm = vm,
+                    profiles = profiles,
+                    modifiedPermCount = modifiedCountByPkg[detail.packageName] ?: 0,
+                    guardedRuleCount = guardedCountByPkg[detail.packageName] ?: 0,
+                    onOpenPermissions = { permissionApp = detail },
+                    onRequestUninstall = {
+                        selectedApp = null
+                        confirmUninstall = detail
+                    },
+                    onSaved = { vm.showNotice("已保存「${detail.effectiveLabel}」设置") },
+                )
+            } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(tabMeta.first, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = tabMeta.second,
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val sortLabels = listOf("按名称", "按大小", "按高频")
+                    Text(
+                        text = "排序：${sortLabels[sortMode]}",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { sortMode = (sortMode + 1) % sortLabels.size }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    sourceLabels.forEachIndexed { idx, label ->
+                        val selected = sourceFilter == idx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                                .clickable { sourceFilter = idx }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else Color.White.copy(alpha = 0.70f),
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                            )
                         }
                     }
                 }
-            )
-        }
 
-        item(key = "apps_controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                QuestTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = "搜索应用",
-                    placeholder = "搜索应用名称或包名…",
-                    shape = QuestTextFieldShape.Pill,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                QuestSegmentedControl(
-                    labels = listOf("全部", "VR·MR", "2D", "收藏", "系统"),
-                    selected = mainTab,
-                    onSelect = { mainTab = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                QuestSegmentedControl(
-                    labels = listOf("全部来源", "官方", "第三方", "未知", "高频"),
-                    selected = sourceFilter,
-                    onSelect = { sourceFilter = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                when {
+                    loading -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("正在扫描已安装应用…", color = Color.White.copy(alpha = 0.60f), fontSize = 13.sp)
+                    }
+
+                    filtered.isEmpty() -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("未找到匹配的应用，请切换分类或清空搜索词", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                    }
+
+                    else -> LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(filtered.size, key = { idx -> filtered[idx].packageName }) { index ->
+                            val app = filtered[index]
+                            SpatialCompactAppRow(
+                                app = app,
+                                showDivider = index < filtered.lastIndex,
+                                onClick = { selectedApp = app },
+                                onLaunch = { vm.launchApp(app) }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "当前显示 ${filtered.size} 项 · 已优化 $optimizedCount 项 · 收藏 $favCount 项",
+                        color = Color.White.copy(alpha = 0.66f),
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "点击应用可查看详情、自启动、权限、备份或卸载",
+                        color = Color.White.copy(alpha = 0.46f),
+                        fontSize = 11.sp
+                    )
+                }
+            }
             }
         }
+    } else {
+        VisionContentList {
+            item(key = "apps_hero") {
+                VisionHeroStatusCard(
+                    icon = Icons.Rounded.Apps,
+                    accent = VisionTokens.Blue,
+                    title = "已安装 ${userApps.size} 个应用",
+                    badgeText = if (loading) "扫描中" else "共 ${apps.size}",
+                    subtitle = "VR $vrCount · MR $mrCount · 已优化 $optimizedCount · 收藏 $favCount",
+                    trailing = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            VisionGlassActionButton(
+                                label = "安装应用",
+                                style = VisionButtonStyle.Secondary,
+                                icon = Icons.Rounded.InstallMobile,
+                                onClick = { openToolWindow(context, "installerx") }
+                            )
+                            VisionGlassActionButton(
+                                label = "全局权限",
+                                style = VisionButtonStyle.Secondary,
+                                icon = Icons.Rounded.Security,
+                                onClick = { openToolWindow(context, "appops") }
+                            )
+                            VisionCircleGlassButton(contentDescription = "刷新应用列表", onClick = { vm.refreshApps() }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = VisionTokens.TextPrimary, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                )
+            }
 
-        when {
-            loading -> item(key = "apps_loading") {
-                VisionGroup {
-                    VisionRow(
-                        title = "正在扫描已安装应用…",
-                        subtitle = "读取 Manifest 显示类型与权限元数据",
-                        icon = Icons.Rounded.Apps,
-                        iconTint = VisionTokens.Blue
+            item(key = "apps_controls") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    QuestTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = "搜索应用",
+                        placeholder = "搜索应用名称或包名…",
+                        shape = QuestTextFieldShape.Pill,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    QuestSegmentedControl(
+                        labels = listOf("全部", "VR·MR", "2D", "收藏", "系统"),
+                        selected = mainTab,
+                        onSelect = { mainTab = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    QuestSegmentedControl(
+                        labels = listOf("全部来源", "官方", "第三方", "未知", "高频"),
+                        selected = sourceFilter,
+                        onSelect = { sourceFilter = it },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            filtered.isEmpty() -> item(key = "apps_empty") {
-                VisionGroup {
-                    VisionRow(
-                        title = "未找到匹配应用",
-                        subtitle = "尝试调整搜索关键词或切换顶部分类筛选",
-                        icon = Icons.Rounded.Apps,
-                        iconTint = VisionTokens.TextSecondary
-                    )
-                }
-            }
-
-            else -> item(key = "apps_list") {
-                VisionGroup(title = "应用列表 (${filtered.size})") {
-                    filtered.forEachIndexed { index, app ->
-                        VisionAppRow(
-                            app = app,
-                            showDivider = index < filtered.lastIndex,
-                            onClick = { selectedApp = app },
-                            onLaunch = { vm.launchApp(app) }
+            when {
+                loading -> item(key = "apps_loading") {
+                    VisionGroup {
+                        VisionRow(
+                            title = "正在扫描已安装应用…",
+                            subtitle = "读取 Manifest 显示类型与权限元数据",
+                            icon = Icons.Rounded.Apps,
+                            iconTint = VisionTokens.Blue
                         )
+                    }
+                }
+
+                filtered.isEmpty() -> item(key = "apps_empty") {
+                    VisionGroup {
+                        VisionRow(
+                            title = "未找到匹配应用",
+                            subtitle = "尝试调整搜索关键词或切换顶部分类筛选",
+                            icon = Icons.Rounded.Apps,
+                            iconTint = VisionTokens.TextSecondary
+                        )
+                    }
+                }
+
+                else -> item(key = "apps_list") {
+                    VisionGroup(title = "应用列表 (${filtered.size})") {
+                        filtered.forEachIndexed { index, app ->
+                            VisionAppRow(
+                                app = app,
+                                showDivider = index < filtered.lastIndex,
+                                onClick = { selectedApp = app },
+                                onLaunch = { vm.launchApp(app) }
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
+    if (!embeddedMasterDetail) {
     selectedApp?.let { app ->
         var customName by remember(app.packageName) { mutableStateOf(app.customLabel.orEmpty()) }
         var group by remember(app.packageName) { mutableStateOf(app.groupName) }
@@ -344,12 +589,15 @@ internal fun AppManagerContent(vm: OmniQuestViewModel) {
                             label = "画质优化",
                             size = QuestButtonSize.Small,
                             leadingIcon = { tint -> Icon(Icons.Rounded.Speed, null, tint = tint, modifier = Modifier.size(15.dp)) },
-                            onClick = { selectedApp = null; openToolWindow(context, "qgo") }
+                            onClick = {
+                                selectedApp = null
+                                com.omniquest.app.nav.QuestNavState.navigate(com.omniquest.app.nav.TopLevelCategory.Overview, "qgo_hub")
+                            }
                         )
                         QuestButton(
                             label = "独立音量",
                             size = QuestButtonSize.Small,
-                            leadingIcon = { tint -> Icon(Icons.Rounded.VolumeUp, null, tint = tint, modifier = Modifier.size(15.dp)) },
+                            leadingIcon = { tint -> Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = tint, modifier = Modifier.size(15.dp)) },
                             onClick = { selectedApp = null; openToolWindow(context, "appvolume") }
                         )
                         QuestButton(
@@ -397,6 +645,7 @@ internal fun AppManagerContent(vm: OmniQuestViewModel) {
             }
         }
     }
+    }
 
     permissionApp?.let { app ->
         AppOpsQuickControlDialog(
@@ -431,6 +680,129 @@ internal fun AppManagerContent(vm: OmniQuestViewModel) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SpatialCompactAppRow(
+    app: InstalledAppInfo,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onLaunch: () -> Unit
+) {
+    val context = LocalContext.current
+    val icon by produceState<Drawable?>(null, app.packageName, app.updatedTimeMs) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { context.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
+        }
+    }
+    val metaText = remember(app) {
+        buildString {
+            append(app.displayType.label)
+            if (app.originCategory != AppOriginCategory.OFFICIAL) {
+                append(" · ")
+                append(app.originCategory.label)
+            }
+            if (app.inDock) append(" · Dock")
+            if (app.isFavorite) append(" · 已收藏")
+            if (!app.isEnabled) append(" · 已停用")
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color.White.copy(alpha = 0.09f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (icon != null) {
+                    AsyncImage(
+                        model = icon,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Apps,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = app.effectiveLabel,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = metaText,
+                    color = Color.White.copy(alpha = 0.52f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (app.boundProfileId != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xFF34D399).copy(alpha = 0.16f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text("已优化", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            Text(
+                text = formatSize(app.apkSizeBytes),
+                color = Color.White.copy(alpha = 0.74f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .clickable(onClick = onLaunch),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "启动 ${app.effectiveLabel}",
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.42f),
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

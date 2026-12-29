@@ -358,6 +358,78 @@ class SpatialAppBridgeService : Service() {
                         val badState = session.state.first { it.error != null }
                         error(badState.error ?: "手机推流已中断")
                     }
+                    Spatial.QUEST_STEREO -> {
+                        val surface = data.getParcelable(Spatial.SURFACE, Surface::class.java)
+                            ?.takeIf { it.isValid } ?: error("立体面板 Surface 不可用")
+                        val pkg = data.getString(Spatial.PACKAGE).orEmpty()
+                        val act = data.getString(Spatial.ACTIVITY).orEmpty()
+                        val component = resolveSecondaryActivity(data)
+                        slot.surface = surface
+                        slot.hostedPackage = pkg
+                        slot.width = VirtualAppSessionManager.DEFAULT_WIDTH
+                        slot.height = VirtualAppSessionManager.DEFAULT_HEIGHT
+                        val pipeline = OffscreenStereoPipeline(
+                            context = applicationContext,
+                            outputSurface = surface,
+                            perEyeWidth = slot.width,
+                            perEyeHeight = slot.height,
+                            onInputSurfaceReady = { inputSurface ->
+                                scope.launch {
+                                    runCatching {
+                                        val vd = checkNotNull(
+                                            displayManager.createVirtualDisplay(
+                                                "OmniSpace stereo $token",
+                                                slot.width,
+                                                slot.height,
+                                                VirtualAppSessionManager.DEFAULT_DPI,
+                                                inputSurface,
+                                                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                                                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                                                    (1 shl 8),
+                                            ),
+                                        ) { "无法创建立体虚拟显示器" }
+                                        slot.virtualDisplay = vd
+                                        val id = vd.display.displayId
+                                        slot.display = id
+                                        runCatching {
+                                            shell(
+                                                "wm set-ignore-orientation-request -d $id true; " +
+                                                    "wm fixed-to-user-rotation -d $id enabled; " +
+                                                    "wm size -d $id ${slot.width}x${slot.height}",
+                                            )
+                                        }
+                                        val preStacks = runCatching { shell("am stack list") }.getOrDefault("")
+                                        if (preStacks.split(Regex("(?m)(?=^RootTask )")).any { root ->
+                                                val hdr = root.lineSequence().firstOrNull().orEmpty()
+                                                !Regex("displayId=$id\\b").containsMatchIn(hdr) &&
+                                                    Regex("(?:^|[ {])${Regex.escape(pkg)}/").containsMatchIn(root)
+                                            }
+                                        ) {
+                                            runCatching { shell("am force-stop $pkg") }
+                                        }
+                                        shell(
+                                            "am start -W --display $id --windowingMode 1 -f 0x18080000 " +
+                                                "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
+                                                "-n ${component.flattenToShortString()}",
+                                        )
+                                        android.util.Log.i(TAG, "True stereo Quest app $pkg/$act on display $id")
+                                    }.onFailure { err ->
+                                        runCatching {
+                                            reply?.send(Message.obtain(null, Spatial.FAILED).apply {
+                                                this.data = Bundle().apply {
+                                                    putString(Spatial.SLOT, token)
+                                                    putString(Spatial.ERROR, err.message?.take(180) ?: "立体应用启动失败")
+                                                }
+                                            })
+                                        }
+                                        close(token)
+                                    }
+                                }
+                            },
+                        )
+                        slot.stereoPipeline = pipeline
+                        pipeline.start()
+                    }
                     Spatial.QUEST -> {
                         val id = data.getInt(Spatial.DISPLAY, Display.INVALID_DISPLAY)
                         check(isOwnedDisplay(id)) { "空间虚拟显示器不可用" }
@@ -453,6 +525,14 @@ class SpatialAppBridgeService : Service() {
     }
 
     private fun command(slot: Slot, data: Bundle) {
+        if (data.getString(Spatial.COMMAND_NAME) == Spatial.CMD_STEREO) {
+            val enabled = data.getInt(Spatial.VALUE, 0) != 0
+            slot.stereoPipeline?.let { pipeline ->
+                if (enabled) pipeline.ensureModelLoaded()
+                pipeline.stereoEnabled = enabled
+            }
+            return
+        }
         val session = slot.phone ?: return
         val state = session.state.value
         when (data.getString(Spatial.COMMAND_NAME)) {
@@ -503,7 +583,7 @@ class SpatialAppBridgeService : Service() {
             }
             return
         }
-        if (!isOwnedDisplay(slot.display)) return
+        if (!isOwnedDisplay(slot.display) && slot.stereoPipeline == null) return
         val now = SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) slot.downTime = now
         if (slot.downTime == 0L) return
@@ -515,7 +595,7 @@ class SpatialAppBridgeService : Service() {
         if (previous?.isActive == true && action == MotionEvent.ACTION_MOVE) return
         slot.touchJob = scope.launch {
             previous?.join()
-            if (!isOwnedDisplay(slot.display)) return@launch
+            if (!isOwnedDisplay(slot.display) && slot.stereoPipeline == null) return@launch
             withContext(Dispatchers.IO) {
                 if (!injectTouch(slot.display, action, downTime, px, py)) {
                     val phase = when (action) {
@@ -553,6 +633,19 @@ class SpatialAppBridgeService : Service() {
         slot.job?.cancel()
         slot.stateJob?.cancel()
         slot.touchJob?.cancel()
+        val hostedPkg = slot.hostedPackage
+        val vd = slot.virtualDisplay
+        slot.virtualDisplay = null
+        slot.stereoPipeline?.release()
+        slot.stereoPipeline = null
+        if (hostedPkg.isNotBlank()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { shell("am force-stop $hostedPkg") }
+                runCatching { vd?.release() }
+            }
+        } else {
+            runCatching { vd?.release() }
+        }
         slot.phone?.let { session ->
             session.attachSurface(null)
             container.phoneCast.closeSession(session.sessionId)
@@ -566,6 +659,9 @@ class SpatialAppBridgeService : Service() {
         var stateJob: Job? = null
         var phone: ScrcpySession? = null
         var surface: Surface? = null
+        var stereoPipeline: OffscreenStereoPipeline? = null
+        var virtualDisplay: android.hardware.display.VirtualDisplay? = null
+        var hostedPackage: String = ""
         var display = Display.INVALID_DISPLAY
         var width = 0
         var height = 0

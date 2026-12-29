@@ -1,0 +1,11 @@
+build/
+macos/.build/
+macos/dist/
+windows/bin/
+windows/obj/
+resources/adb/
+resources/icons/
+resources/NOTICE.txt
+downloads/*.app/
+
+/Archive.noindex/

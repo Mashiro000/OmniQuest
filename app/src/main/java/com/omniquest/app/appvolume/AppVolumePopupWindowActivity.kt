@@ -328,9 +328,11 @@ class AppVolumePopupWindowActivity : ComponentActivity() {
     companion object {
         private const val SYSTEM_ROW_KEY = "__system_media__"
 
-        @Volatile
-        var isPopupVisible: Boolean = false
-            private set
+        private val visibility = MutableStateFlow(false)
+        internal val popupVisibility: kotlinx.coroutines.flow.StateFlow<Boolean> = visibility
+        var isPopupVisible: Boolean
+            get() = visibility.value
+            private set(value) { visibility.value = value }
 
         @Volatile
         private var activeRef: WeakReference<AppVolumePopupWindowActivity>? = null

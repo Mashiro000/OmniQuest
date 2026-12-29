@@ -105,6 +105,9 @@ class OmniFileInfoWindowActivity : ComponentActivity() {
 
             val file = remember(filePath) { File(filePath) }
             val entry = remember(filePath, config.fileTags) {
+                if (filePath.onPhone()) return@remember OmniFileEntry(filePath,file.name,intent.getBooleanExtra("dir",false),
+                    intent.getLongExtra("size",0),intent.getLongExtra("time",0),intent.getIntExtra("count",0),
+                    file.extension.lowercase(),intent.getStringExtra("kind").orEmpty())
                 val isDir = file.isDirectory
                 val ext = if (isDir) "" else file.extension.lowercase()
                 val childCount = if (isDir) {
@@ -160,7 +163,8 @@ class OmniFileInfoWindowActivity : ComponentActivity() {
                         onClose = { finishAndRemoveTask() },
                         onOpen = {
                             if (entry.isApkPackage) {
-                                container.installerX.launchInstallerWithPaths(listOf(entry.path))
+                                if(entry.path.onPhone()) com.omniquest.app.phonecast.startImport(this@OmniFileInfoWindowActivity,apk=entry.path.remotePath())
+                                else container.installerX.launchInstallerWithPaths(listOf(entry.path))
                             } else {
                                 copyPath(entry.path)
                             }
@@ -186,6 +190,11 @@ class OmniFileInfoWindowActivity : ComponentActivity() {
         fun open(context: Context, entry: OmniFileEntry) {
             val intent = Intent(context, OmniFileInfoWindowActivity::class.java).apply {
                 putExtra(EXTRA_FILE_PATH, entry.path)
+                putExtra("dir",entry.isDirectory)
+                putExtra("size",entry.sizeBytes)
+                putExtra("time",entry.lastModifiedMs)
+                putExtra("count",entry.childCount)
+                putExtra("kind",entry.kindLabel)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
             }
             context.startActivity(intent)

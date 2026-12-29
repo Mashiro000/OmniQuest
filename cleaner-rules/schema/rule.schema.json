@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OmniQuest Declarative Cleaner Rule Pack",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "version",
+    "updatedAt",
+    "rules"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "changelog": {
+      "type": "string"
+    },
+    "minSchemaVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "root",
+          "risk"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "category": {
+            "enum": [
+              "APP_CACHE",
+              "SYSTEM_JUNK",
+              "TEMP_FILES",
+              "LOG_JUNK",
+              "TRANSFER_RESIDUE",
+              "QUEST_JUNK",
+              "EMPTY_ITEMS",
+              "UNINSTALL_RESIDUE",
+              "INSTALLER_JUNK",
+              "UNKNOWN_FILES",
+              "THUMBNAIL_CACHE"
+            ]
+          },
+          "root": {
+            "enum": [
+              "APP_DATA_CACHE",
+              "APP_DATA",
+              "SHARED_STORAGE",
+              "SHARED",
+              "SHARED_DOWNLOAD",
+              "OMNILINK_IMPORTED_APPS",
+              "ANDROID_DATA_OBB"
+            ]
+          },
+          "risk": {
+            "enum": [
+              "SAFE",
+              "REVIEW",
+              "ANALYZE"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "author": {
+            "type": "string"
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excludes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultSelected": {
+            "type": "boolean"
+          },
+          "recoverable": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "match": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "packageNames": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "pathContains": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "extensions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "namePatterns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "minSizeBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minAgeHours": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "underDirNames": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "pathGlob": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "excludeGlobs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "maxSizeBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "ownership": {
+                "enum": [
+                  "INSTALLED",
+                  "UNINSTALLED",
+                  "ANY"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

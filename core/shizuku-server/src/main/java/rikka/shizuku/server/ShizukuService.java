@@ -524,6 +524,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             Bundle extra = new Bundle();
             extra.putParcelable("moe.shizuku.privileged.api.intent.extra.BINDER", new BinderContainer(binder));
 
+            if (packageName.equals(MANAGER_APPLICATION_ID)) {
+                extra.putBoolean("omniquest.desktop", Boolean.getBoolean("omniquest.desktop"));
+            }
             String method = packageName.equals(MANAGER_APPLICATION_ID) ? "sendEmbeddedBinder" : "sendBinder";
             Bundle reply = IContentProviderUtils.callCompat(provider, null, name, method, null, extra);
             if (reply != null) {

@@ -39,6 +39,24 @@ import com.omniquest.core.designsystem.OmniQuestSpatialTheme
 import dev.questui.configureQuestGlass
 
 internal fun openToolWindow(context: Context, tool: String) {
+    if (tool == "controlcenter") {
+        context.startActivity(
+            Intent(context, com.omniquest.app.homescreen.ControlCenterWindow::class.java)
+                .setData(Uri.parse("omniquest://home/control-center"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+        )
+        return
+    }
+    if (tool == "qgo" || tool == "omniguard") {
+        val screen = if (tool == "qgo") "qgo_hub" else "omniguard_hub"
+        com.omniquest.app.nav.QuestNavState.navigate(com.omniquest.app.nav.TopLevelCategory.Overview, screen)
+        context.startActivity(
+            Intent(context, com.omniquest.app.MainActivity::class.java)
+                .putExtra(com.omniquest.app.MainActivity.EXTRA_SCREEN, screen)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        )
+        return
+    }
     val activity = when (tool) {
         "homescreen" -> com.omniquest.app.homescreen.HomeScreenWindow::class.java
         "shizuku" -> ShizukuMainWindow::class.java
@@ -46,11 +64,10 @@ internal fun openToolWindow(context: Context, tool: String) {
         "appops" -> dev.izumi.appopsnext.MainActivity::class.java
         "keymapper" -> KeyMapperMainWindow::class.java
         "accessibility" -> AccessibilityManagerMainWindow::class.java
-        "omniguard" -> OmniGuardMainWindow::class.java
         "appvolume" -> AppVolumeMainWindow::class.java
         "omnifiles" -> OmniFilesMainWindow::class.java
-        "qgo" -> OptimizerMainWindow::class.java
         "phonecast" -> PhoneCastMainWindow::class.java
+        "keyboard" -> KeyboardMainWindow::class.java
         "licenses" -> OpenSourceLicensesWindow::class.java
         else -> InstallerXMainWindow::class.java
     }
@@ -128,6 +145,15 @@ class InstallerXMainWindow : SpatialToolActivity() {
 }
 
 class KeyMapperMainWindow : SpatialToolActivity() {
+    companion object {
+        const val SETUP_CONTROL_CENTER = "setup_control_center"
+    }
+
+    override fun onPause() {
+        vm.container.keyMapper.stopRecordingKey()
+        super.onPause()
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (vm.container.keyMapper.handleActivityKeyEvent(event)) {
             return true
@@ -143,7 +169,7 @@ class KeyMapperMainWindow : SpatialToolActivity() {
     }
 
     @Composable
-    override fun ToolContent() = com.omniquest.app.keymapper.KeyMapperScreen(vm)
+    override fun ToolContent() = com.omniquest.app.keymapper.KeyMapperScreen(vm, intent.getBooleanExtra(SETUP_CONTROL_CENTER, false))
 }
 
 class AppVolumeMainWindow : SpatialToolActivity() {
@@ -156,22 +182,20 @@ class AccessibilityManagerMainWindow : SpatialToolActivity() {
     override fun ToolContent() = com.omniquest.app.accessibility.AccessibilityManagerScreen(vm)
 }
 
-class OmniGuardMainWindow : SpatialToolActivity() {
-    @Composable
-    override fun ToolContent() = com.omniquest.app.omniguard.OmniGuardScreen(vm)
-}
-
 class OmniFilesMainWindow : SpatialToolActivity() {
     override val wrapWithQuestTheme = true
     override val enableSystemWindowBlur = true
 
     @Composable
-    override fun ToolContent() = com.omniquest.app.omnifiles.OmniFilesScreen()
+    override fun ToolContent() = com.omniquest.app.omnifiles.OmniFilesScreen(initialFolder = intent.getStringExtra("cleaner.folder"))
 }
 
-class OptimizerMainWindow : SpatialToolActivity() {
+class KeyboardMainWindow : SpatialToolActivity() {
+    override val wrapWithQuestTheme = true
+    override val enableSystemWindowBlur = true
+
     @Composable
-    override fun ToolContent() = com.omniquest.app.qgo.QgoScreen(vm)
+    override fun ToolContent() = com.omniquest.app.ime.OmniQuestKeyboardToolScreen()
 }
 
 class PhoneCastMainWindow : SpatialToolActivity() {

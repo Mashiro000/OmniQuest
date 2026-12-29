@@ -63,6 +63,7 @@ data class PhoneDeviceRecord(
     val host: String,
     val port: Int = 5555,
     val mDnsServiceName: String = "",
+    val pairedTcpIdentity: Boolean = false,
     val pinnedTcpIp5555: Boolean = false,
     val autoConnect: Boolean = true,
     val lastConnectedMs: Long = System.currentTimeMillis()
@@ -167,13 +168,17 @@ data class PhoneCastConfig(
     val notificationForwardEnabled: Boolean = true,
     val otpAutoExtractEnabled: Boolean = true,
     val keepContentOnWindowClose: Boolean = true, // vd_destroy_content=false
+    val turnScreenOffOnConnect: Boolean = true,
     val turnScreenOffOnMirror: Boolean = true,
+    val mutePhoneOnMirrorClose: Boolean = false,
     val stayAwakeWhileConnected: Boolean = true,
     val lockPhoneOnDisconnect: Boolean = false,
     val linkOmniBoostAutoThrottle: Boolean = true,
     val cameraFacing: String = "back", // "back" or "front"
+    val savedUnlockPassword: String = "",
 
     // 持久化数据
+    val pendingPairedHost: String? = null,
     val savedDevices: List<PhoneDeviceRecord> = emptyList(),
     val pinnedAppPackages: Set<String> = emptySet(),
     val appProfiles: Map<String, PhoneAppWindowProfile> = emptyMap(),

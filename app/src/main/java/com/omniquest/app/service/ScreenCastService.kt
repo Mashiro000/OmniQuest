@@ -169,19 +169,85 @@ class ScreenCastService : Service() {
 }
 
 class BootReceiver : BroadcastReceiver() {
+    companion object {
+        private const val BOOT_NOTIFY_CHANNEL = "omniquest_boot_launch"
+        private const val BOOT_NOTIFY_ID = 1009
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val action = intent.action
+        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+        val userManager = context.getSystemService(android.os.UserManager::class.java)
+        if (userManager != null && !userManager.isUserUnlocked) return
+
         val app = context.applicationContext as? OmniQuestApplication ?: return
+        val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            val settings = app.container.settingsRepository.settingsFlow.first()
-            if (settings.bootAutoStart) {
+            try {
+                val settings = app.container.settingsRepository.settingsFlow.first()
+                val mode = settings.effectiveBootLaunchMode()
+                if (mode == com.omniquest.core.model.BootLaunchMode.OFF) return@launch
+
                 val svc = Intent(context, OmniDaemonService::class.java)
+                    .putExtra(OmniDaemonService.EXTRA_BOOT_WAKE, true)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(svc)
                 } else {
                     context.startService(svc)
                 }
+
+                if (mode == com.omniquest.core.model.BootLaunchMode.OPEN_MAIN_WINDOW) {
+                    launchMainWindowWithBalFallback(context, app)
+                }
+            } finally {
+                pendingResult.finish()
             }
         }
+    }
+
+    private suspend fun launchMainWindowWithBalFallback(context: Context, app: OmniQuestApplication) {
+        val mainIntent = Intent(context, com.omniquest.app.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val canOverlay = android.provider.Settings.canDrawOverlays(context)
+        val a11yConnected = runCatching { app.container.keyMapper.runtimeState.value.serviceConnected }.getOrDefault(false)
+        if (canOverlay || a11yConnected) {
+            val started = runCatching { context.startActivity(mainIntent); true }.getOrDefault(false)
+            if (started) return
+        }
+        if (app.container.shizuku.status.value.connected) {
+            val res = app.container.shizuku.runShell(
+                "am start -n ${context.packageName}/${com.omniquest.app.MainActivity::class.java.name}"
+            )
+            if (res.isSuccess) return
+        }
+        postBootLaunchNotification(context, mainIntent)
+    }
+
+    private fun postBootLaunchNotification(context: Context, mainIntent: Intent) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                BOOT_NOTIFY_CHANNEL,
+                "OmniQuest 开机启动",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(ch)
+        }
+        val pi = android.app.PendingIntent.getActivity(
+            context,
+            BOOT_NOTIFY_ID,
+            mainIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, BOOT_NOTIFY_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("OmniQuest 已就绪")
+            .setContentText("点击打开 OmniQuest 主窗口（授予悬浮窗或无障碍权限可开机自动弹出）")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(BOOT_NOTIFY_ID, notif)
     }
 }

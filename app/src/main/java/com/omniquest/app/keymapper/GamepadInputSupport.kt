@@ -190,6 +190,8 @@ internal class GeteventGamepadParser {
         private val whitespaceRegex = Regex("\\s+")
 
         fun evKeyToAndroidKeyCode(name: String): Int? = when (name) {
+            "KEY_VOLUMEUP" -> KeyEvent.KEYCODE_VOLUME_UP
+            "KEY_VOLUMEDOWN" -> KeyEvent.KEYCODE_VOLUME_DOWN
             "BTN_SOUTH", "BTN_A" -> KeyEvent.KEYCODE_BUTTON_A
             "BTN_EAST", "BTN_B" -> KeyEvent.KEYCODE_BUTTON_B
             "BTN_C" -> KeyEvent.KEYCODE_BUTTON_C

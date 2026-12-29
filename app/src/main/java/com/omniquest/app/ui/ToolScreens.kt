@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Devices
@@ -22,13 +23,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.BlurOn
-import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Palette
-import com.omniquest.app.ime.launchKeyboardPreviewWindow
-import com.omniquest.app.ime.openAndroidKeyboardSettings
-import com.omniquest.app.ime.showSystemInputMethodPicker
-import dev.questui.QuestImeLicensesButton
-import dev.questui.QuestTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -222,7 +217,13 @@ fun SettingsScreen(vm: OmniQuestViewModel, selectedCategory: String = "appearanc
             val tableInset = ((maxWidth - SpatialDims.SidebarWidth) * 0.094f).coerceIn(24.dp, 84.dp)
             val currentLabel = settingsCategories.firstOrNull { it.id == category }?.label ?: "设置"
             Row(Modifier.fillMaxSize()) {
-                SpatialCategorySidebar("设置", settingsCategories, category, selectCategory)
+                SpatialCategorySidebar(
+                    title = "设置",
+                    items = settingsCategories,
+                    selectedId = category,
+                    onSelect = selectCategory,
+                    seamless = false
+                )
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     Box(
                         Modifier
@@ -266,7 +267,7 @@ fun SettingsScreen(vm: OmniQuestViewModel, selectedCategory: String = "appearanc
 }
 
 @Composable
-private fun GlassOpacitySlider(title: String, savedValue: Float, onCommit: (Float) -> Unit) {
+private fun GlassPercentSlider(title: String, savedValue: Float, onCommit: (Float) -> Unit) {
     var draft by remember { mutableStateOf(savedValue) }
     var dragging by remember { mutableStateOf(false) }
     LaunchedEffect(savedValue, dragging) {
@@ -283,7 +284,7 @@ private fun GlassOpacitySlider(title: String, savedValue: Float, onCommit: (Floa
         },
         onValueChangeFinished = {
             dragging = false
-            onCommit(draft)
+            onCommit(kotlin.math.round(draft * 100) / 100f)
         }
     )
 }
@@ -322,13 +323,13 @@ private fun AmbientColorSetting(vm: OmniQuestViewModel, enabled: Boolean) {
 internal val settingsCategories = listOf(
     SpatialSidebarItem("appearance", "外观", Icons.Rounded.Palette),
     SpatialSidebarItem("glass", "空间玻璃", Icons.Rounded.BlurOn),
-    SpatialSidebarItem("keyboard", "输入法", Icons.Rounded.Keyboard),
+    SpatialSidebarItem("control_center", "控制中心设置", Icons.Rounded.Tune),
     SpatialSidebarItem("system", "后台与 ADB", Icons.Rounded.Settings),
     SpatialSidebarItem("permission", "权限", Icons.Rounded.Lock),
     SpatialSidebarItem("capability", "功能矩阵", Icons.Rounded.Checklist),
     SpatialSidebarItem("device", "设备参数", Icons.Rounded.Devices),
     SpatialSidebarItem("capture", "截图与录制", Icons.Rounded.Videocam),
-    SpatialSidebarItem("adb", "ADB 连接", Icons.Rounded.Terminal),
+    SpatialSidebarItem("adb", "ADB 与 Shizuku", Icons.Rounded.Terminal),
     SpatialSidebarItem("about", "关于", Icons.Rounded.Info)
 )
 
@@ -342,6 +343,7 @@ private fun SettingsCategoryContent(
     onResetRequest: () -> Unit
 ) {
     when (category) {
+        "control_center" -> { com.omniquest.app.homescreen.ControlCenterSettingsScreen(vm); return }
         "device" -> { com.omniquest.app.ui.category.SystemParamsScreen(vm); return }
         "capture" -> { com.omniquest.app.ui.category.CaptureConfigScreen(vm); return }
         "adb" -> { com.omniquest.app.ui.category.AdbManagerScreen(vm); return }
@@ -372,6 +374,20 @@ private fun SettingsCategoryContent(
                         }
                     )
                     SpatialSettingRow(
+                        title = "设备导航位置",
+                        subtitle = "仅影响「设备」页。顶部导航只显示图标。",
+                        showDivider = true,
+                        trailing = {
+                            SpatialSegmentedPill(
+                                options = listOf("左侧", "顶部"),
+                                selectedIndex = if (s.deviceNavigationOnTop) 1 else 0,
+                                onSelect = { index ->
+                                    vm.updateSettings { it.copy(deviceNavigationOnTop = index == 1) }
+                                }
+                            )
+                        }
+                    )
+                    SpatialSettingRow(
                         title = "动画效果",
                         subtitle = "关闭后不播放悬停缩放与过渡动画",
                         showDivider = true,
@@ -381,6 +397,17 @@ private fun SettingsCategoryContent(
                                 onCheckedChange = { v ->
                                     vm.updateSettings { it.copy(animationsEnabled = v) }
                                 }
+                            )
+                        }
+                    )
+                    SpatialSettingRow(
+                        title = "轻量 3D 图标",
+                        subtitle = "开启后实时渲染玻璃图标，关闭后使用预渲染玻璃图标",
+                        showDivider = true,
+                        trailing = {
+                            XrSwitch(
+                                checked = s.liteGlassIcons,
+                                onCheckedChange = { v -> vm.updateSettings { it.copy(liteGlassIcons = v) } }
                             )
                         }
                     )
@@ -401,13 +428,59 @@ private fun SettingsCategoryContent(
 
             "glass" -> item {
                 SpatialSettingsGroup(title = "玻璃材质") {
-                    GlassOpacitySlider("主窗口不透明度", s.glassOpacity) { opacity ->
+                    GlassPercentSlider("主窗口不透明度（100% 完全遮挡背景）", s.glassOpacity) { opacity ->
                         vm.updateSettings { it.copy(glassOpacity = opacity) }
                     }
-                    GlassOpacitySlider("侧栏不透明度", s.sidebarOpacity) { opacity ->
+                    SpatialSettingRow(
+                        title = "主窗口磨砂",
+                        subtitle = when {
+                            s.lowOverheadMode -> "低开销模式已暂停磨砂，退出后恢复原设置"
+                            !s.mainWindowFrosted -> "已关闭系统磨砂，底色不透明度保持不变"
+                            s.glassOpacity >= 1f -> "当前底色完全遮挡房间，降低主窗口不透明度可看到磨砂背景"
+                            else -> "由 Horizon OS 合成磨砂，调低主窗口不透明度可透出更多背景"
+                        },
+                        showDivider = true,
+                        trailing = {
+                            XrSwitch(checked = s.mainWindowFrosted, onCheckedChange = { enabled ->
+                                vm.updateSettings { it.copy(mainWindowFrosted = enabled) }
+                            })
+                        }
+                    )
+                    GlassPercentSlider("侧栏不透明度", s.sidebarOpacity) { opacity ->
                         vm.updateSettings { it.copy(sidebarOpacity = opacity) }
                     }
                     AmbientColorSetting(vm, s.matchAmbientColor)
+                    SpatialSettingRow(
+                        title = "氛围光场背景",
+                        subtitle = "「设备」页光场亮度独立调节，主窗口不透明度控制底色",
+                        showDivider = true,
+                        trailing = {
+                            XrSwitch(
+                                checked = s.ambientMeshEnabled,
+                                onCheckedChange = { v ->
+                                    vm.updateSettings { it.copy(ambientMeshEnabled = v) }
+                                }
+                            )
+                        }
+                    )
+                    if (s.ambientMeshEnabled) {
+                        SpatialSettingRow(
+                            title = "背景光场亮度",
+                            subtitle = "${(s.ambientMeshBrightness * 100).toInt()}%（仅调节亮度。要遮挡房间背景，请将主窗口不透明度调至 100%）",
+                            showDivider = true,
+                            content = {
+                                SpatialSliderRow(
+                                    title = "光场亮度",
+                                    valueLabel = "${(s.ambientMeshBrightness * 100).toInt()}%",
+                                    value = s.ambientMeshBrightness,
+                                    valueRange = 0.15f..1.0f,
+                                    onValueChange = { v ->
+                                        vm.updateSettings { it.copy(ambientMeshBrightness = v) }
+                                    }
+                                )
+                            }
+                        )
+                    }
                     SpatialSettingRow(
                         title = "导航栏高光描边",
                         subtitle = "默认关闭；开启后侧栏与导航胶囊显示亮度描边，用于亮背景上维持层级",
@@ -421,90 +494,7 @@ private fun SettingsCategoryContent(
                             )
                         }
                     )
-                    SpatialSettingRow(
-                        title = "窗口背景模糊",
-                        subtitle = "房间背景由 Horizon OS 合成。不透明度调节玻璃底色。磨砂半径由头显系统控制。"
-                    )
-                }
-            }
 
-            "keyboard" -> item {
-                val context = LocalContext.current
-                LaunchedEffect(context) {
-                    dev.questui.QuestInputMethodService.warmUpChineseInput(context)
-                }
-                var sampleText by remember { mutableStateOf("") }
-                var settingsUnavailable by remember { mutableStateOf(false) }
-                SpatialSettingsGroup(
-                    title = "OmniQuest 键盘（Quest UI Keyboard）",
-                    description = "启用并切换为「OmniQuest 键盘」后，长按空格键可切换中英文输入（内置 Rime 全拼与词库）。"
-                ) {
-                    SpatialSettingRow(
-                        title = "启用系统输入法",
-                        subtitle = if (settingsUnavailable) {
-                            "请前往 Android 原生设置 → 系统 → 键盘 → 屏幕键盘 中启用「OmniQuest 键盘」"
-                        } else {
-                            "打开系统屏幕键盘管理，勾选启用 OmniQuest 键盘"
-                        },
-                        showDivider = true,
-                        trailing = {
-                            SpatialActionButton(
-                                text = "启用输入法",
-                                compact = true,
-                                onClick = { settingsUnavailable = !openAndroidKeyboardSettings(context) }
-                            )
-                        }
-                    )
-                    SpatialSettingRow(
-                        title = "切换当前输入法",
-                        subtitle = "拉起系统输入法选择器并切换到 OmniQuest 键盘",
-                        showDivider = true,
-                        trailing = {
-                            SpatialActionButton(
-                                text = "切换输入法",
-                                compact = true,
-                                onClick = { showSystemInputMethodPicker(context) }
-                            )
-                        }
-                    )
-                    SpatialSettingRow(
-                        title = "独立键盘窗口预览",
-                        subtitle = "在独立窗口测试当前选中的系统输入法",
-                        showDivider = true,
-                        trailing = {
-                            SpatialActionButton(
-                                text = "打开预览",
-                                compact = true,
-                                onClick = { launchKeyboardPreviewWindow(context) }
-                            )
-                        }
-                    )
-                    SpatialSettingRow(title = "输入测试", showDivider = true) {
-                        QuestTextField(
-                            value = sampleText,
-                            onValueChange = { sampleText = it },
-                            label = "测试输入",
-                            placeholder = "点击此处呼出 OmniQuest 键盘测试输入…",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    SpatialSettingRow(
-                        title = "开源许可证",
-                        subtitle = "查看内置 Rime 引擎、词库及全部第三方开源许可（Sidebar and Table 视图）",
-                        trailing = {
-                            SpatialActionButton(
-                                text = "查看许可证",
-                                compact = true,
-                                onClick = {
-                                    context.startActivity(
-                                        android.content.Intent(context, OpenSourceLicensesWindow::class.java)
-                                            .putExtra(OpenSourceLicensesWindow.EXTRA_INITIAL_CATEGORY, "ime")
-                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-                                    )
-                                }
-                            )
-                        }
-                    )
                 }
             }
 
@@ -516,29 +506,70 @@ private fun SettingsCategoryContent(
                         checked = hudVisible,
                         onCheckedChange = vm::setPerformanceHudVisible
                     )
+                    val ctx = LocalContext.current
+                    val activeBootMode = s.effectiveBootLaunchMode()
+                    val canOverlay = remember(s.bootLaunchMode) {
+                        android.provider.Settings.canDrawOverlays(ctx)
+                    }
+                    val a11yRunning = vm.container.keyMapper.runtimeState.collectAsState().value.serviceConnected
                     SpatialSettingRow(
-                        title = "自动连接 ADB",
-                        subtitle = "启动时尝试连接本机 ADB",
+                        title = "开机启动模式",
+                        subtitle = buildString {
+                            append(activeBootMode.description)
+                            if (activeBootMode == com.omniquest.core.model.BootLaunchMode.OPEN_MAIN_WINDOW &&
+                                !canOverlay && !a11yRunning
+                            ) {
+                                append("（建议授予悬浮窗或开启无障碍服务以稳定弹出主窗口）")
+                            }
+                        },
                         showDivider = true,
-                        trailing = {
-                            XrSwitch(
-                                checked = s.autoConnectAdb,
-                                onCheckedChange = { v ->
-                                    vm.updateSettings { it.copy(autoConnectAdb = v) }
+                        content = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.omniquest.core.model.BootLaunchMode.entries.forEach { mode ->
+                                    val selected = mode == activeBootMode
+                                    SpatialActionButton(
+                                        text = mode.label,
+                                        compact = true,
+                                        accent = if (selected) tokens.accentBlue else null,
+                                        onClick = {
+                                            vm.updateSettings {
+                                                it.copy(
+                                                    bootLaunchMode = mode.code,
+                                                    bootAutoStart = mode != com.omniquest.core.model.BootLaunchMode.OFF
+                                                )
+                                            }
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
                     )
+                    val activeLanding = s.effectiveStartupLandingPage()
                     SpatialSettingRow(
-                        title = "开机自启守护服务",
+                        title = "启动默认页面",
+                        subtitle = "打开 OmniQuest 主窗口后默认停留的页面（当前：${activeLanding.label}）",
                         showDivider = true,
-                        trailing = {
-                            XrSwitch(
-                                checked = s.bootAutoStart,
-                                onCheckedChange = { v ->
-                                    vm.updateSettings { it.copy(bootAutoStart = v) }
+                        content = {
+                            androidx.compose.foundation.layout.FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.omniquest.core.model.StartupLandingPage.entries.forEach { page ->
+                                    val selected = page == activeLanding
+                                    SpatialActionButton(
+                                        text = page.label,
+                                        compact = true,
+                                        accent = if (selected) tokens.accentBlue else null,
+                                        onClick = {
+                                            vm.updateSettings { it.copy(startupLandingPage = page.code) }
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
                     )
                     SpatialSettingRow(
@@ -613,6 +644,16 @@ private fun SettingsCategoryContent(
                         subtitle = "${vm.staticInfo.questModel.displayName} · Android ${vm.staticInfo.androidVersion}",
                         showDivider = true
                     )
+                    (androidx.activity.compose.LocalActivity.current as? com.omniquest.app.MainActivity)?.let { activity ->
+                        SpatialSettingRow(
+                            title = "首次使用引导",
+                            subtitle = "再次查看功能和配置步骤，保留现有设置",
+                            showDivider = true,
+                            trailing = {
+                                SpatialActionButton(text = "重新查看", compact = true, onClick = activity::replayWelcome)
+                            }
+                        )
+                    }
                     val automaticChecks by vm.updateChecker.automaticChecksEnabled.collectAsState()
                     val manualResult by vm.updateChecker.manualResult.collectAsState()
                     val result = manualResult

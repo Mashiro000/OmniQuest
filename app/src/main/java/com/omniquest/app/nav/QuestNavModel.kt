@@ -14,31 +14,32 @@ enum class TopLevelCategory(
     val icon: ImageVector,
     val subNav: List<SubNav>
 ) {
+    Overview(
+        "overview", "设备", Icons.Rounded.SpaceDashboard,
+        listOf(
+            SubNav("device", "智能优化", Icons.Rounded.SpaceDashboard, group = "优化与清理"),
+            SubNav("cleaner", "垃圾清理", Icons.Rounded.CleaningServices, group = "优化与清理"),
+            SubNav("cleaner_tools", "清理工具", Icons.Rounded.Layers, group = "优化与清理"),
+            SubNav("spacelens", "空间透镜", Icons.Rounded.DonutLarge, group = "优化与清理"),
+            SubNav("omniguard_hub", "后台守护", Icons.Rounded.Shield, group = "系统与性能"),
+            SubNav("accessibility", "无障碍管理", Icons.Rounded.AccessibilityNew, group = "系统与性能"),
+            SubNav("qgo_hub", "游戏调校", Icons.Rounded.RocketLaunch, group = "系统与性能"),
+            SubNav("apps", "应用管理", Icons.Rounded.Apps, group = "设备与应用"),
+            SubNav("permissions", "权限管理", Icons.Rounded.Security, group = "设备与应用"),
+            SubNav("status", "设备状态", Icons.Rounded.Info, group = "设备与应用")
+        )
+    ),
     Tools(
         "tools", "工具", Icons.Rounded.Build,
         listOf(
             SubNav("home", "工具", Icons.Rounded.Build),
             SubNav("homescreen", "Omni启动器", Icons.Rounded.Home),
-            SubNav("qgo", "OmniBoost", Icons.Rounded.RocketLaunch),
             SubNav("phonecast", "OmniLink", Icons.Rounded.Smartphone),
             SubNav("keymapper", "", Icons.Rounded.Gamepad, labelRes = com.omniquest.app.R.string.omnikey_name),
             SubNav("accessibility", "无障碍管理", Icons.Rounded.AccessibilityNew),
-            SubNav("omniguard", "智域守护", Icons.Rounded.Shield),
             SubNav("appvolume", "应用音量", Icons.Rounded.GraphicEq),
-            SubNav("omnifiles", "文件管理", Icons.Rounded.Folder)
-        )
-    ),
-    Overview(
-        "overview", "设备", Icons.Rounded.SpaceDashboard,
-        listOf(
-            SubNav("device", "设备概览", Icons.Rounded.Info, group = "设备"),
-            SubNav("status", "设备状态", Icons.Rounded.MonitorHeart, group = "设备"),
-            SubNav("quick", "快捷操作", Icons.Rounded.Bolt, group = "设备"),
-            SubNav("apps", "应用管理", Icons.Rounded.Apps, group = "应用"),
-            SubNav("usage", "使用统计", Icons.Rounded.BarChart, group = "应用"),
-            SubNav("monitor", "实时性能监控", Icons.Rounded.MonitorHeart, group = "监控与测试"),
-            SubNav("benchmark", "性能测试", Icons.Rounded.Speed, group = "监控与测试"),
-            SubNav("report", "性能分析报告", Icons.Rounded.Assessment, group = "监控与测试")
+            SubNav("omnifiles", "文件管理", Icons.Rounded.Folder),
+            SubNav("keyboard", "输入法", Icons.Rounded.Keyboard)
         )
     ),
     Settings(
@@ -48,7 +49,7 @@ enum class TopLevelCategory(
 
     companion object {
         fun byId(id: String?): TopLevelCategory =
-            entries.firstOrNull { it.id == id } ?: Tools
+            entries.firstOrNull { it.id == id } ?: Overview
     }
 }
 

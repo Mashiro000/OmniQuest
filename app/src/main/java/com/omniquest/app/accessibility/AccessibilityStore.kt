@@ -40,6 +40,8 @@ internal class AccessibilityStore(context: Context) {
                 .ifBlank { "OmniQuest 无障碍守护" },
             notifyText = prefs.getString(KEY_NOTIFY_TEXT, "正在守护已锁定的无障碍服务").orEmpty()
                 .ifBlank { "正在守护已锁定的无障碍服务" },
+            windowCompatibility = prefs.getBoolean("window_compatibility", false),
+            gestureSnapshot = ComponentIdHelper.parseColonList(prefs.getString("gesture_snapshot", "")),
             oneKeyPaused = prefs.getBoolean(KEY_ONE_KEY_PAUSED, false),
             oneKeySnapshot = ComponentIdHelper.parseColonList(prefs.getString(KEY_ONE_KEY_SNAPSHOT, "")).toList()
         )
@@ -69,6 +71,8 @@ internal class AccessibilityStore(context: Context) {
             .putString(KEY_LOCAL_DISABLE_RULES, encodeAppRules(config.localDisableAppRules))
             .putString(KEY_NOTIFY_TITLE, config.notifyTitle)
             .putString(KEY_NOTIFY_TEXT, config.notifyText)
+            .putBoolean("window_compatibility", config.windowCompatibility)
+            .putString("gesture_snapshot", ComponentIdHelper.joinColonList(config.gestureSnapshot))
             .putBoolean(KEY_ONE_KEY_PAUSED, config.oneKeyPaused)
             .putString(KEY_ONE_KEY_SNAPSHOT, ComponentIdHelper.joinColonList(config.oneKeySnapshot))
             .apply()
@@ -110,7 +114,8 @@ internal class AccessibilityStore(context: Context) {
     }
 
     companion object {
-        private const val PREFS_NAME = "omniquest_accessibility_manager"
+        const val PREFS_NAME = "omniquest_accessibility_manager"
+        const val KEY_GESTURE_BAR_WARNING_ACK = "gesture_bar_warning_acknowledged"
         private const val KEY_LOCKED = "locked_services"
         private const val KEY_PINNED = "pinned_services"
         private const val KEY_FAVORITES = "favorite_services"

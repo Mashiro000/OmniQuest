@@ -76,6 +76,9 @@ class RemoteAdbClient(
     private val localIdGen = AtomicInteger(1)
 
     @Volatile private var socket: Socket? = null
+    val transportIdentity: Any? get() = socket
+    val localAddress: String? get() = socket?.localAddress?.hostAddress
+    val peerAddress: String? get() = socket?.inetAddress?.hostAddress
     @Volatile private var input: DataInputStream? = null
     @Volatile private var output: DataOutputStream? = null
     @Volatile private var readerThread: Thread? = null
@@ -101,14 +104,14 @@ class RemoteAdbClient(
         get() = _connectionState.value == AdbConnectionState.CONNECTED &&
             socket?.isConnected == true && socket?.isClosed == false
 
-    suspend fun connect(host: String, port: Int, timeoutMs: Int = 8000): Result<String> =
+    suspend fun connect(host: String, port: Int, timeoutMs: Int = 8000, pairedSigner: ((ByteArray) -> ByteArray)? = null): Result<String> =
         withContext(Dispatchers.IO) {
             connectLock.withLock {
-                connectInternalLocked(host, port, timeoutMs)
+                connectInternalLocked(host, port, timeoutMs, pairedSigner)
             }
         }
 
-    private fun connectInternalLocked(host: String, port: Int, timeoutMs: Int): Result<String> {
+    private fun connectInternalLocked(host: String, port: Int, timeoutMs: Int, pairedSigner: ((ByteArray) -> ByteArray)?): Result<String> {
         disconnectInternal()
         connectedHost = host
         connectedPort = port
@@ -174,8 +177,10 @@ class RemoteAdbClient(
                         if (pkt.arg0 == AUTH_TOKEN) {
                             if (!sentSignature) {
                                 sentSignature = true
-                                sendPacket(A_AUTH, AUTH_SIGNATURE, 0, crypto.signToken(pkt.data))
+                                if (pkt.data.size != 20) throw IOException("无效的 ADB 认证请求")
+                                sendPacket(A_AUTH, AUTH_SIGNATURE, 0, pairedSigner?.invoke(pkt.data) ?: crypto.signToken(pkt.data))
                             } else {
+                                if (pairedSigner != null) throw IOException("手机未接受配对身份，请使用无线调试首页的连接端口")
                                 _connectionState.value = AdbConnectionState.UNAUTHORIZED
                                 sendPacket(A_AUTH, AUTH_RSAPUBLICKEY, 0, crypto.getAdbPublicKeyPayload())
                             }
@@ -245,7 +250,10 @@ class RemoteAdbClient(
                             val stream = streams[localId]
                             if (stream != null) {
                                 stream.enqueueIncoming(pkt.data)
-                                runCatching { sendPacket(A_OKAY, localId, remoteId, ByteArray(0)) }
+                                // Backpressure only sync transfers. Never block the shared scrcpy reader.
+                                if (!stream.deferAck || pkt.data.isEmpty()) {
+                                    runCatching { sendPacket(A_OKAY, localId, remoteId, ByteArray(0)) }
+                                }
                             } else {
                                 runCatching { sendPacket(A_CLSE, localId, remoteId, ByteArray(0)) }
                             }
@@ -289,7 +297,7 @@ class RemoteAdbClient(
             if (!isConnected) throw IOException("远端手机未连接")
             val localId = localIdGen.getAndIncrement()
             val deferred = CompletableDeferred<Int>()
-            val stream = AdbStream(this@RemoteAdbClient, localId)
+            val stream = AdbStream(this@RemoteAdbClient, localId, destination == "sync:")
             streams[localId] = stream
             pendingOpens[localId] = deferred
             try {
@@ -345,84 +353,100 @@ class RemoteAdbClient(
         data: ByteArray,
         remotePath: String,
         mode: Int = 0b110100100 // 0644
+    ) = pushFileFromStream(data.inputStream(), remotePath, mode)
+
+    suspend fun pushFileFromStream(
+        source: InputStream, remotePath: String, mode: Int = 420, progress: (Long) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             openStream("sync:", 10_000L).use { stream ->
-                val os = stream.outputStream
-                val isStream = DataInputStream(stream.inputStream)
+                runInterruptible {
+                    val os = stream.outputStream
+                    val isStream = DataInputStream(stream.inputStream)
 
-                val spec = "$remotePath,$mode".toByteArray(Charsets.UTF_8)
-                os.write(buildSyncHeader("SEND", spec.size))
-                os.write(spec)
+                    val spec = "$remotePath,$mode".toByteArray(Charsets.UTF_8)
+                    os.write(buildSyncHeader("SEND", spec.size))
+                    os.write(spec)
 
-                val chunkMax = 64 * 1024
-                var offset = 0
-                while (offset < data.size) {
-                    val len = minOf(chunkMax, data.size - offset)
-                    os.write(buildSyncHeader("DATA", len))
-                    os.write(data, offset, len)
-                    offset += len
-                }
+                    val chunkMax = 64 * 1024
+                    val data = ByteArray(chunkMax)
+                    while (true) {
+                        val len = source.read(data)
+                        if (len < 0) break
+                        os.write(buildSyncHeader("DATA", len))
+                        os.write(data, 0, len)
+                        progress(len.toLong())
+                    }
 
-                val mtime = (System.currentTimeMillis() / 1000L).toInt()
-                os.write(buildSyncHeader("DONE", mtime))
-                os.flush()
+                    val mtime = (System.currentTimeMillis() / 1000L).toInt()
+                    os.write(buildSyncHeader("DONE", mtime))
+                    os.flush()
 
-                val respId = ByteArray(4)
-                isStream.readFully(respId)
-                val status = String(respId, Charsets.US_ASCII)
-                val lenBytes = ByteArray(4)
-                isStream.readFully(lenBytes)
-                val msgLen = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
-                if (status != "OKAY") {
-                    val err = if (msgLen in 1..4096) {
-                        ByteArray(msgLen).also { isStream.readFully(it) }.toString(Charsets.UTF_8)
-                    } else ""
-                    throw IOException("ADB sync push failed ($status): $err")
+                    val respId = ByteArray(4)
+                    isStream.readFully(respId)
+                    val status = String(respId, Charsets.US_ASCII)
+                    val lenBytes = ByteArray(4)
+                    isStream.readFully(lenBytes)
+                    val msgLen = ByteBuffer.wrap(lenBytes).order(ByteOrder.LITTLE_ENDIAN).int
+                    if (status != "OKAY") {
+                        val err = if (msgLen in 1..4096) {
+                            ByteArray(msgLen).also { isStream.readFully(it) }.toString(Charsets.UTF_8)
+                        } else ""
+                        throw IOException("ADB sync push failed ($status): $err")
+                    }
                 }
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
      * Pulls a file from the remote phone using the native ADB `sync:` protocol (`RECV`).
      */
-    suspend fun pullBytes(remotePath: String): Result<ByteArray> = withContext(Dispatchers.IO) {
+    suspend fun pullBytes(remotePath: String): Result<ByteArray> {
+        val buffer = ByteArrayOutputStream()
+        return pullFileToStream(remotePath, buffer).map { buffer.toByteArray() }
+    }
+
+    suspend fun pullFileToStream(
+        remotePath: String, out: OutputStream, progress: (Long) -> Unit = {}
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             openStream("sync:", 10_000L).use { stream ->
-                val os = stream.outputStream
-                val dis = DataInputStream(stream.inputStream)
+                runInterruptible {
+                    val os = stream.outputStream
+                    val dis = DataInputStream(stream.inputStream)
 
-                val pathBytes = remotePath.toByteArray(Charsets.UTF_8)
-                os.write(buildSyncHeader("RECV", pathBytes.size))
-                os.write(pathBytes)
-                os.flush()
+                    val pathBytes = remotePath.toByteArray(Charsets.UTF_8)
+                    os.write(buildSyncHeader("RECV", pathBytes.size))
+                    os.write(pathBytes)
+                    os.flush()
 
-                val out = ByteArrayOutputStream()
-                val hdr = ByteArray(8)
-                while (true) {
-                    dis.readFully(hdr)
-                    val id = String(hdr, 0, 4, Charsets.US_ASCII)
-                    val len = ByteBuffer.wrap(hdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                    when (id) {
-                        "DATA" -> {
-                            val chunk = ByteArray(len)
-                            dis.readFully(chunk)
-                            out.write(chunk)
+                    val chunk = ByteArray(65536)
+                    val hdr = ByteArray(8)
+                    while (true) {
+                        dis.readFully(hdr)
+                        val id = String(hdr, 0, 4, Charsets.US_ASCII)
+                        val len = ByteBuffer.wrap(hdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                        when (id) {
+                            "DATA" -> {
+                                require(len in 1..chunk.size)
+                                dis.readFully(chunk, 0, len)
+                                out.write(chunk, 0, len)
+                                progress(len.toLong())
+                            }
+                            "DONE" -> break
+                            "FAIL" -> {
+                                val err = if (len in 1..4096) {
+                                    ByteArray(len).also { dis.readFully(it) }.toString(Charsets.UTF_8)
+                                } else "sync FAIL"
+                                throw IOException("ADB sync pull failed: $err")
+                            }
+                            else -> throw IOException("Unexpected sync packet: $id")
                         }
-                        "DONE" -> break
-                        "FAIL" -> {
-                            val err = if (len in 1..4096) {
-                                ByteArray(len).also { dis.readFully(it) }.toString(Charsets.UTF_8)
-                            } else "sync FAIL"
-                            throw IOException("ADB sync pull failed: $err")
-                        }
-                        else -> throw IOException("Unexpected sync packet: $id")
                     }
                 }
-                out.toByteArray()
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun buildSyncHeader(id: String, value: Int): ByteArray {
@@ -482,6 +506,7 @@ class RemoteAdbClient(
         val arg0 = bb.int
         val arg1 = bb.int
         val dataLen = bb.int
+        if (dataLen !in 0..MAX_DATA) throw IOException("ADB packet too large: $dataLen")
         bb.int // checksum
         bb.int // magic
         val data = if (dataLen > 0) {
@@ -495,7 +520,8 @@ class RemoteAdbClient(
      */
     class AdbStream internal constructor(
         private val client: RemoteAdbClient,
-        private val localId: Int
+        private val localId: Int,
+        internal val deferAck: Boolean = false
     ) : Closeable {
         @Volatile private var remoteId: Int = 0
         private val closed = AtomicBoolean(false)
@@ -536,6 +562,7 @@ class RemoteAdbClient(
                         current = null
                         return false
                     }
+                    if (deferAck && !closed.get()) client.sendPacket(A_OKAY, localId, remoteId, ByteArray(0))
                     current = next
                     pos = 0
                 }

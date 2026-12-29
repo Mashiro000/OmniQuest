@@ -523,7 +523,7 @@ fun OmniVisionMenuSurface(
 }
 
 @Composable
-private fun OmniMenuScrollIndicator(
+fun OmniMenuScrollIndicator(
     scrollState: ScrollState,
     modifier: Modifier = Modifier
 ) {

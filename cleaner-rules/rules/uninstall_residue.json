@@ -1,0 +1,26 @@
+{
+  "id": "uninstall_residue",
+  "name": "卸载残留与存档防误删规则",
+  "version": "v2.2.0",
+  "updatedAt": "2026-12-18",
+  "changelog": "v2：孤儿判定结合可信安装清单；缓存子树可复核，其余残留仅分析；OBB 一律仅分析。",
+  "minSchemaVersion": 2,
+  "rules": [
+    {
+      "id": "uninstall_orphan_dir",
+      "name": "已卸载应用数据/OBB 残留",
+      "version": 1,
+      "category": "UNINSTALL_RESIDUE",
+      "root": "ANDROID_DATA_OBB",
+      "requires": [
+        "TRUSTED_PACKAGE_LIST",
+        "NOT_INSTALLED"
+      ],
+      "risk": "REVIEW",
+      "description": "已卸载应用遗留的目录，已自动排除疑似存档与配置",
+      "impact": "若以后重装该应用需重新下载扩展资源",
+      "defaultSelected": false,
+      "enabled": true
+    }
+  ]
+}
