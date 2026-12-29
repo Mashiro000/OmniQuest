@@ -57,7 +57,7 @@ public sealed partial class AdbService
 
             if (!includeApks)
             {
-                entries.Add(new BackupAppEntry(app.PackageName, app.DisplayName, app.Version, app.Code, null, null, Math.Max(0, app.Bytes), app.Paths.Count > 1, app.Obb.Count, app.ObbReadable, "仅清单快照"));
+                entries.Add(new BackupAppEntry(app.PackageName, app.DisplayName, app.Version, app.Code, null, null, Math.Max(0, app.Bytes), app.Paths.Length > 1, app.Obb.Length, app.ObbReadable, "仅清单快照"));
                 continue;
             }
 
@@ -79,7 +79,7 @@ public sealed partial class AdbService
                 await ExportPackageAsync(device, app, targetDir);
                 var exported = Path.Combine(targetDir, app.ExportName);
                 var rel = Path.GetRelativePath(destinationDir, exported).Replace('\\', '/');
-                entries.Add(new BackupAppEntry(app.PackageName, app.DisplayName, app.Version, app.Code, rel, Sha256File(exported), new FileInfo(exported).Length, app.Paths.Count > 1, app.Obb.Count, app.ObbReadable, app.ObbReadable ? null : "OBB 不可读"));
+                entries.Add(new BackupAppEntry(app.PackageName, app.DisplayName, app.Version, app.Code, rel, Sha256File(exported), new FileInfo(exported).Length, app.Paths.Length > 1, app.Obb.Length, app.ObbReadable, app.ObbReadable ? null : "OBB 不可读"));
             }
             catch (Exception ex)
             {
