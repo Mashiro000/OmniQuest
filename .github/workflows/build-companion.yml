@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     defaults:
       run:
         working-directory: tools/quest-helper
@@ -81,9 +81,9 @@ jobs:
 
           # 4. Compile tiny native Win32 launcher (with embedded OmniQuest icon) at root
           New-Item -ItemType Directory -Force -Path "build/launcher" | Out-Null
-          rc /nologo /c65001 /fo "build/launcher/launcher.res" "windows/launcher/launcher.rc"
+          rc /nologo /c65001 /fo"build\launcher\launcher.res" "windows\launcher\launcher.rc"
           if ($LASTEXITCODE -ne 0) { throw "rc.exe failed" }
-          cl /nologo /O2 /W3 /utf-8 /Fo"build/launcher/" "windows/launcher/launcher.c" "windows/launcher/launcher.res" /link /SUBSYSTEM:WINDOWS user32.lib "/OUT:$stageRoot/OmniQuest 小帮手.exe"
+          cl /nologo /O2 /W3 /utf-8 /Fo"build\launcher\\" "windows\launcher\launcher.c" "build\launcher\launcher.res" /link /SUBSYSTEM:WINDOWS user32.lib "/OUT:$stageRoot/OmniQuest 小帮手.exe"
           if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
 
           # 5. Package clean portable ZIP (root only has 'OmniQuest 小帮手.exe' + 'data/')
