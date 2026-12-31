@@ -37,7 +37,10 @@ struct OverviewView: View {
                 }
 
                 Button {
-                    Task { await store.scanDevice() }
+                    Task {
+                        await store.scanDevice()
+                        await store.loadReleases()
+                    }
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
@@ -269,6 +272,10 @@ struct OverviewView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("复制网盘链接") {
+                    store.copyPanMirrorLink()
+                }
+                .help("GitHub 下载较慢时，复制小飞机网盘链接到剪贴板并粘贴至浏览器下载")
                 Button(copy.button) {
                     Task { await store.performPrimaryAction() }
                 }

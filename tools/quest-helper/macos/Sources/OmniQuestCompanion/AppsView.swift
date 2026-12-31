@@ -291,6 +291,10 @@ struct AppsView: View {
                     }
                     .help("刷新 GitHub 正式版列表")
                     .disabled(store.loadingVersions || store.busy)
+                    Button("复制网盘链接") {
+                        store.copyPanMirrorLink()
+                    }
+                    .help("GitHub 下载较慢时，复制小飞机网盘链接到剪贴板并粘贴至浏览器下载")
                     Button("安装正式版") {
                         showInstaller = false
                         Task { await store.installSelectedRelease() }

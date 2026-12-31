@@ -5,7 +5,7 @@
 OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增 **任意 2D 应用窗口实时 AI 3D 立体化（MiDaS GPU 景深）**，全面打通 **Mac / Windows 电脑桌面串流、跨屏键鼠协同（UHID）、头显麦克风回传、Android 手机双向文件传输与应用/数据导入**，新增独立 **Omni 控制中心**、**15 种比例自适应无线投屏接收窗口** 与 **OmniBoost 单游戏多套配置**，同时重构主界面导航与多项工具整合。
 
 > **重要提醒（尚未完成的功能）**
-> 本版本「设备 → 优化与清理」下的 **智能优化、垃圾清理、清理工具、空间透镜** 仍处于开发阶段，可能出现扫描耗时过长、重复扫描或清理异常，**当前请暂勿用于日常清理**。首次进入各模块时会弹出风险提示，需等待 15 秒后方可确认继续。
+> 本版本「设备 → 优化与清理」下的 **智能优化、垃圾清理、清理工具、空间透镜** 仍处于开发阶段，可能出现扫描耗时过长、重复扫描或清理异常，**当前请暂勿用于日常清理**。首次进入各模块时会弹出风险提示，需等待 3 秒后方可确认继续。
 
 ### 一、主界面重构、视觉升级与工具合并
 
@@ -76,7 +76,7 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
 
 OmniQuest 2.0 introduces **real-time AI 3D depth conversion for any 2D app window (MiDaS GPU)**, full **Mac & Windows desktop streaming, cross-screen PC-to-Quest UHID keyboard/mouse input, low-latency Quest microphone streaming to PC, two-way Android file transfers, app & data import, a standalone Control Center, 15 aspect-ratio adaptive wireless mirroring windows, and multi-profile game tuning**.
 
-> **Please avoid Smart Optimization, Junk Cleaner, Cleaner Tools and Space Lens for now.** These unfinished tools may scan slowly, repeat scans or fail during cleanup. Each shows a warning with a 15-second countdown before you can proceed.
+> **Please avoid Smart Optimization, Junk Cleaner, Cleaner Tools and Space Lens for now.** These unfinished tools may scan slowly, repeat scans or fail during cleanup. Each shows a warning with a 3-second countdown before you can proceed.
 
 - **Navigation & Tool Consolidation** — Top-level navigation is reorganized into **Device, Tools, and Settings**. OmniGuard, Accessibility Manager, Startup Manager, and OmniBoost are consolidated under **Device → System & Performance**; paired Android phone browsing is merged into **OmniFiles**; Permissions and AppOps are unified in a dedicated **Permissions Manager**. Added Liquid Glass shaders, pre-rendered glass effects, and unified system window blur.
 - **Real-Time 3D for Any 2D App Window** — Launch any 2D Android app in a Virtual Stereo Window powered by **MiDaS v2.1 Small FP16** (TFLite GPU delegate with 4-thread CPU fallback, 2%–98% robust depth percentile stretch, temporal range smoothing, and motion-adaptive EMA stabilization), with a borderless auto-expanding top control pill for 2D/3D mode toggle, Low/Medium/High disparity levels, and live inference latency readout.

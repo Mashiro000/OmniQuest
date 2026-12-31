@@ -24,6 +24,7 @@ public sealed partial class AdbService
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("OmniQuest-Companion/2.1");
+        client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
         return client;
     }
 
@@ -518,12 +519,8 @@ public sealed partial class AdbService
     public async Task<string> ActivateAsync(string serial)
     {
         var verified = await VerifyApkAsync(serial, null);
-        if (verified.Version < MinCompanionVersion)
-        {
-            throw new AdbException("版本过低", "小帮手仅支持 1.1.2 及以上版本。", "请先更新 OmniQuest 正式版。");
-        }
-
-        var uid = await QueryCompanionUidAsync(serial);
+        int uid = -1;
+        try { uid = await QueryCompanionUidAsync(serial); } catch { }
         if (uid != 2000 && uid != -1)
         {
             throw new AdbException("已有其他服务", "请先在头显内关闭当前 Root 服务。", "关闭后重试激活。", $"uid={uid}");
@@ -531,7 +528,7 @@ public sealed partial class AdbService
 
         foreach (var permission in new[] { "DUMP", "WRITE_SECURE_SETTINGS" })
         {
-            await ShellAsync(serial, $"pm grant {OmniPackageName} android.permission.{permission}");
+            try { await ShellAsync(serial, $"pm grant {OmniPackageName} android.permission.{permission}"); } catch { }
         }
 
         if (uid != 2000)
@@ -556,7 +553,14 @@ public sealed partial class AdbService
             await Task.Delay(400);
         }
 
-        throw new AdbException("服务启动超时", "未能确认正式版已获得 Shell 服务。", "保持 USB 连接，可直接点击重试激活。");
+        var ps = await TryShellAsync(serial, "ps -A 2>/dev/null | grep omniquest_shizuku || true", 5) ?? "";
+        if (ps.Contains("omniquest_shizuku", StringComparison.Ordinal))
+        {
+            await RunRawAsync(["-s", serial, "shell", $"am start -n {OmniPackageName}/com.omniquest.app.MainActivity"], 10);
+            return "已授予权限并启动内置 Shizuku 服务，请在头显内查看。";
+        }
+
+        throw new AdbException("服务启动超时", "未能确认已获得 Shell 服务。", "保持 USB 连接，可直接点击重试激活。");
     }
 
     public async Task<string> InstallLocalApkAsync(string serial, string localApkPath, bool activateAfter)
@@ -565,12 +569,7 @@ public sealed partial class AdbService
         try
         {
             await RunAsync(["-s", serial, "push", localApkPath, staged], 180);
-            var verified = await VerifyApkAsync(serial, staged);
-            if (verified.Version < MinCompanionVersion)
-            {
-                throw new AdbException("版本过低", "仅支持安装 1.1.2 及以上正式版。", "请选择更新的正式版 APK。");
-            }
-
+            await VerifyApkAsync(serial, staged);
             var installOut = await RunAsync(["-s", serial, "shell", "pm", "install", "-r", staged], 180);
             if (!installOut.Contains("Success"))
             {
@@ -667,10 +666,11 @@ public sealed partial class AdbService
     {
         var clean = tag.Trim().TrimStart('v', 'V');
         var parts = clean.Split('.');
-        if (parts.Length != 3) return null;
-        if (int.TryParse(parts[0], out var ma) && int.TryParse(parts[1], out var mi) && int.TryParse(parts[2], out var pa))
-            return (ma, mi, pa);
-        return null;
+        if (parts.Length is not (2 or 3)) return null;
+        if (!int.TryParse(parts[0], out var ma) || !int.TryParse(parts[1], out var mi)) return null;
+        int pa = 0;
+        if (parts.Length == 3 && !int.TryParse(parts[2], out pa)) return null;
+        return (ma, mi, pa);
     }
 
     private static bool IsAtLeast112((int Major, int Minor, int Patch) v) =>

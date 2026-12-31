@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +44,16 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.omniquest.app.BuildConfig
 import com.omniquest.app.nav.QuestNavState
 import com.omniquest.app.nav.TopLevelCategory
@@ -58,7 +63,7 @@ import com.omniquest.core.designsystem.OmniVisionMenuSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal const val UNFINISHED_CONFIRM_COUNTDOWN_SECONDS = 15
+internal const val UNFINISHED_CONFIRM_COUNTDOWN_SECONDS = 3
 
 /**
  * 进程内记录本次启动会话中已确认过风险提示的未完成模块。
@@ -156,20 +161,39 @@ internal fun UnfinishedFeatureGate(
 
     val progress = 1f - (remainingSeconds.toFloat() / UNFINISHED_CONFIRM_COUNTDOWN_SECONDS.toFloat())
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(featureKey) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent()
+    Dialog(
+        onDismissRequest = ::leaveToSafeSection,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { w ->
+                w.setDimAmount(0f)
+                w.setLayout(
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(featureKey) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent()
+                        }
                     }
                 }
-            }
-            .background(Color.Black.copy(alpha = (if (isDark) 0.56f else 0.36f) * alphaAnim.value.coerceIn(0f, 1f)))
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
+                .background(Color.Black.copy(alpha = (if (isDark) 0.56f else 0.36f) * alphaAnim.value.coerceIn(0f, 1f)))
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
         OmniVisionMenuSurface(
             hazeState = hazeState,
             cornerRadius = 28.dp,
@@ -342,5 +366,6 @@ internal fun UnfinishedFeatureGate(
                 }
             }
         }
+    }
     }
 }

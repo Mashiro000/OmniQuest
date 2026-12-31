@@ -43,6 +43,7 @@ public sealed partial class MainWindow : Window
     private bool _scanning;
     private bool _busy;
     private bool _suppressToggleEvents;
+    private DateTime _lastReleasesFetch = DateTime.MinValue;
 
     public MainWindow()
     {
@@ -569,6 +570,9 @@ public sealed partial class MainWindow : Window
                 else if (_selectedTab == "diagnostics") await RefreshDiagnosticsAsync();
             }
 
+            if (LatestInstallableRelease is null && (DateTime.UtcNow - _lastReleasesFetch).TotalSeconds > 30)
+                _ = LoadReleasesAsync();
+
             if (_autoActivate && found.Installed && found.ServiceActive == false && _autoAttemptedSerial != found.Serial)
             {
                 _autoAttemptedSerial = found.Serial;
@@ -604,6 +608,7 @@ public sealed partial class MainWindow : Window
 
     private async Task LoadReleasesAsync()
     {
+        _lastReleasesFetch = DateTime.UtcNow;
         try
         {
             _releases = await _adb.FetchReleasesAsync();
@@ -670,7 +675,22 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void RefreshDevice_Click(object sender, RoutedEventArgs e) => await ScanDeviceAsync();
+    private const string PanMirrorUrl = "https://share.feijipan.com/s/7WfR7g09";
+
+    private void CopyPanMirrorLink_Click(object sender, RoutedEventArgs e)
+    {
+        var pkg = new DataPackage();
+        pkg.SetText(PanMirrorUrl);
+        Clipboard.SetContent(pkg);
+        ShowFeedback(InfoBarSeverity.Success, "已复制网盘链接",
+            $"已复制到剪贴板（{PanMirrorUrl}），请粘贴到浏览器下载，下载后直接拖入小帮手窗口即可安装。");
+    }
+
+    private async void RefreshDevice_Click(object sender, RoutedEventArgs e)
+    {
+        await ScanDeviceAsync();
+        await LoadReleasesAsync();
+    }
 
     private async void PrimaryAction_Click(object sender, RoutedEventArgs e)
     {

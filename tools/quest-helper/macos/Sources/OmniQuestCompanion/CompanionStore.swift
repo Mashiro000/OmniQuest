@@ -54,6 +54,7 @@ final class CompanionStore: ObservableObject {
     private var trackTask: Task<Void, Never>?
     private var activeObserver: NSObjectProtocol?
     private var autoAttemptedSerial: String?
+    private var lastReleasesFetch = Date.distantPast
 
     func alias(for dev: DeviceInfo) -> String? {
         let v = deviceAliases[dev.appScope.hardware]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -201,6 +202,10 @@ final class CompanionStore: ObservableObject {
                 if selectedTab == .diagnostics { await refreshDiagnostics() }
             }
 
+            if latestRelease == nil && !loadingVersions && Date().timeIntervalSince(lastReleasesFetch) > 30 {
+                Task { await self.loadReleases() }
+            }
+
             if !busy && autoActivate && found.installed && found.serviceActive == false && autoAttemptedSerial != found.serial {
                 autoAttemptedSerial = found.serial
                 await activateApp()
@@ -226,9 +231,22 @@ final class CompanionStore: ObservableObject {
         }
     }
 
+    static let panMirrorURL = "https://share.feijipan.com/s/7WfR7g09"
+
+    func copyPanMirrorLink() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.panMirrorURL, forType: .string)
+        feedback = AppFeedback(
+            kind: .success,
+            title: "已复制网盘链接",
+            message: "已复制到剪贴板（\(Self.panMirrorURL)），请粘贴到浏览器下载，下载后直接拖入小帮手窗口即可安装。"
+        )
+    }
+
     func loadReleases() async {
         guard !loadingVersions else { return }
         loadingVersions = true
+        lastReleasesFetch = Date()
         versionError = nil
         defer { loadingVersions = false }
         do {

@@ -598,15 +598,12 @@ actor AdbService {
 
     func activate(serial: String) async throws -> String {
         let verified = try await verifyApk(serial: serial, remoteApkPath: nil)
-        guard verified.version >= Self.minCompanionVersion else {
-            throw AdbError(title: "版本过低", message: "小帮手仅支持 1.1.2 及以上版本。", suggestion: "请先更新 OmniQuest 正式版。", detail: nil)
-        }
-        let uid = try await queryCompanionUid(serial)
+        let uid = (try? await queryCompanionUid(serial)) ?? -1
         if uid != 2000 && uid != -1 {
             throw AdbError(title: "已有其他服务", message: "请先在头显内关闭当前 Root 服务。", suggestion: "关闭后重试激活。", detail: "uid=\(uid)")
         }
         for permission in ["DUMP", "WRITE_SECURE_SETTINGS"] {
-            _ = try await shell(serial, "pm grant \(Self.omniPackageName) android.permission.\(permission)")
+            _ = try? await shell(serial, "pm grant \(Self.omniPackageName) android.permission.\(permission)")
         }
         if uid != 2000 {
             let cmd = "trap '' HUP; CLASSPATH='\(verified.base)' /system/bin/nohup /system/bin/app_process -Domniquest.manager.package=\(Self.omniPackageName) -Domniquest.desktop=true -Dshizuku.library.path='\(verified.lib)' /system/bin --nice-name=omniquest_shizuku rikka.shizuku.server.ShizukuService >/dev/null 2>&1 </dev/null & sleep 0.4"
@@ -621,18 +618,20 @@ actor AdbService {
             }
             try await Task.sleep(nanoseconds: 400_000_000)
         }
-        throw AdbError(title: "服务启动超时", message: "未能确认正式版已获得 Shell 服务。", suggestion: "保持 USB 连接，可直接点击重试激活。", detail: nil)
+        // Fallback: verify Shizuku server process is running even if provider doesn't expose companionStatus
+        let ps = (try? await shell(serial, "ps -A 2>/dev/null | grep omniquest_shizuku || true", timeout: 5)) ?? ""
+        if ps.contains("omniquest_shizuku") {
+            _ = await runRaw(["-s", serial, "shell", "am start -n \(Self.omniPackageName)/com.omniquest.app.MainActivity"], timeout: 10)
+            return "已授予权限并启动内置 Shizuku 服务，请在头显内查看。"
+        }
+        throw AdbError(title: "服务启动超时", message: "未能确认已获得 Shell 服务。", suggestion: "保持 USB 连接，可直接点击重试激活。", detail: nil)
     }
 
     func installLocalApk(serial: String, apkURL: URL, activateAfter: Bool) async throws -> String {
         let staged = "/data/local/tmp/oq-\(UUID().uuidString).apk"
         do {
             _ = try await run(["-s", serial, "push", apkURL.path, staged], timeout: 180)
-            let verified = try await verifyApk(serial: serial, remoteApkPath: staged)
-            guard verified.version >= Self.minCompanionVersion else {
-                _ = await runRaw(["-s", serial, "shell", "rm -f \(staged)"], timeout: 6)
-                throw AdbError(title: "版本过低", message: "仅支持安装 1.1.2 及以上正式版。", suggestion: "请选择更新的正式版 APK。", detail: nil)
-            }
+            _ = try await verifyApk(serial: serial, remoteApkPath: staged)
             let installOut = try await run(["-s", serial, "shell", "pm", "install", "-r", staged], timeout: 180)
             _ = await runRaw(["-s", serial, "shell", "rm -f \(staged)"], timeout: 6)
             guard installOut.contains("Success") else {
@@ -722,10 +721,11 @@ actor AdbService {
         let clean = tag.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
         let parts = clean.split(separator: ".")
-        guard parts.count == 3,
+        guard (parts.count == 2 || parts.count == 3),
               let major = Int(parts[0]),
-              let minor = Int(parts[1]),
-              let patch = Int(parts[2]) else { return nil }
+              let minor = Int(parts[1]) else { return nil }
+        let patch = parts.count == 3 ? (Int(parts[2]) ?? -1) : 0
+        guard patch >= 0 else { return nil }
         return (major, minor, patch)
     }
 
@@ -744,6 +744,7 @@ actor AdbService {
 
     private func fetchReleasesFromAPI() async throws -> [ReleaseInfo] {
         var req = URLRequest(url: Self.repoReleasesAPI)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("OmniQuest-Companion/2.1", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 8
@@ -817,6 +818,7 @@ actor AdbService {
     private func fetchReleasesFromHTML() async throws -> [ReleaseInfo] {
         guard let pageURL = URL(string: Self.releasePageBase) else { return [] }
         var req = URLRequest(url: pageURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("OmniQuest-Companion/2.1", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 12
         let (data, _) = try await URLSession.shared.data(for: req)
@@ -855,6 +857,7 @@ actor AdbService {
             }
             guard let assetsURL = URL(string: "\(Self.releasePageBase)/expanded_assets/\(tag)") else { continue }
             var assetReq = URLRequest(url: assetsURL)
+            assetReq.cachePolicy = .reloadIgnoringLocalCacheData
             assetReq.setValue("OmniQuest-Companion/2.1", forHTTPHeaderField: "User-Agent")
             assetReq.timeoutInterval = 10
             guard let (assetData, _) = try? await URLSession.shared.data(for: assetReq),

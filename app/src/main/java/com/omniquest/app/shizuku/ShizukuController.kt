@@ -206,6 +206,7 @@ internal class ShizukuController(
     // the embedded service lost its app_process or while an external grant was revoked).
     @Volatile private var shellUnavailableBinder: android.os.IBinder? = null
     private val permissionPending = java.util.concurrent.atomic.AtomicBoolean()
+    @Volatile private var permissionRequestedAtMs = 0L
     private val activation = MutableStateFlow(false)
     val activating = activation.asStateFlow()
 
@@ -326,9 +327,14 @@ internal class ShizukuController(
     fun requestExternalAccess(): Result<Unit> = runCatching {
         refresh()
         check(state.value.external) { "外部服务未连接" }
+        val now = System.currentTimeMillis()
+        if (permissionPending.get() && now - permissionRequestedAtMs > 4_000L) {
+            permissionPending.set(false)
+        }
         if (!state.value.connected && permissionPending.compareAndSet(false, true)) {
+            permissionRequestedAtMs = now
             try {
-                check(!Shizuku.shouldShowRequestPermissionRationale()) { "请在外部管理器中允许访问" }
+                check(!Shizuku.shouldShowRequestPermissionRationale()) { "请在外部 Shizuku 管理器中手动允许 OmniQuest 访问" }
                 Shizuku.requestPermission(4821)
             } catch (e: Exception) {
                 permissionPending.set(false)
