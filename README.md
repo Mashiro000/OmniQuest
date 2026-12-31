@@ -14,7 +14,7 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 
 ## Quest 3 实机截图
 
-![OmniQuest 智能优化主界面](docs/screenshots/smart-optimization-v2.jpg)
+![OmniQuest 2.0 智能优化主视觉大图](docs/screenshots/hero-v2.jpg)
 
 | 应用管理 | Omni 控制中心 | 游戏调优（OmniBoost） |
 | --- | --- | --- |

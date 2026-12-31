@@ -14,7 +14,7 @@ OmniQuest is a headset management app and spatial launcher for **Meta Quest and 
 
 ## Quest 3 screenshots
 
-![OmniQuest Smart Optimization main view](docs/screenshots/smart-optimization-v2.jpg)
+![OmniQuest 2.0 Smart Optimization hero banner](docs/screenshots/hero-v2.jpg)
 
 | App management | Omni Control Center | Game tuning (OmniBoost) |
 | --- | --- | --- |
