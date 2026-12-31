@@ -14,5 +14,6 @@ for package, path in covers.items():
     with Image.open(path) as image:
         image.thumbnail((144, 144), Image.Resampling.LANCZOS)
         image.save(target / (package + ".png"))
-shutil.copyfile(source / "SOURCES.txt", target / "SOURCES.txt")
+if (source / "SOURCES.txt").exists():
+    shutil.copyfile(source / "SOURCES.txt", target / "SOURCES.txt")
 print(f"Prepared {len(covers)} offline app covers")
