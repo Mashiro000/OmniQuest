@@ -147,6 +147,22 @@ public sealed class TransferQueueManager
         Persist();
     }
 
+    public void ResumeAll(DeviceInfo? device)
+    {
+        if (device is null) return;
+        foreach (var t in _tasks)
+        {
+            if (t.Status == "paused" && t.DeviceHardware == device.AppScope.Hardware && t.DeviceUser == device.AppScope.User)
+            {
+                t.Status = "queued";
+                t.ErrorMessage = null;
+            }
+        }
+        PausedForDeviceSwitch = false;
+        Persist();
+        _ = StartProcessingAsync(device);
+    }
+
     public async Task StartProcessingAsync(DeviceInfo device)
     {
         if (IsProcessing) return;

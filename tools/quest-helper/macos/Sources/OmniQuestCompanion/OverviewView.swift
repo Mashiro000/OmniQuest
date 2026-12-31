@@ -205,34 +205,55 @@ struct OverviewView: View {
     }
 
     private var disconnectedSection: some View {
-        VStack(spacing: 16) {
-            BrowserPlaceholder(
-                icon: store.detectError?.title == "电脑尚未授权" ? "lock.shield" : "cable.connector",
-                title: store.detectError?.title ?? "连接 Meta Quest",
-                subtitle: store.detectError?.message ?? "连接后会自动检测设备、应用版本和 ADB 服务状态。未安装头显端 OmniQuest 时，基础 ADB 管理仍可独立使用。"
-            )
-            .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 8) {
+                    Image(systemName: store.detectError?.title == "电脑尚未授权" ? "lock.shield" : "cable.connector")
+                        .font(.system(size: 38, weight: .regular))
+                        .foregroundStyle(.secondary)
+                    Text(store.detectError?.title ?? "连接 Meta Quest")
+                        .font(.title3.weight(.semibold))
+                    Text(store.detectError?.message ?? "连接后会自动检测设备、应用版本和 ADB 服务状态。未安装头显端 OmniQuest 时，基础 ADB 管理仍可独立使用。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                }
 
-            Grid(alignment: .leading, verticalSpacing: 8) {
-                GridRow {
-                    Image(systemName: "1.circle")
-                    Text("在手机 Meta Horizon App 中开启头显的开发者模式")
+                Grid(alignment: .leading, verticalSpacing: 8) {
+                    GridRow {
+                        Image(systemName: "1.circle")
+                        Text("在手机 Meta Horizon App 中开启头显的开发者模式")
+                    }
+                    GridRow {
+                        Image(systemName: "2.circle")
+                        Text("使用 USB 数据线将头显连接到这台 Mac，或在「工具与诊断」使用无线配对")
+                    }
+                    GridRow {
+                        Image(systemName: "3.circle")
+                        Text("戴上头显，在 USB 调试弹窗中勾选「一律允许」并确认")
+                    }
                 }
-                GridRow {
-                    Image(systemName: "2.circle")
-                    Text("使用 USB 数据线将头显连接到这台 Mac，或在「工具与诊断」使用无线配对")
-                }
-                GridRow {
-                    Image(systemName: "3.circle")
-                    Text("戴上头显，在 USB 调试弹窗中勾选「一律允许」并确认")
+                .foregroundStyle(.secondary)
+
+                Toggle("连接后自动激活 ADB 权限和内置服务", isOn: $store.autoActivate)
+                    .disabled(store.busy)
+
+                HStack(spacing: 10) {
+                    Button("立即激活 ADB") {
+                        Task { await store.activateApp() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.device?.installed != true || store.busy)
+                    Button("重新检测设备") { Task { await store.scanDevice() } }
+                        .disabled(store.scanning || store.busy)
                 }
             }
-            Toggle("连接后自动激活 ADB 权限和内置服务", isOn: $store.autoActivate)
-                .disabled(store.busy)
-            Button("重新检测设备") { Task { await store.scanDevice() } }
-                .disabled(store.scanning || store.busy)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 56)
         }
-        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func activationAndInstallSection(_ dev: DeviceInfo?) -> some View {
@@ -253,6 +274,22 @@ struct OverviewView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(actionDisabled)
+            }
+            .padding(.vertical, 2)
+
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手动激活 ADB 权限与内置服务")
+                    Text("随时一键授予 DUMP / WRITE_SECURE_SETTINGS 权限并启动内置 Shizuku 服务")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("立即激活 ADB") {
+                    Task { await store.activateApp() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(dev?.installed != true || store.busy)
             }
             .padding(.vertical, 2)
 

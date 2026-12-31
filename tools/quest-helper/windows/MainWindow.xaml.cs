@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using OmniQuestCompanion.Models;
 using OmniQuestCompanion.Services;
 using Windows.ApplicationModel.DataTransfer;
@@ -18,17 +20,23 @@ public sealed partial class MainWindow : Window
     private readonly AdbService _adb = new();
     private readonly RemoteHostService _remoteHost = new();
     private readonly DispatcherTimer _pollTimer = new();
+    private readonly CancellationTokenSource _trackerCts = new();
 
+    private List<DeviceInfo> _devices = [];
+    private string? _selectedHardwareId;
     private DeviceInfo? _device;
     private AdbException? _detectError;
     private List<ReleaseInfo> _releases = [];
     private List<QuestAppItem> _apps = [];
     private List<RemoteFileItem> _files = [];
     private List<DiagnosticItem> _diagnostics = [];
+    private Dictionary<string, string> _deviceAliases = new(StringComparer.Ordinal);
 
-    private string _currentPath = "/sdcard/Download";
+    private string _currentPath = "/sdcard";
     private string _selectedTab = "overview";
     private bool _autoActivate = true;
+    private bool _clipboardAuthorized;
+    private string _mediaSyncFolder = "";
     private string? _autoAttemptedSerial;
     private string? _lastFeedbackDetail;
 
@@ -44,33 +52,55 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        TryConfigureWindowSize(1020, 680);
+        TryConfigureWindowAndIcon(1060, 720);
 
-        _autoActivate = LoadAutoActivateSetting();
+        LoadSettings();
         _suppressToggleEvents = true;
         AutoActivateToggle.IsOn = _autoActivate;
+        ClipboardAuthCheck.IsChecked = _clipboardAuthorized;
         _suppressToggleEvents = false;
 
         _remoteHost.StateChanged += () => DispatcherQueue.TryEnqueue(UpdateRemoteUi);
+        _transferQueue.QueueChanged += () => DispatcherQueue.TryEnqueue(UpdateTransferQueueBadge);
+        LoadSavedBoostPresets();
         UpdateRemoteUi();
+        UpdateCastUi();
+        UpdateTransferQueueBadge();
+        UpdateFileBreadcrumbs();
         UpdateAllUi();
 
-        _pollTimer.Interval = TimeSpan.FromMilliseconds(2500);
-        _pollTimer.Tick += async (_, _) => await ScanDeviceAsync();
+        _pollTimer.Interval = TimeSpan.FromMilliseconds(1500);
+        _pollTimer.Tick += async (_, _) =>
+        {
+            await ScanDeviceAsync();
+            _pollTimer.Interval = TimeSpan.FromMilliseconds(_device is null ? 1500 : 3000);
+            if (_selectedTab == "remote" && _device is not null)
+                await RefreshCastStatusAsync();
+        };
         _pollTimer.Start();
+
+        _ = _adb.StartDeviceTracker(() => DispatcherQueue.TryEnqueue(() => _ = ScanDeviceAsync()), _trackerCts.Token);
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+                _ = ScanDeviceAsync();
+        };
 
         Closed += (_, _) =>
         {
             _pollTimer.Stop();
+            _trackerCts.Cancel();
             _catalog?.Cancel();
             _remoteHost.Stop();
+            if (_usbTunnel is not null)
+                _ = _adb.StopUsbWebCastTunnelAsync(_usbTunnel);
         };
 
         _ = ScanDeviceAsync();
         _ = LoadReleasesAsync();
     }
 
-    private void TryConfigureWindowSize(int width, int height)
+    private void TryConfigureWindowAndIcon(int width, int height)
     {
         try
         {
@@ -78,38 +108,85 @@ public sealed partial class MainWindow : Window
             var winId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hWnd);
             var appWindow = AppWindow.GetFromWindowId(winId);
             appWindow.Resize(new SizeInt32(width, height));
+
+            var iconPath = ResolveAssetPath("icons", "icon.ico");
+            if (iconPath is not null)
+                appWindow.SetIcon(iconPath);
+
+            var pngPath = ResolveAssetPath("icons", "32x32.png") ?? ResolveAssetPath("icons", "icon.png");
+            if (pngPath is not null)
+            {
+                TitleBarIconImage.Source = new BitmapImage(new Uri(pngPath));
+                TitleBarIconImage.Visibility = Visibility.Visible;
+                TitleBarIconFallback.Visibility = Visibility.Collapsed;
+            }
         }
         catch { }
+    }
+
+    private static string? ResolveAssetPath(string folder, string fileName)
+    {
+        var baseDir = AppContext.BaseDirectory;
+        string[] candidates =
+        [
+            Path.Combine(baseDir, "resources", folder, fileName),
+            Path.Combine(baseDir, folder, fileName),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "resources", folder, fileName)),
+            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "resources", folder, fileName))
+        ];
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static string SettingsFilePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OmniQuestCompanion", "settings.json");
 
-    private static bool LoadAutoActivateSetting()
+    private void LoadSettings()
     {
         try
         {
-            if (File.Exists(SettingsFilePath))
+            if (!File.Exists(SettingsFilePath)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(SettingsFilePath));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("autoActivate", out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                _autoActivate = prop.GetBoolean();
+            if (root.TryGetProperty("clipboardAuthorized", out var clip) && clip.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                _clipboardAuthorized = clip.GetBoolean();
+            if (root.TryGetProperty("mediaSyncFolder", out var sync) && sync.ValueKind == JsonValueKind.String)
+                _mediaSyncFolder = sync.GetString() ?? "";
+            if (root.TryGetProperty("aliases", out var aliases) && aliases.ValueKind == JsonValueKind.Object)
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(SettingsFilePath));
-                if (doc.RootElement.TryGetProperty("autoActivate", out var prop))
-                    return prop.GetBoolean();
+                foreach (var kv in aliases.EnumerateObject())
+                {
+                    var val = kv.Value.GetString();
+                    if (!string.IsNullOrWhiteSpace(val)) _deviceAliases[kv.Name] = val;
+                }
             }
         }
         catch { }
-        return true;
     }
 
-    private static void SaveAutoActivateSetting(bool value)
+    private void SaveSettings()
     {
         try
         {
             var dir = Path.GetDirectoryName(SettingsFilePath)!;
             Directory.CreateDirectory(dir);
-            File.WriteAllText(SettingsFilePath, JsonSerializer.Serialize(new { autoActivate = value }));
+            var payload = new
+            {
+                autoActivate = _autoActivate,
+                clipboardAuthorized = _clipboardAuthorized,
+                mediaSyncFolder = _mediaSyncFolder,
+                aliases = _deviceAliases
+            };
+            File.WriteAllText(SettingsFilePath, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }
+
+    private string DisplayNameFor(DeviceInfo dev) =>
+        _deviceAliases.TryGetValue(dev.HardwareId, out var alias) && !string.IsNullOrWhiteSpace(alias)
+            ? alias
+            : dev.FriendlyModel;
 
     private ReleaseInfo? LatestInstallableRelease =>
         _releases.FirstOrDefault(r => r.IsInstallable);
@@ -162,8 +239,18 @@ public sealed partial class MainWindow : Window
 
         if (tag == "apps" && _device is not null && !_loadingCatalog)
             await LoadAppsAsync();
-        else if (tag == "files" && _device is not null && _files.Count == 0)
-            await LoadFilesAsync(_currentPath);
+        else if (tag == "files" && _device is not null)
+        {
+            if (_filesSubSection == "media" && _mediaItems.Count == 0) await LoadMediaAsync();
+            else if (_files.Count == 0) await LoadFilesAsync(_currentPath, recordHistory: false);
+        }
+        else if (tag == "remote" && _device is not null)
+            await RefreshCastStatusAsync();
+        else if (tag == "boost" && _device is not null)
+        {
+            RefreshBoostAppChoices();
+            await RefreshBoostCoreAsync();
+        }
         else if (tag == "diagnostics")
             await RefreshDiagnosticsAsync();
 
@@ -226,8 +313,10 @@ public sealed partial class MainWindow : Window
         if (_device is not null)
         {
             SidebarDeviceIcon.Glyph = "\uECAA";
-            SidebarDeviceTitle.Text = _device.FriendlyModel;
-            SidebarDeviceSubtitle.Text = $"{(_device.IsWireless ? "无线 ADB" : "USB 已连接")}{(_device.BatteryLevel.HasValue ? $" · {_device.BatteryLevel.Value}%" : "")}";
+            SidebarDeviceTitle.Text = DisplayNameFor(_device);
+            var battPart = _device.BatteryLevel.HasValue ? $" · {_device.BatteryLevel.Value}%" : "";
+            var tempPart = _device.BatteryTempC.HasValue ? $" · {_device.BatteryTempC.Value:0}°C" : "";
+            SidebarDeviceSubtitle.Text = $"{(_device.IsWireless ? "无线 ADB" : "USB 已连接")}{battPart}{tempPart}";
         }
         else
         {
@@ -238,6 +327,26 @@ public sealed partial class MainWindow : Window
                 : (_scanning ? "正在检测…" : "连接数据线以开始");
         }
 
+        // Multi-device pickers & transport buttons
+        _suppressToggleEvents = true;
+        if (_devices.Count > 1 && _device is not null)
+        {
+            var labels = _devices.Select(d => $"{DisplayNameFor(d)} · {(d.IsWireless ? "无线" : "USB")}").ToList();
+            int selIdx = Math.Max(0, _devices.FindIndex(d => d.HardwareId == _device.HardwareId));
+            SidebarDevicePicker.ItemsSource = labels;
+            SidebarDevicePicker.SelectedIndex = selIdx;
+            SidebarDevicePicker.Visibility = Visibility.Visible;
+            OverviewDevicePicker.ItemsSource = labels;
+            OverviewDevicePicker.SelectedIndex = selIdx;
+        }
+        else
+        {
+            SidebarDevicePicker.Visibility = Visibility.Collapsed;
+        }
+        _suppressToggleEvents = false;
+
+        SetAliasBtn.Visibility = _device is not null ? Visibility.Visible : Visibility.Collapsed;
+
         // Overview connected vs disconnected
         if (_device is not null)
         {
@@ -245,20 +354,56 @@ public sealed partial class MainWindow : Window
             DisconnectedDeviceGroup.Visibility = Visibility.Collapsed;
             QuickRecoveryGroup.Visibility = _device.Installed ? Visibility.Visible : Visibility.Collapsed;
 
-            OverviewModelText.Text = _device.FriendlyModel;
-            OverviewSystemText.Text = $"Android {_device.AndroidVersion}{(_device.SdkInt.HasValue ? $" (API {_device.SdkInt.Value})" : "")} · {(_device.IsWireless ? "无线 ADB" : "USB 数据线")}";
+            bool showMulti = _devices.Count > 1 || (_device.Transports?.Count ?? 0) > 1;
+            MultiDeviceGroup.Visibility = showMulti ? Visibility.Visible : Visibility.Collapsed;
+            if (showMulti)
+            {
+                OverviewDevicePicker.Visibility = _devices.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                TransportButtonsPanel.Children.Clear();
+                foreach (var t in _device.Transports ?? [])
+                {
+                    var btn = new Button
+                    {
+                        Content = t.IsWireless ? "无线 ADB" : "USB",
+                        IsEnabled = t.Serial != _device.Serial && !_busy,
+                        Tag = t.Serial
+                    };
+                    btn.Click += SwitchTransport_Click;
+                    TransportButtonsPanel.Children.Add(btn);
+                }
+                DeviceScopeNoteText.Text = $"所有写操作均绑定当前已选序列号（{_device.Serial}）、硬件标识（{_device.AppScope.Hardware}）和 Android 用户（User {_device.AppScope.User}）。";
+            }
+
+            OverviewModelText.Text = DisplayNameFor(_device);
+            OverviewSystemText.Text = $"{_device.FriendlyModel} · Android {_device.AndroidVersion}{(_device.SdkInt.HasValue ? $" (API {_device.SdkInt.Value})" : "")} · {(_device.IsWireless ? "无线 ADB" : "USB 数据线")}";
             OverviewServiceStatusText.Text = !_device.Installed
                 ? "未安装 OmniQuest"
                 : (_device.ServiceActive == true ? "ADB 服务已激活" : "待激活");
 
-            OverviewSerialText.Text = _device.Serial;
-            OverviewBatteryText.Text = _device.BatteryLevel.HasValue
+            OverviewSerialText.Text = _device.Serial == _device.AppScope.Hardware
+                ? _device.Serial
+                : $"{_device.Serial} ({_device.AppScope.Hardware})";
+            var battText = _device.BatteryLevel.HasValue
                 ? $"{_device.BatteryLevel.Value}%{(_device.BatteryCharging ? "（充电中）" : "")}"
-                : "—";
+                : "未知";
+            if (_device.BatteryTempC.HasValue) battText += $" · {_device.BatteryTempC.Value:0.0} °C";
+            OverviewBatteryText.Text = battText;
+
             OverviewVersionText.Text = _device.Installed
                 ? $"v{_device.InstalledVersion ?? "未知"}{(HasUpdate && LatestInstallableRelease is not null ? $"（可更新至 {LatestInstallableRelease.TagName}）" : "")}"
                 : "未安装";
-            OverviewWifiIpText.Text = string.IsNullOrEmpty(_device.WifiIp) ? "—" : _device.WifiIp;
+            OverviewWifiIpText.Text = string.IsNullOrEmpty(_device.WifiIp)
+                ? "—"
+                : (string.IsNullOrEmpty(_device.WifiSsid) ? _device.WifiIp : $"{_device.WifiSsid} · {_device.WifiIp}");
+
+            OverviewAuthText.Text = $"已授权 · Android 用户 {_device.AppScope.User}";
+            OverviewUptimeText.Text = _device.UptimeText ?? "未知";
+            OverviewAppCountText.Text = _device.InstalledAppCount.HasValue ? $"{_device.InstalledAppCount.Value} 个" : "未知";
+            OverviewRamText.Text = _device.AvailRamBytes.HasValue && _device.TotalRamBytes.HasValue
+                ? $"可用 {ByteFormatter.Format(_device.AvailRamBytes.Value)} / 共 {ByteFormatter.Format(_device.TotalRamBytes.Value)}"
+                : "未知";
+            OverviewAbiText.Text = _device.CpuAbi ?? "未知";
+            OverviewRefreshRateText.Text = _device.RefreshRateHz.HasValue ? $"{(int)_device.RefreshRateHz.Value} Hz" : "系统默认";
 
             if (_device.StorageTotalBytes.HasValue && _device.StorageUsedBytes.HasValue && _device.StorageFreeBytes.HasValue)
             {
@@ -276,6 +421,7 @@ public sealed partial class MainWindow : Window
             ConnectedDeviceGroup.Visibility = Visibility.Collapsed;
             DisconnectedDeviceGroup.Visibility = Visibility.Visible;
             QuickRecoveryGroup.Visibility = Visibility.Collapsed;
+            MultiDeviceGroup.Visibility = Visibility.Collapsed;
 
             DisconnectedTitleText.Text = _detectError?.Title ?? "未连接 Meta Quest";
             DisconnectedDescText.Text = _detectError?.Message ?? "使用支持数据传输的 USB 数据线连接头显后即可自动识别。";
@@ -289,6 +435,7 @@ public sealed partial class MainWindow : Window
         PrimaryActionBtn.IsEnabled = pEnabled && !_busy;
 
         OverviewRefreshBtn.IsEnabled = !_scanning && !_busy;
+        DirectActivateAdbBtn.IsEnabled = !_busy && _device?.Installed == true;
         AutoActivateToggle.IsEnabled = !_busy;
         OverviewForceStopBtn.IsEnabled = !_busy && _device?.Installed == true;
         OverviewPauseMapBtn.IsEnabled = !_busy && _device?.Installed == true;
@@ -300,17 +447,29 @@ public sealed partial class MainWindow : Window
         InstallReleaseBtn.IsEnabled = _device is not null && !_busy && (SelectedRelease?.IsInstallable == true);
         RefreshReleasesBtn.IsEnabled = !_busy;
 
-        // Files controls
-        NewFolderBtn.IsEnabled = _device is not null && !_busy;
-        UploadFilesBtn.IsEnabled = _device is not null && !_busy;
+        // Files & Media controls
+        NewFolderBtn.IsEnabled = _device is not null && !_busy && _filesSubSection == "files";
+        UploadFilesBtn.IsEnabled = _device is not null && !_busy && _filesSubSection == "files";
+        UploadFolderBtn.IsEnabled = _device is not null && !_busy && _filesSubSection == "files";
         RefreshFilesBtn.IsEnabled = _device is not null && !_busy;
         ParentDirBtn.IsEnabled = _device is not null && !_busy && _currentPath != "/sdcard";
+        FileBackBtn.IsEnabled = _device is not null && _fileHistoryIndex > 0;
+        FileForwardBtn.IsEnabled = _device is not null && _fileHistoryIndex < _fileHistory.Count - 1;
         CurrentPathText.Text = _currentPath;
+        MediaPreviewBtn.IsEnabled = _device is not null && !_busy;
+        MediaExportBtn.IsEnabled = _device is not null && !_busy;
+        MediaSyncNowBtn.IsEnabled = _device is not null && !_busy && _mediaItems.Count > 0;
 
         // Remote & Diagnostics controls
-        PushClipboardBtn.IsEnabled = _device is not null && !_busy;
+        PushClipboardBtn.IsEnabled = _clipboardAuthorized && _device is not null && !_busy;
+        PullClipboardBtn.IsEnabled = _clipboardAuthorized && _device is not null && !_busy;
+        QuickSendTextBtn.IsEnabled = _device is not null && !_busy;
+        OpenUrlBtn.IsEnabled = _device is not null && !_busy;
+        QuickSendFilesBtn.IsEnabled = _device is not null && !_busy;
         ConnectWirelessBtn.IsEnabled = !_busy;
         RestartAdbBtn.IsEnabled = !_busy;
+        RecoverServiceBtn.IsEnabled = _device?.Installed == true && !_busy;
+        UpdateCastUi();
     }
 
     private (string Title, string Desc, string Button, bool Enabled) ComputePrimaryActionState()
@@ -374,9 +533,24 @@ public sealed partial class MainWindow : Window
         _scanning = true;
         try
         {
-            var found = await _adb.DetectDeviceAsync();
+            var list = await _adb.DetectDevicesAsync();
+            _devices = list;
+            var found = list.FirstOrDefault(d => d.HardwareId == _selectedHardwareId) ?? list[0];
+            _selectedHardwareId = found.HardwareId;
+
             bool changed = _device?.Serial != found.Serial || _device?.AppScope != found.AppScope;
-            if (changed) ClearLibrary();
+            if (changed)
+            {
+                ClearLibrary();
+                _mediaItems = [];
+                _storageReport = null;
+                _transferQueue.OnDeviceSwitched(found.AppScope);
+                if (_usbTunnel is not null && _usbTunnel.Serial != found.Serial)
+                {
+                    await _adb.StopUsbWebCastTunnelAsync(_usbTunnel);
+                    _usbTunnel = null;
+                }
+            }
             _device = found;
             _detectError = null;
             UpdateAllUi();
@@ -386,7 +560,12 @@ public sealed partial class MainWindow : Window
             if (changed)
             {
                 if (_selectedTab == "apps") _ = LoadAppsAsync();
-                else if (_selectedTab == "files") await LoadFilesAsync(_currentPath);
+                else if (_selectedTab == "files")
+                {
+                    if (_filesSubSection == "media") await LoadMediaAsync();
+                    else await LoadFilesAsync(_currentPath, recordHistory: false);
+                }
+                else if (_selectedTab == "remote") await RefreshCastStatusAsync();
                 else if (_selectedTab == "diagnostics") await RefreshDiagnosticsAsync();
             }
 
@@ -399,17 +578,21 @@ public sealed partial class MainWindow : Window
         catch (AdbException ex)
         {
             if (_device != null) ClearLibrary();
+            _devices = [];
             _device = null;
             _detectError = ex;
             _autoAttemptedSerial = null;
+            _transferQueue.OnDeviceSwitched(null);
             UpdateAllUi();
         }
         catch (Exception ex)
         {
             if (_device != null) ClearLibrary();
+            _devices = [];
             _device = null;
             _detectError = AdbException.Translated(ex.Message);
             _autoAttemptedSerial = null;
+            _transferQueue.OnDeviceSwitched(null);
             UpdateAllUi();
         }
         finally
@@ -511,11 +694,13 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void DirectActivateAdb_Click(object sender, RoutedEventArgs e) => await ActivateAppAsync();
+
     private void AutoActivateToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressToggleEvents) return;
         _autoActivate = AutoActivateToggle.IsOn;
-        SaveAutoActivateSetting(_autoActivate);
+        SaveSettings();
         UpdateAllUi();
     }
 
@@ -572,14 +757,23 @@ public sealed partial class MainWindow : Window
 
     // ==================== FILES PAGE HANDLERS ====================
 
-    private async Task LoadFilesAsync(string path)
+    private async Task LoadFilesAsync(string path, bool recordHistory = true)
     {
         if (_device is null) return;
-        _currentPath = path;
+        var norm = AdbService.NormalizeRemotePath(path);
+        if (recordHistory && (_fileHistory.Count == 0 || _fileHistory[_fileHistoryIndex] != norm))
+        {
+            if (_fileHistoryIndex < _fileHistory.Count - 1)
+                _fileHistory.RemoveRange(_fileHistoryIndex + 1, _fileHistory.Count - _fileHistoryIndex - 1);
+            _fileHistory.Add(norm);
+            _fileHistoryIndex = _fileHistory.Count - 1;
+        }
+        _currentPath = norm;
+        UpdateFileBreadcrumbs();
         UpdateAllUi();
         try
         {
-            _files = await _adb.ListFilesAsync(_device.Serial, path);
+            _files = await _adb.ListFilesAsync(_device.Serial, norm);
             ApplyFilesFilter();
         }
         catch (Exception ex)
@@ -591,9 +785,10 @@ public sealed partial class MainWindow : Window
     private void ApplyFilesFilter()
     {
         var q = (FileSearchBox.Text ?? "").Trim();
-        var filtered = string.IsNullOrEmpty(q)
-            ? _files
-            : _files.Where(f => f.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        bool showHidden = ShowHiddenFilesCheck.IsChecked == true;
+        var filtered = _files.Where(f =>
+            (showHidden || !f.IsHidden) &&
+            (string.IsNullOrEmpty(q) || f.Name.Contains(q, StringComparison.OrdinalIgnoreCase))).ToList();
 
         FilesListView.ItemsSource = filtered;
         FileCountText.Text = _device is not null ? $"{filtered.Count} 项" : "";
@@ -601,6 +796,7 @@ public sealed partial class MainWindow : Window
         FilesEmptyText.Text = _device is null
             ? "连接 Meta Quest 后可浏览文件，或将文件拖入窗口上传"
             : (string.IsNullOrEmpty(q) ? "此文件夹为空，可直接将电脑文件拖入窗口上传" : "没有匹配的文件");
+        UpdateFileSelectionBar();
     }
 
     private async void FileShortcut_Click(object sender, RoutedEventArgs e)
@@ -617,9 +813,15 @@ public sealed partial class MainWindow : Window
         await LoadFilesAsync(string.IsNullOrEmpty(parent) ? "/sdcard" : parent);
     }
 
-    private async void RefreshFiles_Click(object sender, RoutedEventArgs e) => await LoadFilesAsync(_currentPath);
+    private async void RefreshFiles_Click(object sender, RoutedEventArgs e)
+    {
+        if (_filesSubSection == "media") await LoadMediaAsync();
+        else await LoadFilesAsync(_currentPath, recordHistory: false);
+    }
 
     private void FileSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilesFilter();
+
+    private void ShowHiddenFilesCheck_Changed(object sender, RoutedEventArgs e) => ApplyFilesFilter();
 
     private async void FilesListView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
@@ -796,7 +998,11 @@ public sealed partial class MainWindow : Window
 
     // ==================== REMOTE CONNECT HANDLERS ====================
 
-    private void RefreshRemote_Click(object sender, RoutedEventArgs e) => _remoteHost.RefreshNetwork();
+    private async void RefreshRemote_Click(object sender, RoutedEventArgs e)
+    {
+        _remoteHost.RefreshNetwork();
+        await RefreshCastStatusAsync();
+    }
 
     private void RegeneratePairingCode_Click(object sender, RoutedEventArgs e) => _remoteHost.RegenerateCode();
 

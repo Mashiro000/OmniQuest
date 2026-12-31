@@ -1,6 +1,6 @@
 # OmniQuest 小帮手（OmniQuest Companion）
 
-[查看 2.2.0 更新日志](CHANGELOG.md)
+[查看 2.0.0 更新日志](CHANGELOG.md)
 
 OmniQuest 小帮手是面向 Meta Quest 用户的原生桌面端配套工具，各平台均严格采用官方原生界面框架与系统设计规范开发：
 

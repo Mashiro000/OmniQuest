@@ -169,6 +169,21 @@ public sealed class TransferTaskItem
     public string DisplayName => Direction == "upload"
         ? System.IO.Path.GetFileName(LocalPath)
         : System.IO.Path.GetFileName(RemotePath);
+    public string DirectionLabel => Direction == "upload" ? "上传" : "导出";
+    public string StatusLabel => Status switch
+    {
+        "queued" => "排队中",
+        "running" => "传输中",
+        "paused" => "已暂停",
+        "completed" => "已完成",
+        "failed" => "失败",
+        "cancelled" => "已取消",
+        _ => Status
+    };
+    public string Subtitle => $"{DirectionLabel} · {StatusLabel}{(Verified ? " · 已校验" : "")}{(SpeedBytesPerSec > 0 && Status == "completed" ? $" · {ByteFormatter.Format(TotalBytes)} · 均速 {ByteFormatter.Format((long)SpeedBytesPerSec)}/s" : (TotalBytes > 0 ? $" · {ByteFormatter.Format(TotalBytes)}" : ""))}";
+    public string TargetLine => Direction == "upload" ? $"→ {RemotePath}" : $"→ {LocalPath}";
+    public string ErrorText => ErrorMessage ?? "";
+    public Visibility ErrorVisibility => string.IsNullOrWhiteSpace(ErrorMessage) ? Visibility.Collapsed : Visibility.Visible;
 }
 
 public sealed record StorageCategoryStat(string Id, string Title, long Bytes, bool IsEstimated, string Note)
@@ -198,6 +213,8 @@ public sealed record UsbWebCastTunnel(string Serial, int LocalPort, int RemotePo
     public string LocalUrl => $"http://127.0.0.1:{LocalPort}/";
 }
 
+public sealed record WebCastLiveStatus(bool Running, int? Port, string? AccessCode, string? BaseUrl);
+
 public sealed record BoostCapabilityProbe(
     string TextureWidth,
     string TextureHeight,
@@ -218,7 +235,22 @@ public sealed record BoostProfileDraft(
     int? CpuLevel,
     int? GpuLevel,
     int? FfrLevel,
-    bool? DynamicFfr);
+    bool? DynamicFfr)
+{
+    public string Summary
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (TextureWidth.HasValue && TextureHeight.HasValue) parts.Add($"{TextureWidth}×{TextureHeight}");
+            if (RefreshRateHz.HasValue) parts.Add($"{RefreshRateHz}Hz");
+            if (CpuLevel.HasValue) parts.Add($"CPU {CpuLevel}");
+            if (GpuLevel.HasValue) parts.Add($"GPU {GpuLevel}");
+            if (FfrLevel.HasValue) parts.Add($"FFR {FfrLevel}{(DynamicFfr == true ? " (动态)" : "")}");
+            return parts.Count == 0 ? "默认参数" : string.Join(" · ", parts);
+        }
+    }
+}
 
 public sealed record BackupAppEntry(
     string PackageName,

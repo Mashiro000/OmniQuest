@@ -59,12 +59,12 @@ struct RemoteConnectView: View {
         .navigationTitle("投屏与互联")
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Picker("模式", selection: $mode) {
+                Picker("", selection: $mode) {
                     ForEach(CastMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 220)
+                .fixedSize()
             }
 
             ToolbarItem(placement: .primaryAction) {

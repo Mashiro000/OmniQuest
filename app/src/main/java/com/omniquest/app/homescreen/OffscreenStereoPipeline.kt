@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import kotlinx.coroutines.runBlocking
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -28,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * - When [stereoEnabled] is false: draws identical full-frame 2D into both halves so each eye
  *   sees a crisp single 2D image with zero double-image and zero depth inference overhead.
- * - When [stereoEnabled] is true: runs live MiDaS depth inference asynchronously (~15Hz on new
+ * - When [stereoEnabled] is true: runs live Depth Anything inference asynchronously (~15Hz on new
  *   frames only) and draws left-eye / right-eye warped images into the left / right halves.
  *   Horizon OS OpenXR hardware compositor sends left half ONLY to left eye and right half ONLY
  *   to right eye for TRUE optical stereoscopic 3D.
@@ -129,12 +130,29 @@ internal class OffscreenStereoPipeline(
     fun ensureModelLoaded() {
         if (estimator.isReady || released) return
         inferenceExecutor.execute {
-            val file = MidasDepthEstimator.findModelFile(context) ?: run {
-                Log.w(TAG, "depth_model.tflite missing; stereo warp stays flat until model is present")
-                return@execute
+            val directLoad = estimator.loadBundledOrFile()
+            if (directLoad.isSuccess) return@execute
+
+            // The model is intentionally absent from the APK. Download it only after the
+            // user enables stereoscopic mode, then keep it in app storage for later use.
+            val downloaded = runBlocking {
+                MidasDepthEstimator.downloadModelIfMissing(context) { pct ->
+                    Log.d(TAG, "Downloading depth model: $pct%")
+                }
             }
-            estimator.load(file).onFailure {
-                Log.w(TAG, "Failed to load MiDaS model", it)
+            downloaded.fold(
+                onSuccess = { file ->
+                    estimator.load(file).onFailure {
+                        Log.w(TAG, "Failed to load downloaded depth model", it)
+                    }
+                },
+                onFailure = { error ->
+                    Log.w(TAG, "Failed to download depth model", error)
+                },
+            )
+            if (estimator.isReady) return@execute
+            directLoad.exceptionOrNull()?.let {
+                Log.w(TAG, "Bundled depth model unavailable", it)
             }
         }
     }
@@ -422,14 +440,13 @@ vec4 sampleVideo(vec2 uv) {
 }
 
 vec2 warpUv(vec2 uv, float eyeSign) {
+    float edgeFade = smoothstep(0.0, 0.045, uv.x) * smoothstep(0.0, 0.045, 1.0 - uv.x);
     float d = sampleDepthSmooth(uv);
-    float shift = (d - uConvergence) * uDisparity * eyeSign;
-    vec2 uv1 = uv - vec2(shift, 0.0);
+    float shift = (d - uConvergence) * uDisparity * eyeSign * edgeFade;
+    vec2 uv1 = vec2(clamp(uv.x - shift, 0.0, 1.0), uv.y);
     float d2 = sampleDepthSmooth(uv1);
-    float shift2 = (mix(d, d2, 0.65) - uConvergence) * uDisparity * eyeSign;
-    vec2 warped = uv - vec2(shift2, 0.0);
-    float zoom = 1.0 - uDisparity * 1.1;
-    return (warped - 0.5) * zoom + 0.5;
+    float shift2 = (mix(d, d2, 0.55) - uConvergence) * uDisparity * eyeSign * edgeFade;
+    return vec2(clamp(uv.x - shift2, 0.0, 1.0), uv.y);
 }
 
 void main() {
@@ -439,7 +456,7 @@ void main() {
         fragColor = sampleVideo(eyeUv);
         return;
     }
-    float eyeSign = isRight > 0.5 ? 0.5 : -0.5;
+    float eyeSign = isRight > 0.5 ? -0.5 : 0.5;
     fragColor = sampleVideo(warpUv(eyeUv, eyeSign));
 }
 """

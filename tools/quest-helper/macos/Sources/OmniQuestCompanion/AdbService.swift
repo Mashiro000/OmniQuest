@@ -252,6 +252,46 @@ actor AdbService {
         "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 
+    /// Streams `adb track-devices` so USB plug/unplug and authorization changes trigger immediate detection.
+    nonisolated func startDeviceTracker(onChange: @escaping @Sendable () -> Void) -> Task<Void, Never> {
+        Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let adbURL = try? await self.resolveAdbURL() else {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+                let process = Process()
+                process.executableURL = adbURL
+                process.arguments = ["track-devices"]
+                process.currentDirectoryURL = adbURL.deletingLastPathComponent()
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = Pipe()
+                let handle = pipe.fileHandleForReading
+                handle.readabilityHandler = { fh in
+                    let data = fh.availableData
+                    if !data.isEmpty {
+                        onChange()
+                    }
+                }
+                do {
+                    try process.run()
+                    await withTaskCancellationHandler {
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            process.terminationHandler = { _ in cont.resume() }
+                        }
+                    } onCancel: {
+                        if process.isRunning { process.terminate() }
+                    }
+                } catch {}
+                handle.readabilityHandler = nil
+                if !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                }
+            }
+        }
+    }
+
     func detectDevices() async throws -> [DeviceInfo] {
         let list = try await run(["devices"], timeout: 8)
         var ready: [String] = []
@@ -902,7 +942,10 @@ actor AdbService {
     }
 
     func listFiles(serial: String, path: String) async throws -> [RemoteFileItem] {
-        let safePath = escapeShellArg(path)
+        let cleanBase = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
+        // Always append trailing slash so Android symlinks like /sdcard -> /storage/self/primary list their contents.
+        let listTarget = cleanBase.hasSuffix("/") ? cleanBase : "\(cleanBase)/"
+        let safePath = escapeShellArg(listTarget)
         let (ok, out) = await runRaw(["-s", serial, "shell", "ls -la \(safePath)"], timeout: 12)
         if !ok {
             if out.lowercased().contains("no such file") { return [] }
@@ -926,7 +969,6 @@ actor AdbService {
             }
             let name = String(line[cursor...]).trimmingCharacters(in: .whitespaces)
             if name == "." || name == ".." || name.isEmpty { continue }
-            let cleanBase = path.hasSuffix("/") ? String(path.dropLast()) : path
             items.append(RemoteFileItem(name: name, path: "\(cleanBase)/\(name)", isDirectory: isDir, sizeBytes: size, modifiedText: dateText))
         }
         return items.sorted {

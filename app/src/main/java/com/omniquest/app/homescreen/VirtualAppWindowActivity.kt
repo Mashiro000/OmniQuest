@@ -12,15 +12,24 @@ import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,30 +63,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.questui.QuestActivityIndicator
-import dev.questui.QuestOrnamentToolbar
-import dev.questui.QuestSelectionItem
 import dev.questui.QuestTheme
 import dev.questui.configureQuestGlass
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import metavrx.layout.compose.SpatialScene
-import metavrx.layout.window.compose.layout.OffsetStep
-import metavrx.layout.window.compose.layout.WindowAnchor
-import metavrx.layout.window.compose.layout.WindowEdge
-import metavrx.layout.window.compose.layout.WindowModifier
-import metavrx.layout.window.compose.layout.anchor
-import metavrx.layout.window.compose.layout.offset
-import metavrx.layout.window.compose.layout.size
 
 /**
  * Standalone resizable window that hosts a 2D app on an off-screen [VirtualDisplay]
- * with real-time on-device MiDaS 2D->3D stereoscopic rendering (GLES3 + TFLite).
+ * with real-time on-device Depth Anything 2D->3D stereoscopic rendering (GLES3 + TFLite).
  * Closing this window destroys the virtual display AND force-stops the hosted app.
  */
 class VirtualAppWindowActivity : ComponentActivity() {
@@ -85,9 +85,7 @@ class VirtualAppWindowActivity : ComponentActivity() {
         const val EXTRA_ACTIVITY = "virtual_activity"
         const val EXTRA_LABEL = "virtual_label"
 
-        private val OrnamentShadowPadding = 16.dp
-        private val OrnamentOuterGap = 17.dp
-        private val DISPARITY_LEVELS = listOf(0.016f to "弱", 0.028f to "中", 0.042f to "强")
+        private val DISPARITY_LEVELS = listOf(0.032f to "弱", 0.048f to "中", 0.070f to "强")
 
         internal fun launch(context: Context, app: LaunchableApp) {
             val pkg = app.component.packageName
@@ -133,13 +131,11 @@ class VirtualAppWindowActivity : ComponentActivity() {
 
         setContent {
             QuestTheme {
-                SpatialScene {
-                    VirtualAppWindowContent(
-                        session = active,
-                        estimator = estimator,
-                        onCloseAndKillApp = { closeAndTerminate() },
-                    )
-                }
+                VirtualAppWindowContent(
+                    session = active,
+                    estimator = estimator,
+                    onCloseAndKillApp = { closeAndTerminate() },
+                )
             }
         }
     }
@@ -220,30 +216,36 @@ class VirtualAppWindowActivity : ComponentActivity() {
         val ensureModelLoaded: () -> Unit = {
             if (!estimator.isReady && !modelLoading) {
                 modelLoading = true
-                modelStatus = "正在加载 MiDaS 深度模型…"
+                modelStatus = "正在初始化 3D 深度引擎…"
                 scope.launch {
-                    val fileResult = MidasDepthEstimator.downloadModelIfMissing(context) { pct ->
-                        scope.launch(Dispatchers.Main) {
-                            modelStatus = "正在下载深度模型 $pct%…"
+                    val directLoad = withContext(Dispatchers.IO) { estimator.loadBundledOrFile() }
+                    if (directLoad.isSuccess) {
+                        backendLabel = estimator.backendLabel
+                        modelStatus = null
+                    } else {
+                        val fileResult = MidasDepthEstimator.downloadModelIfMissing(context) { pct ->
+                            scope.launch(Dispatchers.Main) {
+                                modelStatus = "正在下载深度模型 $pct%…"
+                            }
                         }
+                        fileResult.fold(
+                            onSuccess = { file ->
+                                val loadRes = withContext(Dispatchers.IO) { estimator.load(file) }
+                                loadRes.fold(
+                                    onSuccess = {
+                                        backendLabel = estimator.backendLabel
+                                        modelStatus = null
+                                    },
+                                    onFailure = { err ->
+                                        modelStatus = "模型加载失败：${err.message ?: "未知错误"}"
+                                    },
+                                )
+                            },
+                            onFailure = { err ->
+                                modelStatus = err.message ?: "模型下载失败"
+                            },
+                        )
                     }
-                    fileResult.fold(
-                        onSuccess = { file ->
-                            val loadRes = withContext(Dispatchers.IO) { estimator.load(file) }
-                            loadRes.fold(
-                                onSuccess = {
-                                    backendLabel = estimator.backendLabel
-                                    modelStatus = null
-                                },
-                                onFailure = { err ->
-                                    modelStatus = "模型加载失败：${err.message ?: "未知错误"}"
-                                },
-                            )
-                        },
-                        onFailure = { err ->
-                            modelStatus = err.message ?: "模型下载失败"
-                        },
-                    )
                     modelLoading = false
                 }
             }
@@ -253,7 +255,7 @@ class VirtualAppWindowActivity : ComponentActivity() {
         val surfaceShape = RoundedCornerShape(26.dp)
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // GPU video + real-time MiDaS stereo surface
+            // GPU video + real-time depth-model stereo surface
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -424,112 +426,166 @@ class VirtualAppWindowActivity : ComponentActivity() {
                     }
                 }
 
-                // Live 3D mode / MiDaS status pill
-                AnimatedVisibility(
-                    visible = (is3dActive || modelStatus != null) && !loading && errorMessage == null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 14.dp),
-                ) {
-                    val statusText = when {
-                        modelStatus != null -> modelStatus.orEmpty()
-                        inferenceMs > 0L -> "${stereoMode.shortLabel} · MiDaS $backendLabel ${inferenceMs}ms · 强度${DISPARITY_LEVELS[disparityIdx].second}"
-                        else -> "${stereoMode.shortLabel} · 强度${DISPARITY_LEVELS[disparityIdx].second}"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xCC12161F))
-                            .border(0.75.dp, Color(0xFF4DA3FF).copy(alpha = 0.65f), CircleShape)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (modelLoading) {
-                            QuestActivityIndicator(size = 14.dp, animated = true)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.ViewInAr,
-                                contentDescription = null,
-                                tint = Color(0xFF5FB0FF),
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                        Text(
-                            text = statusText,
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
+                // Top hover auto-expanding borderless control pill (consistent with OMNI Link DesktopCastWindowActivity)
+                val opaqueSurfaceColor = Color(0xFF1C212A)
+                val triggerHoverSource = remember { MutableInteractionSource() }
+                val hoveringTrigger by triggerHoverSource.collectIsHoveredAsState()
+                val barHoverSource = remember { MutableInteractionSource() }
+                val hoveringBar by barHoverSource.collectIsHoveredAsState()
+                var barVisible by remember { mutableStateOf(false) }
+                var revealNonce by remember { mutableIntStateOf(0) }
+                var hoveredTip by remember { mutableStateOf<String?>(null) }
+
+                LaunchedEffect(hoveringTrigger, hoveringBar, revealNonce) {
+                    if (hoveringTrigger || hoveringBar) {
+                        barVisible = true
+                    } else if (barVisible) {
+                        delay(2200L)
+                        barVisible = false
+                        hoveredTip = null
                     }
                 }
-            }
 
-            // Fixed-size external bottom Ornament toolbar (anchored 17dp below window edge)
-            val items: List<Triple<ImageVector, String, () -> Unit>> = listOf(
-                Triple(Icons.AutoMirrored.Rounded.ArrowBack, "返回") {
-                    VirtualAppSessionManager.sendKey(context, session, KeyEvent.KEYCODE_BACK)
-                },
-                Triple(Icons.Rounded.ViewInAr, if (is3dActive) "关闭 3D 视差" else "开启 3D 视差") {
-                    val next = if (is3dActive) VirtualStereoMode.OFF else VirtualStereoMode.SBS
-                    stereoMode = next
-                    if (next != VirtualStereoMode.OFF) {
-                        ensureModelLoaded()
-                    }
-                },
-                Triple(Icons.Rounded.Tune, "视差强度：${DISPARITY_LEVELS[disparityIdx].second}") {
-                    val nextIdx = (disparityIdx + 1) % DISPARITY_LEVELS.size
-                    disparityIdx = nextIdx
-                    disparityValue = DISPARITY_LEVELS[nextIdx].first
-                },
-                Triple(Icons.Rounded.Close, "关闭应用") {
-                    onCloseAndKillApp()
-                },
-            )
-            val slotWidth = 54.dp
-            val toolbarWidth = (items.size * 54 + 24).dp
+                val liveStatusText = when {
+                    modelStatus != null -> modelStatus.orEmpty()
+                    is3dActive && inferenceMs > 0L -> "${stereoMode.shortLabel} · MiDaS $backendLabel ${inferenceMs}ms · 强度${DISPARITY_LEVELS[disparityIdx].second}"
+                    is3dActive -> "${stereoMode.shortLabel} · 强度${DISPARITY_LEVELS[disparityIdx].second}"
+                    else -> null
+                }
 
-            HomeAccessory(
-                key = "virtual-app-ornament-${session.packageName}",
-                placement = externalBottomOrnamentPlacement(toolbarWidth, HomeToolbarHeight),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                QuestOrnamentToolbar(
+                Box(
                     modifier = Modifier
-                        .width(toolbarWidth)
-                        .shadow(12.dp, CircleShape),
-                    color = Color(0xF024201D),
-                    horizontalPadding = 12.dp,
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    items.forEachIndexed { idx, (icon, label, action) ->
-                        val isStereo = idx == 1
-                        val isClose = idx == 3
-                        QuestSelectionItem(
-                            selected = isStereo && is3dActive,
-                            label = label,
-                            onClick = action,
+                    if (!barVisible) {
+                        Box(
                             modifier = Modifier
-                                .width(slotWidth)
-                                .height(48.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isStereo && is3dActive) Color(0xFF0A84FF).copy(alpha = 0.85f)
-                                    else Color.Transparent
-                                ),
-                        ) { active ->
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = when {
-                                    isClose -> Color(0xFFFF6961)
-                                    isStereo && is3dActive -> Color.White
-                                    active -> Color.White
-                                    else -> Color.White.copy(alpha = 0.85f)
+                                .padding(top = 4.dp)
+                                .width(88.dp)
+                                .height(22.dp)
+                                .hoverable(triggerHoverSource)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    barVisible = true
+                                    revealNonce++
                                 },
-                                modifier = Modifier.size(22.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 52.dp, height = 5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.58f)),
                             )
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 10.dp),
+                    ) {
+                        AnimatedVisibility(
+                            visible = barVisible,
+                            enter = slideInVertically(tween(180)) { -it } + fadeIn(tween(160)),
+                            exit = slideOutVertically(tween(160)) { -it } + fadeOut(tween(140)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .shadow(
+                                        14.dp,
+                                        CircleShape,
+                                        ambientColor = Color.Black.copy(alpha = 0.4f),
+                                        spotColor = Color.Black.copy(alpha = 0.4f),
+                                    )
+                                    .clip(CircleShape)
+                                    .background(opaqueSurfaceColor)
+                                    .hoverable(barHoverSource)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                VirtualTopPillIconButton(
+                                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    tip = "返回",
+                                    onHoverChange = { h -> hoveredTip = if (h) "返回" else null },
+                                    onClick = {
+                                        revealNonce++
+                                        VirtualAppSessionManager.sendKey(context, session, KeyEvent.KEYCODE_BACK)
+                                    },
+                                )
+                                val modeTip = "3D 模式：${stereoMode.label}"
+                                VirtualTopPillIconButton(
+                                    icon = Icons.Rounded.ViewInAr,
+                                    tip = modeTip,
+                                    active = is3dActive,
+                                    onHoverChange = { h -> hoveredTip = if (h) modeTip else null },
+                                    onClick = {
+                                        revealNonce++
+                                        val next = stereoMode.next()
+                                        stereoMode = next
+                                        if (next.needsDepthModel) {
+                                            ensureModelLoaded()
+                                        }
+                                    },
+                                )
+                                val disparityTip = "视差强度：${DISPARITY_LEVELS[disparityIdx].second}"
+                                VirtualTopPillIconButton(
+                                    icon = Icons.Rounded.Tune,
+                                    tip = disparityTip,
+                                    active = is3dActive,
+                                    onHoverChange = { h -> hoveredTip = if (h) disparityTip else null },
+                                    onClick = {
+                                        revealNonce++
+                                        val nextIdx = (disparityIdx + 1) % DISPARITY_LEVELS.size
+                                        disparityIdx = nextIdx
+                                        disparityValue = DISPARITY_LEVELS[nextIdx].first
+                                    },
+                                )
+                                VirtualTopPillIconButton(
+                                    icon = Icons.Rounded.Close,
+                                    tip = "关闭应用",
+                                    destructive = true,
+                                    onHoverChange = { h -> hoveredTip = if (h) "关闭应用" else null },
+                                    onClick = onCloseAndKillApp,
+                                )
+                            }
+                        }
+
+                        val pillMessage = when {
+                            modelStatus != null -> modelStatus
+                            barVisible && hoveredTip != null -> hoveredTip
+                            barVisible && liveStatusText != null -> liveStatusText
+                            else -> null
+                        }
+                        AnimatedVisibility(
+                            visible = pillMessage != null && !loading && errorMessage == null,
+                            enter = fadeIn(tween(110)),
+                            exit = fadeOut(tween(90)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(opaqueSurfaceColor)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (modelLoading) {
+                                    QuestActivityIndicator(size = 13.dp, animated = true)
+                                }
+                                Text(
+                                    text = pillMessage.orEmpty(),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -537,14 +593,45 @@ class VirtualAppWindowActivity : ComponentActivity() {
         }
     }
 
-    private fun externalBottomOrnamentPlacement(accessoryWidth: Dp, accessoryHeight: Dp): WindowModifier {
-        val toolbarBottomY = -(OrnamentOuterGap + HomeToolbarHeight)
-        val centerY = toolbarBottomY + accessoryHeight / 2
-        return WindowModifier.size(
-            accessoryWidth + OrnamentShadowPadding * 2,
-            accessoryHeight + OrnamentShadowPadding * 2,
+    @Composable
+    private fun VirtualTopPillIconButton(
+        icon: ImageVector,
+        tip: String,
+        active: Boolean = false,
+        destructive: Boolean = false,
+        onHoverChange: (Boolean) -> Unit,
+        onClick: () -> Unit,
+    ) {
+        val source = remember { MutableInteractionSource() }
+        val hovered by source.collectIsHoveredAsState()
+        LaunchedEffect(hovered) { onHoverChange(hovered) }
+
+        val bg by animateColorAsState(
+            targetValue = when {
+                destructive && hovered -> Color(0xFFFF4D4F)
+                destructive -> Color(0xFFE53935)
+                active -> Color(0x5538BDF8)
+                hovered -> Color.White.copy(alpha = 0.22f)
+                else -> Color.White.copy(alpha = 0.08f)
+            },
+            label = "VirtualTopPillBg",
         )
-            .anchor(WindowAnchor(parent = WindowEdge.Bottom, child = WindowEdge.Center))
-            .offset(x = 0.dp, y = centerY, z = OffsetStep.Near)
+        val fg = when {
+            destructive -> Color.White
+            active -> Color(0xFF7DD3FC)
+            else -> Color.White.copy(alpha = 0.94f)
+        }
+
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .hoverable(source)
+                .clickable(interactionSource = source, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = tip, tint = fg, modifier = Modifier.size(20.dp))
+        }
     }
 }

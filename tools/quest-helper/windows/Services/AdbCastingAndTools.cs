@@ -18,11 +18,38 @@ public sealed partial class AdbService
         return null;
     }
 
-    public async Task<(bool Started, int? Port, string Message)> StartQuestWebCastAsync(DeviceInfo device)
+    public async Task<WebCastLiveStatus> QueryWebCastStatusAsync(string serial)
+    {
+        var outText = await TryShellAsync(serial, $"content call --uri {ShizukuProvider} --method webCastStatus", 5);
+        if (!string.IsNullOrEmpty(outText) && outText.Contains("webCastRunning=", StringComparison.Ordinal))
+        {
+            bool running = outText.Contains("webCastRunning=true", StringComparison.Ordinal);
+            int? port = null;
+            var pm = Regex.Match(outText, @"webCastPort=(\d+)");
+            if (pm.Success && int.TryParse(pm.Groups[1].Value, out var p) && p > 0) port = p;
+            string? code = null;
+            var cm = Regex.Match(outText, @"webCastCode=([^,\}\s]+)");
+            if (cm.Success && !string.IsNullOrEmpty(cm.Groups[1].Value) && cm.Groups[1].Value != "null")
+                code = cm.Groups[1].Value;
+            string? url = null;
+            var um = Regex.Match(outText, @"webCastUrl=([^,\}\s]+)");
+            if (um.Success && !string.IsNullOrEmpty(um.Groups[1].Value) && um.Groups[1].Value != "null")
+                url = um.Groups[1].Value;
+            if (running || port.HasValue)
+                return new WebCastLiveStatus(running, port, code, url);
+        }
+        var detected = await DetectWebCastPortAsync(serial);
+        if (detected.HasValue)
+            return new WebCastLiveStatus(true, detected, null, null);
+        return new WebCastLiveStatus(false, null, null, null);
+    }
+
+    public async Task<(bool Started, WebCastLiveStatus Status, string Message)> StartQuestWebCastAsync(DeviceInfo device)
     {
         await ConfirmDeviceAsync(device);
-        var existing = await DetectWebCastPortAsync(device.Serial);
-        if (existing.HasValue) return (true, existing, $"头显投屏已在运行中（端口 {existing.Value}）。");
+        var existing = await QueryWebCastStatusAsync(device.Serial);
+        if (existing.Running && existing.Port.HasValue)
+            return (true, existing, $"头显投屏已在运行中（端口 {existing.Port.Value}）。");
         if (!device.Installed)
             throw new AdbException("未安装头显端 OmniQuest", "请先在「设备概览」安装 OmniQuest，再开启头显投屏。", "安装并激活后即可一键开启头显投屏。");
         var outText = await TryShellAsync(device.Serial, $"content call --uri {ShizukuProvider} --method startWebCastAdb", 8) ?? "";
@@ -31,13 +58,23 @@ public sealed partial class AdbService
             for (int i = 0; i < 12; i++)
             {
                 await Task.Delay(500);
-                var p = await DetectWebCastPortAsync(device.Serial);
-                if (p.HasValue) return (true, p, $"已开启头显投屏（端口 {p.Value}），现在可以直接观看。");
+                var st = await QueryWebCastStatusAsync(device.Serial);
+                if (st.Running && st.Port.HasValue)
+                    return (true, st, $"已开启头显投屏（端口 {st.Port.Value}），现在可以直接观看。");
             }
-            return (false, null, "已发送开启指令，若未自动启动请在头显内确认授权。");
+            return (false, await QueryWebCastStatusAsync(device.Serial), "已发送开启指令，若未自动启动请在头显内确认授权。");
         }
         await RunRawAsync(["-s", device.Serial, "shell", $"am start -n {OmniPackageName}/com.omniquest.app.MainActivity"], 8);
-        return (false, null, "已在头显打开 OmniQuest。请在头显「OmniLink → 网页投屏」点击开始投屏，开启后此处会自动识别。");
+        return (false, new WebCastLiveStatus(false, null, null, null), "已在头显打开 OmniQuest。请在头显「OmniLink → 网页投屏」点击开始投屏，开启后此处会自动识别。");
+    }
+
+    public async Task<string> StopQuestWebCastAsync(DeviceInfo device)
+    {
+        await ConfirmDeviceAsync(device);
+        var outText = await TryShellAsync(device.Serial, $"content call --uri {ShizukuProvider} --method stopWebCast", 6) ?? "";
+        if (outText.Contains("webCastRunning=", StringComparison.Ordinal))
+            return "已停止头显投屏。";
+        throw new AdbException("请在头显端停止", "当前头显 OmniQuest 版本暂不支持远程停止投屏。", "请在头显 OmniLink 面板中点击停止投屏。", outText);
     }
 
     public async Task<UsbWebCastTunnel> StartUsbWebCastTunnelAsync(DeviceInfo device, int remotePort, int localPort = 18765)

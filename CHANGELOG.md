@@ -2,7 +2,7 @@
 
 ## v2.0.0
 
-OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增 **Mac / Windows 电脑桌面串流、跨屏键鼠协同（UHID）、头显麦克风回传、Android 手机双向文件传输与应用/数据导入**，新增独立 **Omni 控制中心**、**15 种比例自适应无线投屏接收窗口** 与 **OmniBoost 单游戏多套配置**，同时重构主界面导航与多项工具整合。
+OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增 **任意 2D 应用窗口实时 AI 3D 立体化（MiDaS GPU 景深）**，全面打通 **Mac / Windows 电脑桌面串流、跨屏键鼠协同（UHID）、头显麦克风回传、Android 手机双向文件传输与应用/数据导入**，新增独立 **Omni 控制中心**、**15 种比例自适应无线投屏接收窗口** 与 **OmniBoost 单游戏多套配置**，同时重构主界面导航与多项工具整合。
 
 > **重要提醒（尚未完成的功能）**
 > 本版本「设备 → 优化与清理」下的 **智能优化、垃圾清理、清理工具、空间透镜** 仍处于开发阶段，可能出现扫描耗时过长、重复扫描或清理异常，**当前请暂勿用于日常清理**。首次进入各模块时会弹出风险提示，需等待 15 秒后方可确认继续。
@@ -45,7 +45,11 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
   - 支持在头显和电脑间传送剪贴板文本，并可固定常用电脑应用。Windows 串流需要 FFmpeg，虚拟屏和麦克风回传需要相应驱动。
   - 新增 **「电脑应用」面板**（`HomeMacAppsPane`），可在头显主屏幕直接查看和打开已连接电脑的应用。
   - 长按主屏幕应用图标支持打开完整快捷操作菜单；优化文件夹编辑、拖拽排序与空间桥接服务。
-- **实验性「虚拟屏视差窗口」（2D 应用 3D 景深）**：引入 TensorFlow Lite（支持 GPU 加速）与 MiDaS 深度估计管线，探索在 Quest 中把普通 2D Android 应用实时渲染为带景深视差的立体窗口。
+- **任意 2D 应用窗口实时 3D 立体化（虚拟屏视差窗口）**：
+  - 在 Omni 启动器中可为任意 2D Android 应用开启「虚拟屏视差窗口」，通过实时 GPU 渲染管线（`VirtualAppWindowActivity` / `OffscreenStereoPipeline` / `VirtualStereoGlView`）把普通 2D 应用、视频与网页实时转换为带双目景深的 3D 立体画面。
+  - **MiDaS v2.1 Small FP16 实时深度估计**：支持模型 SHA-256 校验，Quest 3 优先启用 **TensorFlow Lite GPU 硬件加速**，不可用时自动平滑回退 4 线程 CPU 推理。
+  - **深度稳像与防抖算法**：采用 `2%–98%` 稳健分位数深度拉伸（避免字幕与黑边压平景深）、深度范围时序平滑及**运动自适应 EMA 滤波**（静止画面稳像不闪烁、运动画面低延迟跟手）。
+  - **交互与调节**：配备与 OmniLink 一致的顶部悬停自动展开无边框胶囊控制栏，支持一键切换 2D / 3D 立体模式、**弱 / 中 / 强三档视差强度**，并实时显示推理后端与耗时。
 - **输入法优化**：工具箱新增独立「输入法」管理与预览窗口，优化内置雾凇全拼等输入法在多窗口及投屏场景下的输入体验。
 
 ### 四、游戏调校、后台守护、按键映射与文件管理
@@ -62,24 +66,26 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
 - **全新首次启动与激活体验**：新增棱镜开场动画、基于 Three.js 与 Touch Plus 手柄模型的 3D 交互式欢迎引导页，以及无线 / USB 双通道激活引导与启动连接检查。
 - **修复与细节改进**：
   - 修复重新安装后冷启动短暂闪过其他页面的问题（启动前先核查内置 Shizuku 恢复状态）；新增 `LOCKED_BOOT_COMPLETED` 开机恢复支持；检测到悬浮窗可能遮挡授权弹窗时主动提示先关闭。
+  - 压缩开场动画体积并移除冗余视频副本，精简 APK 安装包体积。
   - 改进 GitHub 更新检查，API 受限时自动回退至发布页解析最新版本。
   - 首次启动弹窗与「关于」页 QQ 交流群更新为 **2156083222**；开源许可页补充 CarLink、DiPlay、MiAuto、OpenHC、carone 等上游项目协议声明。
 - **配套电脑端「[OmniQuest 小帮手 2.2.0](tools/quest-helper/CHANGELOG.md)」（macOS & Windows）**：
   - 统一原生界面（macOS SwiftUI + AppKit / Windows WinUI 3），支持真实应用名称、真实图标与离线封面、网格/列表切换、多选批量安装（支持 APK / APKS / XAPK / APKM 分包与 OBB）、批量导出与卸载、多设备去重识别、无线 ADB 配对、脱敏日志导出、受限本机终端、一键激活 Shizuku、强制停止（保留数据）与紧急暂停按键映射。
-  - 仍在开发与验证中的扩展模块（文件与媒体、投屏与互联、存储分析、备份与迁移、性能调节）已在页面顶部提供非阻塞「未完成 / 测试中」提示条。
+  - Windows 版补齐与 macOS 的全阶段功能对等，新增 Inno Setup 安装程序与原生轻量启动器，并清理旧版 `OmniQuest-Helper` 归档包；仍在开发与验证中的扩展模块（文件与媒体、投屏与互联、存储分析、备份与迁移、性能调节）均提供非阻塞「未完成 / 测试中」提示条。
 
 ### English Release Notes
 
-OmniQuest 2.0 brings full **Mac & Windows desktop streaming, cross-screen PC-to-Quest UHID keyboard/mouse input, low-latency Quest microphone streaming to PC, two-way Android file transfers, app & data import, a standalone Control Center, 15 aspect-ratio adaptive wireless mirroring windows, and multi-profile game tuning**.
+OmniQuest 2.0 introduces **real-time AI 3D depth conversion for any 2D app window (MiDaS GPU)**, full **Mac & Windows desktop streaming, cross-screen PC-to-Quest UHID keyboard/mouse input, low-latency Quest microphone streaming to PC, two-way Android file transfers, app & data import, a standalone Control Center, 15 aspect-ratio adaptive wireless mirroring windows, and multi-profile game tuning**.
 
 > **Please avoid Smart Optimization, Junk Cleaner, Cleaner Tools and Space Lens for now.** These unfinished tools may scan slowly, repeat scans or fail during cleanup. Each shows a warning with a 15-second countdown before you can proceed.
 
 - **Navigation & Tool Consolidation** — Top-level navigation is reorganized into **Device, Tools, and Settings**. OmniGuard, Accessibility Manager, Startup Manager, and OmniBoost are consolidated under **Device → System & Performance**; paired Android phone browsing is merged into **OmniFiles**; Permissions and AppOps are unified in a dedicated **Permissions Manager**. Added Liquid Glass shaders, pre-rendered glass effects, and unified system window blur.
+- **Real-Time 3D for Any 2D App Window** — Launch any 2D Android app in a Virtual Stereo Window powered by **MiDaS v2.1 Small FP16** (TFLite GPU delegate with 4-thread CPU fallback, 2%–98% robust depth percentile stretch, temporal range smoothing, and motion-adaptive EMA stabilization), with a borderless auto-expanding top control pill for 2D/3D mode toggle, Low/Medium/High disparity levels, and live inference latency readout.
 - **Mac & Windows Desktop Streaming, Cross-Screen UHID & Mic Return** — Stream Mac or Windows desktops/windows to Quest (HEVC/H.264 + 48kHz stereo PCM audio, virtual displays, remote input). Control any Quest window directly from your PC keyboard/mouse via Shizuku `/dev/uhid` virtual HID with native 3D spatial cursor, and stream Quest's mic (48kHz PCM with hardware AEC/NS) back to PC. Added OmniLink Device Gallery, Desktop Keyboard Studio, and a Mac/PC Apps pane in Omni Launcher.
 - **Android Phone Transfers, Mirroring & Multi-Protocol Receivers** — Browse paired Android phones in OmniFiles with two-way copy/move and import apps (APK/splits + accessible OBB and `Android/data`, skipping caches) via InstallerX. Added landscape phone mirror window, improved phone window IME, AirPlay & Miracast receivers with 15 aspect-ratio adaptive windows, and experimental CarPlay (with spatial Cluster HUD), Android Auto, HiCar, CarLink, and CarLife receivers.
-- **Launcher, Control Center & 3D Depth Window** — Added a customizable standalone **Control Center** with notification listener and media controls, long-press launcher icon menus, a standalone Keyboard tool window, and an experimental TFLite MiDaS 3D parallax window for 2D apps.
+- **Launcher & Control Center** — Added a customizable standalone **Control Center** with notification listener and media controls, long-press launcher icon menus, and a standalone Keyboard tool window.
 - **Gaming, Background Guard & Key Mapping** — Save up to 4 named **OmniBoost** profiles per game with post-session tuning advice; **OmniGuard** adds 4 background restriction tiers with thaw-on-launch and re-freeze-on-exit; **OmniKey** adds a 3-step rule wizard and a 5-second Volume Up + Volume Down emergency pause chord.
-- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding, prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3) Companion apps with real app names/icons, batch split-APK/OBB management, multi-device support, wireless pairing, sanitized log export, and non-blocking WIP notices for in-progress tabs.
+- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding, compressed prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3, with Inno Setup installer & native launcher) Companion 2.2.0 apps with real app names/icons, batch split-APK/OBB management, multi-device support, wireless pairing, sanitized log export, and non-blocking WIP notices for in-progress tabs.
 
 ## v1.1.1
 

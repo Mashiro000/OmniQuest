@@ -22,7 +22,7 @@ struct FilesView: View {
     @State private var showHidden = false
     @State private var showQueueSheet = false
 
-    @State private var history: [String] = ["/sdcard/Download"]
+    @State private var history: [String] = ["/sdcard"]
     @State private var historyIndex: Int = 0
 
     @State private var newFolderOpen = false
@@ -31,19 +31,19 @@ struct FilesView: View {
     @State private var renameText = ""
     @State private var copyMoveTargets: [RemoteFileItem] = []
     @State private var copyMoveIsMove = false
-    @State private var copyMoveDest = "/sdcard/Download"
+    @State private var copyMoveDest = "/sdcard"
     @State private var copyMoveSheetOpen = false
     @State private var deleteTargets: [RemoteFileItem] = []
 
     private let shortcuts: [(title: String, path: String, icon: String)] = [
+        ("内部存储（根目录）", "/sdcard", "internaldrive"),
         ("Download", "/sdcard/Download", "arrow.down.circle"),
         ("截图", "/sdcard/Oculus/Screenshots", "photo"),
         ("录屏", "/sdcard/Oculus/VideoShots", "video"),
         ("DCIM", "/sdcard/DCIM", "camera"),
         ("Pictures", "/sdcard/Pictures", "photo.stack"),
         ("Movies", "/sdcard/Movies", "film"),
-        ("OBB 目录", "/sdcard/Android/obb", "shippingbox"),
-        ("内部存储", "/sdcard", "internaldrive")
+        ("OBB 目录", "/sdcard/Android/obb", "shippingbox")
     ]
 
     private var filteredFiles: [RemoteFileItem] {
@@ -98,12 +98,12 @@ struct FilesView: View {
             }
 
             ToolbarItem(placement: .principal) {
-                Picker("视图", selection: $subSection) {
+                Picker("", selection: $subSection) {
                     ForEach(SubSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 150)
+                .fixedSize()
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
@@ -228,7 +228,7 @@ struct FilesView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 68)
+                .fixedSize()
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)

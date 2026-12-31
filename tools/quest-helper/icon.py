@@ -36,7 +36,7 @@ for x1, y1, x2, y2, x3, y3 in [
         )
 
 scale = 8.8
-offset = 74
+offset = 37
 for path in (pts, [(65, 62), (77, 74)]):
     draw.line(
         [(round(x * scale + offset), round(y * scale + offset)) for x, y in path],

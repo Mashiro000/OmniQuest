@@ -27,7 +27,7 @@ final class CompanionStore: ObservableObject {
     private var catalogID = UUID()
     private var lastCatalogRefresh = Date.distantPast
 
-    @Published var currentPath: String = "/sdcard/Download"
+    @Published var currentPath: String = "/sdcard"
     @Published var files: [RemoteFileItem] = []
     @Published var loadingFiles = false
 
@@ -51,6 +51,8 @@ final class CompanionStore: ObservableObject {
     lazy var transferQueue = TransferQueueManager(adb: adb)
 
     private var pollTask: Task<Void, Never>?
+    private var trackTask: Task<Void, Never>?
+    private var activeObserver: NSObjectProtocol?
     private var autoAttemptedSerial: String?
 
     func alias(for dev: DeviceInfo) -> String? {
@@ -125,15 +127,43 @@ final class CompanionStore: ObservableObject {
 
     deinit {
         pollTask?.cancel()
+        trackTask?.cancel()
+        if let obs = activeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     func startPolling() {
         pollTask?.cancel()
+        trackTask?.cancel()
+
+        // 1. Instant event-driven USB/wireless hotplug via `adb track-devices`
+        trackTask = adb.startDeviceTracker { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.scanDevice()
+            }
+        }
+
+        // 2. Immediate re-check when user switches back to the app window
+        if activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.scanDevice()
+                }
+            }
+        }
+
+        // 3. Periodic fallback poll (faster when disconnected, gentle when connected)
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
                 await self.scanDevice()
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                let intervalNs: UInt64 = self.device == nil ? 1_200_000_000 : 3_000_000_000
+                try? await Task.sleep(nanoseconds: intervalNs)
             }
         }
     }

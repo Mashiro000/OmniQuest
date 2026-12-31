@@ -2,7 +2,7 @@
 
 ## OmniQuest 小帮手（电脑端安装与管理）
 
-[小帮手 2.2.0 更新日志](tools/quest-helper/CHANGELOG.md)　·　[使用说明与连接排查](tools/quest-helper/README.md)
+[小帮手 2.0.0 更新日志](tools/quest-helper/CHANGELOG.md)　·　[使用说明与连接排查](tools/quest-helper/README.md)
 
 **头显点不动？** 用数据线连接电脑，打开「OmniQuest 小帮手」，先点「强制停止」保留数据。两个版本均内置 ADB，支持离线停止、离线诊断、本地 APK 安装与卸载，全部报错提供中文引导。首次连接需开启开发者模式并在头显内允许 USB 调试。
 

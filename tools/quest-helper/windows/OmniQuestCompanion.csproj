@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>2.2.0</Version>
+    <Version>2.0.0</Version>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>OmniQuestCompanion</RootNamespace>
-    <AssemblyName>OmniQuest 小帮手</AssemblyName>
+    <AssemblyName>OmniQuestCompanion</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
@@ -28,5 +28,7 @@
 
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
+    <Content Include="..\resources\icons\icon.ico" Condition="Exists('..\resources\icons\icon.ico')" Link="resources\icons\icon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\resources\icons\32x32.png" Condition="Exists('..\resources\icons\32x32.png')" Link="resources\icons\32x32.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

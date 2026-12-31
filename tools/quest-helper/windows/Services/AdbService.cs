@@ -171,6 +171,56 @@ public sealed partial class AdbService
     private static string EscapeShellArg(string value) =>
         "'" + value.Replace("'", "'\"'\"'") + "'";
 
+    /// Streams `adb track-devices` so USB plug/unplug and authorization changes trigger immediate detection.
+    public Task StartDeviceTracker(Action onChange, CancellationToken token)
+    {
+        return Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                string adbPath;
+                try { adbPath = ResolveAdbPath(); }
+                catch
+                {
+                    try { await Task.Delay(2000, token); } catch { break; }
+                    continue;
+                }
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = adbPath,
+                    WorkingDirectory = Path.GetDirectoryName(adbPath) ?? AppContext.BaseDirectory,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("track-devices");
+
+                using var proc = new Process { StartInfo = psi };
+                try
+                {
+                    proc.Start();
+                    using var reg = token.Register(() => { try { if (!proc.HasExited) proc.Kill(true); } catch { } });
+                    var buf = new byte[1024];
+                    var stream = proc.StandardOutput.BaseStream;
+                    while (!token.IsCancellationRequested)
+                    {
+                        int n = await stream.ReadAsync(buf, token);
+                        if (n <= 0) break;
+                        onChange();
+                    }
+                }
+                catch { }
+
+                if (!token.IsCancellationRequested)
+                {
+                    try { await Task.Delay(1500, token); } catch { break; }
+                }
+            }
+        }, token);
+    }
+
     public async Task<List<DeviceInfo>> DetectDevicesAsync()
     {
         var list = await RunAsync(["devices"], 8);
@@ -828,7 +878,10 @@ public sealed partial class AdbService
 
     public async Task<List<RemoteFileItem>> ListFilesAsync(string serial, string remotePath)
     {
-        var (ok, output) = await RunRawAsync(["-s", serial, "shell", $"ls -la {EscapeShellArg(remotePath)}"], 12);
+        var cleanBase = remotePath.EndsWith('/') && remotePath.Length > 1 ? remotePath[..^1] : remotePath;
+        // Always append trailing slash so Android symlinks like /sdcard -> /storage/self/primary list their contents.
+        var listTarget = cleanBase.EndsWith('/') ? cleanBase : $"{cleanBase}/";
+        var (ok, output) = await RunRawAsync(["-s", serial, "shell", $"ls -la {EscapeShellArg(listTarget)}"], 12);
         if (!ok)
         {
             if (output.Contains("No such file", StringComparison.OrdinalIgnoreCase)) return [];
@@ -836,7 +889,6 @@ public sealed partial class AdbService
         }
 
         var items = new List<RemoteFileItem>();
-        var cleanBase = remotePath.EndsWith('/') ? remotePath[..^1] : remotePath;
 
         foreach (var rawLine in output.Split('\n'))
         {

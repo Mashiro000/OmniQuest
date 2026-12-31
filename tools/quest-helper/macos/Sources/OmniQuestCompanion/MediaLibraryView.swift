@@ -73,7 +73,7 @@ struct MediaLibraryView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 360)
+                .fixedSize()
 
                 Spacer()
 

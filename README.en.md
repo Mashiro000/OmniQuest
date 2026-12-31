@@ -2,7 +2,7 @@
 
 ## OmniQuest Companion (USB installer & manager)
 
-[Companion 2.2.0 release notes (中文)](tools/quest-helper/CHANGELOG.md)　·　[Guide (中文)](tools/quest-helper/README.md)
+[Companion 2.0.0 release notes (中文)](tools/quest-helper/CHANGELOG.md)　·　[Guide (中文)](tools/quest-helper/README.md)
 
 **Quest clicks stopped working?** Connect over USB, open **OmniQuest Companion (OmniQuest 小帮手)**, and choose **强制停止** to stop OmniQuest without deleting data. Both downloads bundle ADB and support offline force-stop, diagnostics, local APK install, and uninstall. Developer mode and USB debugging authorization are required.
 

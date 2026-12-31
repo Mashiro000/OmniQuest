@@ -145,6 +145,20 @@ public sealed partial class AdbService
         return list.OrderByDescending(i => i.ModifiedEpoch).ToList();
     }
 
+    public async Task<string> FetchMediaPreviewAsync(DeviceInfo device, MediaLibraryItem item)
+    {
+        await ConfirmDeviceAsync(device);
+        var cacheDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "OmniQuestCompanionMedia", device.AppScope.Key);
+        Directory.CreateDirectory(cacheDir);
+        var safeName = $"{item.ModifiedEpoch}-{item.SizeBytes}-{item.Name}";
+        foreach (var ch in System.IO.Path.GetInvalidFileNameChars()) safeName = safeName.Replace(ch, '_');
+        var localPath = System.IO.Path.Combine(cacheDir, safeName);
+        if (File.Exists(localPath) && new FileInfo(localPath).Length == item.SizeBytes)
+            return localPath;
+        await PullFileAsync(device.Serial, item.RemotePath, localPath);
+        return localPath;
+    }
+
     public async Task<StorageAnalysisReport> AnalyzeStorageAsync(DeviceInfo device, IReadOnlySet<string> installedPackages)
     {
         await ConfirmDeviceAsync(device);

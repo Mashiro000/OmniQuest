@@ -18,10 +18,11 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 internal enum class VirtualStereoMode(val label: String, val shortLabel: String) {
-    OFF("2D 原画", "2D"),
-    SBS("左右 3D (SBS)", "SBS 3D"),
-    ANAGLYPH("红青 3D 预览", "红青 3D"),
-    DEPTH("深度图预览", "深度图");
+    OFF("关闭 3D", "2D"),
+    SBS("3D 模式", "3D"),
+    DEPTH("3D 深度图", "深度图");
+
+    val needsDepthModel: Boolean get() = this == SBS || this == DEPTH
 
     fun next(): VirtualStereoMode {
         val all = entries
@@ -49,8 +50,8 @@ internal class VirtualStereoGlView(
                 requestRender()
             }
         }
-    @Volatile var disparityStrength: Float = 0.028f // ~2.8% screen width max eye shift
-    @Volatile var convergence: Float = 0.45f        // depth plane with zero parallax
+    @Volatile var disparityStrength: Float = 0.048f // comfortable cinema stereo depth without eye strain
+    @Volatile var convergence: Float = 0.72f        // cinema zero-parallax plane: mostly recessed depth, gentle pop-out
 
     private val renderer = StereoRenderer()
     private var stereoLayerReady = false
@@ -223,8 +224,8 @@ internal class VirtualStereoGlView(
             st.getTransformMatrix(texMatrix)
 
             val mode = stereoMode
-            // Only read back & run AI depth inference when a NEW video frame arrived in 3D mode.
-            if (hasNewFrame && mode != VirtualStereoMode.OFF && estimator.isReady) {
+            // Only read back & run AI depth inference when a NEW video frame arrived in AI 3D / Depth mode.
+            if (hasNewFrame && mode.needsDepthModel && estimator.isReady) {
                 maybeDispatchDepthInference()
             }
 
@@ -277,8 +278,8 @@ internal class VirtualStereoGlView(
 
         private fun maybeDispatchDepthInference() {
             val now = System.currentTimeMillis()
-            // Cap depth updates at ~15Hz (EMA smoothed) to eliminate GPU readback stutter.
-            if (now - lastCaptureTimeMs < 66L || !inferenceBusy.compareAndSet(false, true)) return
+            // Run depth updates up to ~30Hz for crisp motion tracking with low latency.
+            if (now - lastCaptureTimeMs < 33L || !inferenceBusy.compareAndSet(false, true)) return
             lastCaptureTimeMs = now
 
             // Downsample current OES frame into the tiny 256x256 FBO (fast GPU pass)
@@ -305,21 +306,8 @@ internal class VirtualStereoGlView(
 
             inferenceExecutor.execute {
                 try {
-                    readbackBuffer.rewind()
-                    // Convert RGBA GL (bottom-up) to top-down ARGB Bitmap
-                    for (y in 0 until readbackSize) {
-                        val srcRow = (readbackSize - 1 - y) * readbackSize * 4
-                        val dstRow = y * readbackSize
-                        for (x in 0 until readbackSize) {
-                            val idx = srcRow + x * 4
-                            val r = readbackBuffer.get(idx).toInt() and 0xFF
-                            val g = readbackBuffer.get(idx + 1).toInt() and 0xFF
-                            val b = readbackBuffer.get(idx + 2).toInt() and 0xFF
-                            readbackPixels[dstRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                        }
-                    }
-                    readbackBitmap.setPixels(readbackPixels, 0, readbackSize, 0, 0, readbackSize, readbackSize)
-                    if (estimator.estimate(readbackBitmap, depthBytes)) {
+                    // Direct RGBA ByteBuffer -> TFLite FloatBuffer (no Bitmap/IntArray round-trip)
+                    if (estimator.estimateRgbaBottomUp(readbackBuffer, depthBytes)) {
                         synchronized(depthUploadBuffer) {
                             depthUploadBuffer.rewind()
                             depthUploadBuffer.put(depthBytes)
@@ -532,22 +520,38 @@ uniform float uConvergence;
 uniform vec2 uTexelSize;
 out vec4 fragColor;
 
-float sampleDepthSmooth(vec2 uv) {
-    // Flip Y to match top-down Bitmap coordinate space of MiDaS depth output
-    vec2 duv = vec2(uv.x, 1.0 - uv.y);
-    float d0 = texture(uDepthTex, duv).r;
-    vec2 e = vec2(1.0 / 256.0, 1.0 / 256.0);
-    float d1 = texture(uDepthTex, duv + vec2(e.x, 0.0)).r;
-    float d2 = texture(uDepthTex, duv - vec2(e.x, 0.0)).r;
-    float d3 = texture(uDepthTex, duv + vec2(0.0, e.y)).r;
-    float d4 = texture(uDepthTex, duv - vec2(0.0, e.y)).r;
-    return (d0 * 2.0 + d1 + d2 + d3 + d4) / 6.0;
-}
-
 vec4 sampleRaw(vec2 uv) {
     vec2 clamped = clamp(uv, 0.0, 1.0);
     vec2 transformed = (uTexMatrix * vec4(clamped, 0.0, 1.0)).xy;
     return texture(uVideoTex, transformed);
+}
+
+float sampleDepthEdgeAware(vec2 uv) {
+    // Joint bilateral upsampling: align 256x256 depth edges with the sharp RGB silhouette
+    // to prevent foreground/background jelly warping around people and small objects.
+    vec2 duv = vec2(uv.x, 1.0 - uv.y);
+    vec3 c0 = sampleRaw(uv).rgb;
+    float d0 = texture(uDepthTex, duv).r;
+    vec2 e = vec2(1.0 / 256.0, 1.0 / 256.0);
+    vec2 ce = vec2(1.0 / 256.0, 1.0 / 256.0);
+
+    vec3 c1 = sampleRaw(uv + vec2(ce.x, 0.0)).rgb;
+    vec3 c2 = sampleRaw(uv - vec2(ce.x, 0.0)).rgb;
+    vec3 c3 = sampleRaw(uv + vec2(0.0, ce.y)).rgb;
+    vec3 c4 = sampleRaw(uv - vec2(0.0, ce.y)).rgb;
+
+    float d1 = texture(uDepthTex, duv + vec2(e.x, 0.0)).r;
+    float d2 = texture(uDepthTex, duv - vec2(e.x, 0.0)).r;
+    float d3 = texture(uDepthTex, duv + vec2(0.0, e.y)).r;
+    float d4 = texture(uDepthTex, duv - vec2(0.0, e.y)).r;
+
+    float w0 = 2.0;
+    float w1 = exp(-dot(c1 - c0, c1 - c0) * 28.0);
+    float w2 = exp(-dot(c2 - c0, c2 - c0) * 28.0);
+    float w3 = exp(-dot(c3 - c0, c3 - c0) * 28.0);
+    float w4 = exp(-dot(c4 - c0, c4 - c0) * 28.0);
+
+    return (d0 * w0 + d1 * w1 + d2 * w2 + d3 * w3 + d4 * w4) / (w0 + w1 + w2 + w3 + w4);
 }
 
 vec4 sampleVideo(vec2 uv) {
@@ -565,16 +569,17 @@ vec4 sampleVideo(vec2 uv) {
 }
 
 vec2 warpUv(vec2 uv, float eyeSign) {
-    // 2-step iterative inverse warp reduces foreground halo artifacts
-    float d = sampleDepthSmooth(uv);
-    float shift = (d - uConvergence) * uDisparity * eyeSign;
-    vec2 uv1 = uv - vec2(shift, 0.0);
-    float d2 = sampleDepthSmooth(uv1);
-    float shift2 = (mix(d, d2, 0.65) - uConvergence) * uDisparity * eyeSign;
-    // Slight inward zoom hides exposed border edges
-    vec2 warped = uv - vec2(shift2, 0.0);
-    float zoom = 1.0 - uDisparity * 1.1;
-    return (warped - 0.5) * zoom + 0.5;
+    // Smoothly taper disparity near left/right borders to eliminate window-edge clipping
+    // WITHOUT zooming or cropping the top/bottom navigation bar.
+    float edgeFade = smoothstep(0.0, 0.045, uv.x) * smoothstep(0.0, 0.045, 1.0 - uv.x);
+    float d = sampleDepthEdgeAware(uv);
+    float shift = (d - uConvergence) * uDisparity * eyeSign * edgeFade;
+    vec2 uv1 = vec2(clamp(uv.x - shift, 0.0, 1.0), uv.y);
+    float d2 = sampleDepthEdgeAware(uv1);
+    // Clamp sudden depth jumps between iterations to prevent stretched jelly artifacts on thin objects.
+    float dBlended = mix(d, d2, 0.55);
+    float shift2 = (dBlended - uConvergence) * uDisparity * eyeSign * edgeFade;
+    return vec2(clamp(uv.x - shift2, 0.0, 1.0), uv.y);
 }
 
 vec3 depthColor(float d) {
@@ -592,20 +597,16 @@ void main() {
         fragColor = sampleVideo(eyeUv);
         return;
     }
-    if (uMode == 3) {
-        float d = sampleDepthSmooth(eyeUv);
+    if (uMode == 2) {
+        float d = sampleDepthEdgeAware(eyeUv);
         fragColor = vec4(depthColor(d), 1.0);
         return;
     }
-    if (uMode == 1) {
-        float eyeSign = isRight > 0.5 ? 0.5 : -0.5;
-        fragColor = sampleVideo(warpUv(eyeUv, eyeSign));
-        return;
-    }
-    // uMode == 2: Red-Cyan Anaglyph 3D preview
-    vec3 leftCol = sampleVideo(warpUv(eyeUv, -0.5)).rgb;
-    vec3 rightCol = sampleVideo(warpUv(eyeUv, 0.5)).rgb;
-    fragColor = vec4(leftCol.r, rightCol.g, rightCol.b, 1.0);
+    // uMode == 1: AI depth-warped SBS 3D
+    // Crossed disparity: near objects (d > convergence) shift RIGHT in left eye (uv - positive)
+    // and LEFT in right eye (uv + positive).
+    float eyeSign = isRight > 0.5 ? -0.5 : 0.5;
+    fragColor = sampleVideo(warpUv(eyeUv, eyeSign));
 }
 """
     }
