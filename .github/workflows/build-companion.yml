@@ -1,0 +1,103 @@
+name: Build OmniQuest Companion
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tools/quest-helper/**"
+      - ".github/workflows/build-companion.yml"
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: tools/quest-helper
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python Pillow
+        run: python3 -m pip install pillow
+      - name: Build Native Universal macOS App (SwiftUI)
+        run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmniQuest-Companion-macOS
+          path: tools/quest-helper/downloads/OmniQuest-Companion-macOS.zip
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tools/quest-helper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install Python Pillow
+        run: python -m pip install pillow
+      - name: Download Windows Platform-Tools (ADB)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build, resources/adb | Out-Null
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile "build/win.zip"
+          Expand-Archive -Path "build/win.zip" -DestinationPath "build/win-tools" -Force
+          Copy-Item "build/win-tools/platform-tools/adb.exe" "resources/adb/"
+          Copy-Item "build/win-tools/platform-tools/AdbWinApi.dll" "resources/adb/"
+          Copy-Item "build/win-tools/platform-tools/AdbWinUsbApi.dll" "resources/adb/"
+          Copy-Item "build/win-tools/platform-tools/NOTICE.txt" "resources/NOTICE.txt"
+      - name: Generate Icons and Build Native WinUI 3 App
+        shell: pwsh
+        run: |
+          python icon.py
+          python artwork.py
+
+          $stageRoot = "build/windows-portable/OmniQuest 小帮手"
+          $dataDir = Join-Path $stageRoot "data"
+          if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+
+          # 1. Publish WinUI 3 runtime + app cleanly into data/
+          dotnet publish windows/OmniQuestCompanion.csproj -c Release -r win-x64 -p:Platform=x64 -o "$dataDir"
+
+          # 2. Strip unused language MUI folders (keep zh-CN, zh-Hans, zh-TW, zh-Hant, en-US, resources)
+          $keepDirs = @("zh-CN", "zh-Hans", "zh-TW", "zh-Hant", "en-US", "resources")
+          Get-ChildItem -Path $dataDir -Directory | Where-Object { $keepDirs -notcontains $_.Name } | Remove-Item -Recurse -Force
+          Get-ChildItem -Path $dataDir -Filter "*.pdb" -File | Remove-Item -Force
+          $createdump = Join-Path $dataDir "createdump.exe"
+          if (Test-Path $createdump) { Remove-Item -Force $createdump }
+
+          # 3. Bundle ADB, artwork, icons, verifier, and NOTICE into data/resources/
+          New-Item -ItemType Directory -Force -Path "$dataDir/resources/adb", "$dataDir/resources/icons" | Out-Null
+          Copy-Item "build/artwork" "$dataDir/resources/artwork" -Recurse -Force
+          Copy-Item "resources/adb/*" "$dataDir/resources/adb/" -Force
+          Copy-Item "resources/icons/icon.ico" "$dataDir/resources/icons/icon.ico" -Force
+          Copy-Item "resources/icons/32x32.png" "$dataDir/resources/icons/32x32.png" -Force
+          Copy-Item "verifier/QuestVerifier.dex" "$dataDir/resources/QuestVerifier.dex" -Force
+          Copy-Item "resources/NOTICE.txt" "$dataDir/resources/NOTICE.txt" -Force
+
+          # 4. Compile tiny native Win32 launcher (with embedded OmniQuest icon) at root
+          New-Item -ItemType Directory -Force -Path "build/launcher" | Out-Null
+          rc /nologo /c65001 /fo "build/launcher/launcher.res" "windows/launcher/launcher.rc"
+          if ($LASTEXITCODE -ne 0) { throw "rc.exe failed" }
+          cl /nologo /O2 /W3 /utf-8 /Fo"build/launcher/" "windows/launcher/launcher.c" "windows/launcher/launcher.res" /link /SUBSYSTEM:WINDOWS user32.lib "/OUT:$stageRoot/OmniQuest 小帮手.exe"
+          if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
+
+          # 5. Package clean portable ZIP (root only has 'OmniQuest 小帮手.exe' + 'data/')
+          python package.py --windows-dir "$stageRoot"
+
+          # 6. Build single-file Windows Setup EXE via Inno Setup (pre-installed on windows-latest)
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc "windows/installer.iss"
+            if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmniQuest-Companion-Windows
+          path: |
+            tools/quest-helper/downloads/OmniQuest-Companion-Windows.zip
+            tools/quest-helper/downloads/OmniQuest-Companion-Windows-Setup.exe
