@@ -14,24 +14,24 @@ OmniQuest is a headset management app and spatial launcher for **Meta Quest and 
 
 ## Quest 3 screenshots
 
-![OmniQuest Smart Optimization main view](docs/screenshots/overview.jpg)
+![OmniQuest Smart Optimization main view](docs/screenshots/smart-optimization-v2.jpg)
 
 | App management | Omni Control Center | Game tuning (OmniBoost) |
 | --- | --- | --- |
-| ![OmniQuest app management](docs/screenshots/apps.jpg) | ![Omni Control Center](docs/screenshots/control-center.jpg) | ![OmniBoost game tuning](docs/screenshots/omniboost.jpg) |
+| ![OmniQuest app management](docs/screenshots/apps-v2.jpg) | ![Omni Control Center](docs/screenshots/control-center-v2.jpg) | ![OmniBoost game tuning](docs/screenshots/omniboost-v2.jpg) |
 
 These screenshots were captured on Quest 3. Network details are redacted in the OmniLink screenshot.
 
-## Dashboard and core features
+## Main interface and core features
 
 | Area | What you can do |
 | --- | --- |
-| **Overview** | Check headset battery, controller status, storage, memory, network, temperature, and refresh rate. The bottom toolbar opens apps, performance monitoring, casting, and settings. |
-| **Apps** | Search for and launch games and apps. Filter by VR, MR, 2D, favorites, or recent use. View app details, force-stop or uninstall apps, and extract APKs where authorized. Browse a separate game library, usage history, and usage statistics. |
-| **Performance** | View available CPU, GPU, memory, temperature, refresh rate, and network readings and their history. Apply recommended per-game profiles or save your own. |
-| **Files** | Browse, copy, move, rename, and delete local files. Manage downloads, extract archives, back up and restore supported packages, browse screenshots and recordings, and check storage usage. |
-| **Tools** | Open standalone tools such as InstallerX, Shizuku, OmniBoost, and OmniLink. Other tool pages provide an ADB terminal, logs and diagnostics, automation, and local network connections. |
-| **Settings** | Adjust themes, glass effects, and animations. Manage the keyboard, permissions, background behavior, and ADB settings. |
+| **Device** | Smart Optimization, Device Status, Permissions Manager, App & Startup Management, plus consolidated Background Guard (OmniGuard), Accessibility Manager, and Game Tuning (OmniBoost). |
+| **Apps** | Search and launch games and apps, filter by VR, MR, 2D, favorites, or recent use, inspect details in a split pane, force-stop, uninstall, extract APKs, and review startup entries. |
+| **Game tuning** | Save up to four named OmniBoost profiles per game for rendering resolution, refresh rate, CPU/GPU levels, and foveated rendering, with launch-time apply and post-session advice. |
+| **Files** | Browse local and paired Android phone storage in OmniFiles with two-way copy/move, renaming, archive extraction, package backup/restore, and sharing. |
+| **Tools** | Open Omni Launcher (with real-time 3D parallax window for 2D apps), OmniLink (Mac/Windows streaming, cross-screen UHID input, phone mirror, web cast), Omni Control Center, OmniKey, Per-app Volume, Keyboard, InstallerX, and Shizuku. |
+| **Settings** | Adjust themes, Liquid Glass effects, animations, Control Center tiles, keyboard, permissions, background behavior, and ADB settings. |
 
 Quest 3 is the primary device used for hardware testing. Available metrics and privileged actions depend on the headset model, Horizon OS version, and granted permissions.
 

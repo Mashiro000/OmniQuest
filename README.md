@@ -14,11 +14,11 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 
 ## Quest 3 实机截图
 
-![OmniQuest 智能优化主界面](docs/screenshots/overview.jpg)
+![OmniQuest 智能优化主界面](docs/screenshots/smart-optimization-v2.jpg)
 
 | 应用管理 | Omni 控制中心 | 游戏调优（OmniBoost） |
 | --- | --- | --- |
-| ![OmniQuest 应用管理](docs/screenshots/apps.jpg) | ![Omni 控制中心](docs/screenshots/control-center.jpg) | ![OmniBoost 游戏调优](docs/screenshots/omniboost.jpg) |
+| ![OmniQuest 应用管理](docs/screenshots/apps-v2.jpg) | ![Omni 控制中心](docs/screenshots/control-center-v2.jpg) | ![OmniBoost 游戏调优](docs/screenshots/omniboost-v2.jpg) |
 
 截图来自运行于 Quest 3 的应用窗口。OmniLink 中的网络信息已遮盖。
 
@@ -26,12 +26,12 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 
 | 模块 | 能做什么 |
 | --- | --- |
-| **概览** | 在主界面查看头显电量、手柄状态、存储、内存、网络、温度和刷新率。底部快捷栏直达应用、性能监控、投屏与设置。 |
-| **应用** | 从应用抽屉搜索和启动游戏与应用，按 VR、MR、2D、收藏和最近使用筛选。应用管理提供详情、强制停止、卸载和 APK 提取入口，并有独立的游戏库、使用记录和使用统计。 |
-| **性能** | 查看可读取的 CPU、GPU、内存、温度、刷新率和网络指标及历史趋势，按游戏选择推荐配置或保存自定义配置。 |
-| **文件** | 浏览本地文件，复制、移动、重命名和删除；管理下载、解压和安装包备份恢复；查看截图、录像和存储占用。 |
-| **工具** | 首页集中放置 InstallerX、Shizuku、OmniBoost、OmniLink 等独立工具。其他页面有 ADB 终端、日志与诊断、自动化任务和局域网互联入口。 |
-| **设置** | 调整主题、空间玻璃和动画，管理输入法、权限、后台与 ADB 等选项。 |
+| **设备** | 包含智能优化、设备状态、权限管理、应用管理与自启动管理；后台守护（OmniGuard）、无障碍管理与游戏调校（OmniBoost）统一整合在此。 |
+| **应用** | 浏览、搜索和启动游戏与应用，按 VR、MR、2D、收藏和最近使用筛选；支持左右分栏查看详情、强制停止、卸载、APK 提取与自启动检查。 |
+| **游戏调优** | 通过 OmniBoost 按游戏保存多套配置，调节渲染分辨率、刷新率、CPU／GPU 档位和注视点渲染，支持启动前自动应用与单局复盘建议。 |
+| **文件** | 通过 OmniFiles 浏览本地与已配对 Android 手机文件，支持复制、移动、重命名、双向传输、解压、安装包备份恢复与独立分享。 |
+| **工具** | 集中提供 Omni 启动器、OmniLink（电脑桌面串流、跨屏 UHID 键鼠、手机互联与网页投屏）、Omni 控制中心、OmniKey、应用音量、输入法、InstallerX 与 Shizuku。 |
+| **设置** | 调整主题、液态玻璃与动效，管理输入法、权限、后台、控制中心磁贴与 ADB 等选项。 |
 
 当前以 Quest 3 为主要实机验证设备。可读指标和需要系统授权的操作取决于头显型号、Horizon OS 版本及授权状态。
 
