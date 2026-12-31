@@ -14,15 +14,13 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 
 ## Quest 3 实机截图
 
-![OmniQuest 主界面，展示设备概览、快捷操作和实时状态](docs/screenshots/overview.jpg)
+![OmniQuest 智能优化主界面](docs/screenshots/overview.jpg)
 
-| 应用管理 | 文件管理 |
-| --- | --- |
-| ![OmniQuest 应用管理](docs/screenshots/apps.jpg) | ![OmniQuest 本地文件管理](docs/screenshots/files.jpg) |
-| **实时性能监控** | **设置中心** |
-| ![OmniQuest 实时性能监控](docs/screenshots/monitor.jpg) | ![OmniQuest 设置中心](docs/screenshots/settings.jpg) |
+| 应用管理 | Omni 控制中心 | 游戏调优（OmniBoost） |
+| --- | --- | --- |
+| ![OmniQuest 应用管理](docs/screenshots/apps.jpg) | ![Omni 控制中心](docs/screenshots/control-center.jpg) | ![OmniBoost 游戏调优](docs/screenshots/omniboost.jpg) |
 
-截图来自运行于 Quest 3 的应用窗口。设备概览和 OmniLink 中的网络信息已遮盖。
+截图来自运行于 Quest 3 的应用窗口。OmniLink 中的网络信息已遮盖。
 
 ## 主界面与核心功能
 
@@ -57,8 +55,8 @@ OmniQuest 是为 **Meta Quest / Horizon OS** 打造的头显管理应用和空�
 | [Shizuku](https://github.com/RikkaApps/Shizuku) | [InstallerX](https://github.com/wxxsfxyzm/InstallerX-Revived) | [AppOpsNext](https://github.com/1zumiii/AppOpsNext) |
 | --- | --- | --- |
 | ![Shizuku](docs/screenshots/shizuku.jpg) | ![InstallerX](docs/screenshots/installerx.jpg) | ![AppOpsNext](docs/screenshots/appopsnext.jpg) |
-| **[无障碍管理](https://github.com/luqijun9/AccessibilityManager)** | **OmniBoost** | **OmniLink** |
-| ![无障碍管理](docs/screenshots/accessibility.jpg) | ![OmniBoost](docs/screenshots/omniboost.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
+| **[无障碍管理](https://github.com/luqijun9/AccessibilityManager)** | **设置中心** | **OmniLink** |
+| ![无障碍管理](docs/screenshots/accessibility.jpg) | ![设置中心](docs/screenshots/settings.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
 | **OmniFiles 文件管理** | **应用音量** | **OmniKey** |
 | ![OmniFiles 文件管理](docs/screenshots/files.jpg) | ![应用音量](docs/screenshots/app-volume.jpg) | ![OmniKey](docs/screenshots/omnikey.jpg) |
 | **OmniGuard 智域守护** | **Omni 启动器** | **OmniSpace HUD** |

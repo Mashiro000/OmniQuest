@@ -14,15 +14,13 @@ OmniQuest is a headset management app and spatial launcher for **Meta Quest and 
 
 ## Quest 3 screenshots
 
-![OmniQuest dashboard with device status and quick actions](docs/screenshots/overview.jpg)
+![OmniQuest Smart Optimization main view](docs/screenshots/overview.jpg)
 
-| App management | File manager |
-| --- | --- |
-| ![OmniQuest app management](docs/screenshots/apps.jpg) | ![OmniQuest file manager](docs/screenshots/files.jpg) |
-| **Live performance monitor** | **Settings** |
-| ![OmniQuest live performance monitor](docs/screenshots/monitor.jpg) | ![OmniQuest settings](docs/screenshots/settings.jpg) |
+| App management | Omni Control Center | Game tuning (OmniBoost) |
+| --- | --- | --- |
+| ![OmniQuest app management](docs/screenshots/apps.jpg) | ![Omni Control Center](docs/screenshots/control-center.jpg) | ![OmniBoost game tuning](docs/screenshots/omniboost.jpg) |
 
-These screenshots were captured on Quest 3. Network details are redacted in the dashboard and OmniLink screenshots.
+These screenshots were captured on Quest 3. Network details are redacted in the OmniLink screenshot.
 
 ## Dashboard and core features
 
@@ -57,8 +55,8 @@ Quest 3 is the primary device used for hardware testing. Available metrics and p
 | [Shizuku](https://github.com/RikkaApps/Shizuku) | [InstallerX](https://github.com/wxxsfxyzm/InstallerX-Revived) | [AppOpsNext](https://github.com/1zumiii/AppOpsNext) |
 | --- | --- | --- |
 | ![Shizuku](docs/screenshots/shizuku.jpg) | ![InstallerX](docs/screenshots/installerx.jpg) | ![AppOpsNext](docs/screenshots/appopsnext.jpg) |
-| **[Accessibility Manager](https://github.com/luqijun9/AccessibilityManager)** | **OmniBoost** | **OmniLink** |
-| ![Accessibility Manager](docs/screenshots/accessibility.jpg) | ![OmniBoost](docs/screenshots/omniboost.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
+| **[Accessibility Manager](https://github.com/luqijun9/AccessibilityManager)** | **Settings** | **OmniLink** |
+| ![Accessibility Manager](docs/screenshots/accessibility.jpg) | ![Settings](docs/screenshots/settings.jpg) | ![OmniLink](docs/screenshots/omnilink.jpg) |
 | **OmniFiles** | **Per-app Volume** | **OmniKey** |
 | ![OmniFiles](docs/screenshots/files.jpg) | ![Per-app Volume](docs/screenshots/app-volume.jpg) | ![OmniKey](docs/screenshots/omnikey.jpg) |
 | **OmniGuard** | **Omni Launcher** | **OmniSpace HUD** |

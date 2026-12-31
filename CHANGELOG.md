@@ -66,10 +66,9 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
 - **全新首次启动与激活体验**：新增棱镜开场动画、基于 Three.js 与 Touch Plus 手柄模型的 3D 交互式欢迎引导页，以及无线 / USB 双通道激活引导与启动连接检查。
 - **修复与细节改进**：
   - 修复重新安装后冷启动短暂闪过其他页面的问题（启动前先核查内置 Shizuku 恢复状态）；新增 `LOCKED_BOOT_COMPLETED` 开机恢复支持；检测到悬浮窗可能遮挡授权弹窗时主动提示先关闭。
-  - 压缩开场动画体积并移除冗余视频副本，精简 APK 安装包体积。
   - 改进 GitHub 更新检查，API 受限时自动回退至发布页解析最新版本。
   - 首次启动弹窗与「关于」页 QQ 交流群更新为 **2156083222**；开源许可页补充 CarLink、DiPlay、MiAuto、OpenHC、carone 等上游项目协议声明。
-- **配套电脑端「[OmniQuest 小帮手 2.2.0](tools/quest-helper/CHANGELOG.md)」（macOS & Windows）**：
+- **配套电脑端「[OmniQuest 小帮手 2.0.0](tools/quest-helper/CHANGELOG.md)」（macOS & Windows）**：
   - 统一原生界面（macOS SwiftUI + AppKit / Windows WinUI 3），支持真实应用名称、真实图标与离线封面、网格/列表切换、多选批量安装（支持 APK / APKS / XAPK / APKM 分包与 OBB）、批量导出与卸载、多设备去重识别、无线 ADB 配对、脱敏日志导出、受限本机终端、一键激活 Shizuku、强制停止（保留数据）与紧急暂停按键映射。
   - Windows 版补齐与 macOS 的全阶段功能对等，新增 Inno Setup 安装程序与原生轻量启动器，并清理旧版 `OmniQuest-Helper` 归档包；仍在开发与验证中的扩展模块（文件与媒体、投屏与互联、存储分析、备份与迁移、性能调节）均提供非阻塞「未完成 / 测试中」提示条。
 
@@ -85,7 +84,7 @@ OmniQuest 2.0 introduces **real-time AI 3D depth conversion for any 2D app windo
 - **Android Phone Transfers, Mirroring & Multi-Protocol Receivers** — Browse paired Android phones in OmniFiles with two-way copy/move and import apps (APK/splits + accessible OBB and `Android/data`, skipping caches) via InstallerX. Added landscape phone mirror window, improved phone window IME, AirPlay & Miracast receivers with 15 aspect-ratio adaptive windows, and experimental CarPlay (with spatial Cluster HUD), Android Auto, HiCar, CarLink, and CarLife receivers.
 - **Launcher & Control Center** — Added a customizable standalone **Control Center** with notification listener and media controls, long-press launcher icon menus, and a standalone Keyboard tool window.
 - **Gaming, Background Guard & Key Mapping** — Save up to 4 named **OmniBoost** profiles per game with post-session tuning advice; **OmniGuard** adds 4 background restriction tiers with thaw-on-launch and re-freeze-on-exit; **OmniKey** adds a 3-step rule wizard and a 5-second Volume Up + Volume Down emergency pause chord.
-- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding, compressed prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3, with Inno Setup installer & native launcher) Companion 2.2.0 apps with real app names/icons, batch split-APK/OBB management, multi-device support, wireless pairing, sanitized log export, and non-blocking WIP notices for in-progress tabs.
+- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding, prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3, with Inno Setup installer & native launcher) Companion 2.0.0 apps with real app names/icons, batch split-APK/OBB management, multi-device support, wireless pairing, sanitized log export, and non-blocking WIP notices for in-progress tabs.
 
 ## v1.1.1
 
