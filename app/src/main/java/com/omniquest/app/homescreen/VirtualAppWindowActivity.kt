@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -325,7 +326,7 @@ class VirtualAppWindowActivity : ComponentActivity() {
                             isFocusableInTouchMode = true
 
                             var buttonDown = false
-                            val forwardPointer: (MotionEvent, Int) -> Unit = { event, mappedAction ->
+                            val forwardPointer: (MotionEvent, Int, Int, Int) -> Unit = { event, mappedAction, source, buttonState ->
                                 val w = width.coerceAtLeast(1).toFloat()
                                 val h = height.coerceAtLeast(1).toFloat()
                                 val nx = (event.x / w).coerceIn(0f, 1f)
@@ -336,6 +337,8 @@ class VirtualAppWindowActivity : ComponentActivity() {
                                     action = mappedAction,
                                     normX = nx,
                                     normY = ny,
+                                    source = source,
+                                    buttonState = buttonState,
                                 )
                             }
 
@@ -343,22 +346,22 @@ class VirtualAppWindowActivity : ComponentActivity() {
                                 when (event.actionMasked) {
                                     MotionEvent.ACTION_DOWN -> {
                                         buttonDown = true
-                                        forwardPointer(event, MotionEvent.ACTION_DOWN)
+                                        forwardPointer(event, MotionEvent.ACTION_DOWN, InputDevice.SOURCE_TOUCHSCREEN, 0)
                                         true
                                     }
                                     MotionEvent.ACTION_MOVE -> {
-                                        forwardPointer(event, MotionEvent.ACTION_MOVE)
+                                        forwardPointer(event, MotionEvent.ACTION_MOVE, InputDevice.SOURCE_TOUCHSCREEN, 0)
                                         true
                                     }
                                     MotionEvent.ACTION_UP -> {
                                         buttonDown = false
                                         v.performClick()
-                                        forwardPointer(event, MotionEvent.ACTION_UP)
+                                        forwardPointer(event, MotionEvent.ACTION_UP, InputDevice.SOURCE_TOUCHSCREEN, 0)
                                         true
                                     }
                                     MotionEvent.ACTION_CANCEL -> {
                                         buttonDown = false
-                                        forwardPointer(event, MotionEvent.ACTION_CANCEL)
+                                        forwardPointer(event, MotionEvent.ACTION_CANCEL, InputDevice.SOURCE_TOUCHSCREEN, 0)
                                         true
                                     }
                                     else -> false
@@ -370,17 +373,17 @@ class VirtualAppWindowActivity : ComponentActivity() {
                                 when (event.actionMasked) {
                                     MotionEvent.ACTION_BUTTON_PRESS -> {
                                         buttonDown = true
-                                        forwardPointer(event, MotionEvent.ACTION_DOWN)
+                                        forwardPointer(event, MotionEvent.ACTION_DOWN, InputDevice.SOURCE_MOUSE, MotionEvent.BUTTON_PRIMARY)
                                         true
                                     }
                                     MotionEvent.ACTION_BUTTON_RELEASE -> {
                                         buttonDown = false
-                                        forwardPointer(event, MotionEvent.ACTION_UP)
+                                        forwardPointer(event, MotionEvent.ACTION_UP, InputDevice.SOURCE_MOUSE, MotionEvent.BUTTON_PRIMARY)
                                         true
                                     }
                                     MotionEvent.ACTION_HOVER_MOVE -> {
                                         if (buttonDown) {
-                                            forwardPointer(event, MotionEvent.ACTION_MOVE)
+                                            forwardPointer(event, MotionEvent.ACTION_MOVE, InputDevice.SOURCE_MOUSE, MotionEvent.BUTTON_PRIMARY)
                                             true
                                         } else {
                                             false

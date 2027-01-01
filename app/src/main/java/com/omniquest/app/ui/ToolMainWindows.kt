@@ -199,6 +199,7 @@ class KeyboardMainWindow : SpatialToolActivity() {
 }
 
 class PhoneCastMainWindow : SpatialToolActivity() {
+    override val enableSystemWindowBlur = true
     private var projectionTarget = WebCastTarget.DISPLAY
     private var adbWithAudio = false
     private val projectionConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->

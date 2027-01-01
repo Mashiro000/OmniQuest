@@ -203,5 +203,7 @@ data class PhoneCastRuntimeState(
     val recentNotifications: List<PhoneNotificationItem> = emptyList(),
     val latestOtpBanner: PhoneNotificationItem? = null,
     val lastToast: String? = null,
+    val needsPairHost: String? = null,
+    val needsPairKnownConnectPort: Int? = null,
     val serverVersion: String = "5.0.1"
 )

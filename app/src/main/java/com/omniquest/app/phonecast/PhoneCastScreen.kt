@@ -136,14 +136,35 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
         }
     }
 
+    LaunchedEffect(runtime.needsPairHost) {
+        val targetHost = runtime.needsPairHost
+        if (!targetHost.isNullOrBlank()) {
+            val knownPort = runtime.needsPairKnownConnectPort
+            val discoveredPair = runtime.discoveredDevices.firstOrNull {
+                it.isPairingService && it.host == targetHost
+            } ?: runtime.discoveredDevices.firstOrNull { it.isPairingService }
+            controller.clearNeedsPairPrompt()
+            OmniLinkPromptLauncher.launchPairWindow(
+                context = context,
+                initialHost = targetHost,
+                initialPairPort = discoveredPair?.port?.toString().orEmpty(),
+                knownConnectPort = knownPort
+            )
+        }
+    }
+
     var selectedTab by remember { mutableStateOf(if (protocolRuntime.activeProtocol != null) OmniLinkTab.PROTOCOLS else OmniLinkTab.DEVICES) }
     var phoneSubTab by remember { mutableStateOf(0) }
     var pcSubTab by remember { mutableStateOf(0) }
     var pcSettingsCat by remember { mutableStateOf(0) }
-    var morePhoneTarget by remember { mutableStateOf<PhoneDeviceRecord?>(null) }
     var disconnectPhoneTarget by remember { mutableStateOf<PhoneDeviceRecord?>(null) }
-    var moreComputerTarget by remember { mutableStateOf<ComputerCardModel?>(null) }
     var disconnectComputerTarget by remember { mutableStateOf<ComputerCardModel?>(null) }
+
+    LaunchedEffect(selectedTab, phoneSubTab, runtime.activeSessions.isEmpty()) {
+        if (selectedTab == OmniLinkTab.DEVICES && phoneSubTab == 0 && !runtime.isScanningMdns && runtime.activeSessions.isEmpty()) {
+            controller.startMdnsDiscovery()
+        }
+    }
     var showManualConnectPrompt by remember { mutableStateOf(false) }
     var manualHost by remember { mutableStateOf(config.pendingPairedHost ?: config.savedDevices.firstOrNull()?.host ?: "") }
     var manualPort by remember { mutableStateOf((config.savedDevices.firstOrNull()?.port ?: 5555).toString()) }
@@ -237,7 +258,6 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                         onSelectPcSettingsCat = { pcSettingsCat = it },
                         onOpenKeyboardTab = { selectedTab = OmniLinkTab.KEYBOARD },
                         onRequestMicPermission = { micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO) },
-                        onOpenComputerMore = { moreComputerTarget = it },
                         onRequestComputerDisconnect = { disconnectComputerTarget = it }
                     )
                 }
@@ -266,7 +286,6 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                         manualHost = manualHost,
                         manualPort = manualPort,
                         onUpdateManualTarget = { h, pt -> manualHost = h; manualPort = pt },
-                        onOpenPhoneMore = { morePhoneTarget = it },
                         onRequestPhoneDisconnect = { disconnectPhoneTarget = it }
                     )
                 }
@@ -840,43 +859,6 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
         )
     }
 
-    morePhoneTarget?.let { target ->
-        val isCurrent = runtime.connected && runtime.activeDevice?.id == target.id
-        OmniLinkPromptDialog(
-            title = target.model,
-            message = "${target.host}:${target.port}" + (if (isCurrent && runtime.batteryPercent != null) " · 电量 ${runtime.batteryPercent}%" else ""),
-            onDismissRequest = { morePhoneTarget = null },
-            actions = listOf(
-                OmniLinkAction("手机应用（主屏手机页）", primary = true, enabled = isCurrent) {
-                    morePhoneTarget = null
-                    controller.jumpToHomeScreenPhoneTab()
-                },
-                OmniLinkAction("整机镜像", enabled = isCurrent) {
-                    morePhoneTarget = null
-                    controller.openFullMirrorWindow(context)
-                },
-                OmniLinkAction("在 OmniFiles 中浏览文件", enabled = isCurrent) {
-                    morePhoneTarget = null
-                    controller.openPhoneFileManager(context)
-                },
-                OmniLinkAction("打开手机相机空间画中画", enabled = isCurrent) {
-                    morePhoneTarget = null
-                    controller.openCameraPipWindow(context)
-                },
-                OmniLinkAction("开启固定 5555 端口", enabled = isCurrent) {
-                    morePhoneTarget = null
-                    controller.pinRemoteTcpIp5555()
-                },
-                OmniLinkAction("移除此手机", destructive = true) {
-                    morePhoneTarget = null
-                    if (isCurrent) controller.disconnectPhone()
-                    controller.removeSavedDevice(target.id)
-                },
-                OmniLinkAction("关闭") { morePhoneTarget = null }
-            )
-        )
-    }
-
     disconnectPhoneTarget?.let { target ->
         OmniLinkPromptDialog(
             title = "断开 ${target.model}？",
@@ -893,58 +875,6 @@ fun PhoneCastScreen(onBack: (() -> Unit)? = null, onStartWebCast: () -> Unit, on
                 },
                 OmniLinkAction("取消") { disconnectPhoneTarget = null }
             )
-        )
-    }
-
-    moreComputerTarget?.let { target ->
-        val isMac = target.os.equals("macos", ignoreCase = true)
-        val subCount = desktopState.virtualScreenSlots.size
-        OmniLinkPromptDialog(
-            title = target.name,
-            message = "${if (isMac) "macOS" else "Windows"} · ${target.host}:${target.port}",
-            onDismissRequest = { moreComputerTarget = null },
-            actions = buildList {
-                if (target.connected && desktopState.canCastDesktop) {
-                    add(OmniLinkAction("桌面投屏", primary = true, enabled = !desktopState.startingCast) {
-                        moreComputerTarget = null
-                        MacCompanionClient.startDesktopCast(autoLaunchWindow = true)
-                    })
-                    add(OmniLinkAction("新建虚拟扩展屏（$subCount/2）", enabled = subCount < 2 && !desktopState.creatingSubScreen) {
-                        moreComputerTarget = null
-                        MacCompanionClient.createVirtualSubScreen()
-                    })
-                }
-                add(OmniLinkAction("打开 / 关闭独立虚拟键盘") {
-                    moreComputerTarget = null
-                    DesktopKeyboardWindowActivity.toggle(context)
-                })
-                if (target.connected) {
-                    add(OmniLinkAction(if (desktopState.micUploadActive) "停止头显麦克风回传" else "将头显用作电脑麦克风") {
-                        moreComputerTarget = null
-                        if (desktopState.micUploadActive) {
-                            MacCompanionClient.stopMicUpload()
-                        } else if (QuestMicStreamer.hasRecordPermission(context)) {
-                            MacCompanionClient.startMicUpload(context)
-                        } else {
-                            micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                        }
-                    })
-                    add(OmniLinkAction("把剪贴板发到电脑") {
-                        moreComputerTarget = null
-                        MacCompanionClient.pushClipboardToDesktop(context)
-                    })
-                    add(OmniLinkAction("从电脑拉取剪贴板") {
-                        moreComputerTarget = null
-                        MacCompanionClient.pullClipboardFromDesktop()
-                    })
-                }
-                add(OmniLinkAction("移除此电脑", destructive = true) {
-                    moreComputerTarget = null
-                    if (target.connected) MacCompanionClient.unpairCurrent()
-                    else target.saved?.let { MacCompanionClient.removeSavedHost(it.hostId) }
-                })
-                add(OmniLinkAction("关闭") { moreComputerTarget = null })
-            }
         )
     }
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -35,12 +36,15 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
@@ -78,6 +82,9 @@ import com.omniquest.app.ui.VisionRow
 import com.omniquest.app.ui.VisionSliderTableRow
 import com.omniquest.app.ui.VisionToggleRow
 import com.omniquest.app.ui.VisionTokens
+import com.omniquest.core.designsystem.OmniVisionMenuDivider
+import com.omniquest.core.designsystem.OmniVisionMenuRow
+import com.omniquest.core.designsystem.SpatialDropdownMenu
 import dev.questui.QuestSegmentedControl
 import dev.questui.QuestTextField
 import java.io.File
@@ -110,7 +117,6 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
     manualHost: String,
     manualPort: String,
     onUpdateManualTarget: (String, String) -> Unit,
-    onOpenPhoneMore: (PhoneDeviceRecord) -> Unit,
     onRequestPhoneDisconnect: (PhoneDeviceRecord) -> Unit
 ) {
     item("phone_top_segment") {
@@ -124,6 +130,42 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
     }
 
     if (phoneSubTab == 0) {
+        val pairingDevices = runtime.discoveredDevices.filter { it.isPairingService }
+        if (pairingDevices.isNotEmpty()) {
+            item("phone_pairing_spotlight") {
+                VisionGroup(title = "发现等待配对的手机") {
+                    pairingDevices.forEachIndexed { idx, dev ->
+                        val friendlyTitle = dev.displayName.ifBlank { dev.serviceName }
+                        val openPairDialog = {
+                            OmniLinkPromptLauncher.launchPairWindow(
+                                context = context,
+                                initialHost = dev.host,
+                                initialPairPort = dev.port.toString(),
+                                knownConnectPort = runtime.discoveredDevices.firstOrNull {
+                                    !it.isPairingService && it.host == dev.host
+                                }?.port
+                            )
+                        }
+                        VisionRow(
+                            title = friendlyTitle,
+                            subtitle = "${dev.host}:${dev.port} · 已开启配对码，点击直接输入 6 位配对码",
+                            icon = Icons.Rounded.Link,
+                            iconTint = VisionTokens.Amber,
+                            showDivider = idx != pairingDevices.lastIndex,
+                            onClick = openPairDialog,
+                            trailing = {
+                                VisionGlassActionButton(
+                                    label = "输入配对码",
+                                    style = VisionButtonStyle.Primary,
+                                    onClick = openPairDialog
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         val allPhones = buildList {
             runtime.activeDevice?.let { add(it) }
             config.savedDevices.forEach { saved ->
@@ -135,7 +177,7 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
             item("phone_empty_stage") {
                 SpatialOnboardingHeroCard(
                     title = "连接新手机",
-                    subtitle = "开启手机无线调试后直接点选下方发现的设备。连接后会自动截取首帧画面并套入手机外框展示，方便快速辨认。",
+                    subtitle = "在手机「开发者选项 → 无线调试」点击「使用配对码配对设备」，保持该弹窗不要关闭，上方会自动发现你的手机，点击直接输入 6 位配对码即可，无需手动填写 IP。",
                     hardwarePreview = {
                         ParametricPhoneFrame(
                             previewBitmap = null,
@@ -144,22 +186,22 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
                             compact = true
                         )
                     },
-                    primaryLabel = "无线连接手机",
+                    primaryLabel = "6 位配对码配对",
                     onPrimary = {
-                        OmniLinkPromptLauncher.launchConnectWindow(
-                            context = context,
-                            initialHost = manualHost,
-                            initialPort = manualPort
-                        )
-                    },
-                    secondaryLabel = "6 位配对码配对",
-                    onSecondary = {
                         val discoveredPair = runtime.discoveredDevices.firstOrNull { it.isPairingService }
                         OmniLinkPromptLauncher.launchPairWindow(
                             context = context,
                             initialHost = discoveredPair?.host ?: manualHost,
                             initialPairPort = discoveredPair?.port?.toString().orEmpty(),
                             knownConnectPort = manualPort.toIntOrNull()
+                        )
+                    },
+                    secondaryLabel = "手动 IP 连接",
+                    onSecondary = {
+                        OmniLinkPromptLauncher.launchConnectWindow(
+                            context = context,
+                            initialHost = manualHost,
+                            initialPort = manualPort
                         )
                     }
                 )
@@ -188,13 +230,71 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
                                             controller.connectToPhone(device.host, device.port, device.mDnsServiceName)
                                         }
                                     },
-                                    onClickMore = { onOpenPhoneMore(device) },
                                     onClickToggleConnect = {
                                         if (isCurrent) {
                                             onRequestPhoneDisconnect(device)
                                         } else {
                                             controller.connectToPhone(device.host, device.port, device.mDnsServiceName)
                                         }
+                                    },
+                                    moreMenuContent = { dismiss ->
+                                        OmniVisionMenuRow(
+                                            label = "手机应用（主屏手机页）",
+                                            leadingIcon = Icons.Rounded.GridView,
+                                            enabled = isCurrent,
+                                            onClick = {
+                                                dismiss()
+                                                controller.jumpToHomeScreenPhoneTab()
+                                            }
+                                        )
+                                        OmniVisionMenuRow(
+                                            label = "整机镜像",
+                                            leadingIcon = Icons.Rounded.Smartphone,
+                                            enabled = isCurrent,
+                                            onClick = {
+                                                dismiss()
+                                                controller.openFullMirrorWindow(context)
+                                            }
+                                        )
+                                        OmniVisionMenuRow(
+                                            label = "在 OmniFiles 中浏览文件",
+                                            leadingIcon = Icons.Rounded.Folder,
+                                            enabled = isCurrent,
+                                            onClick = {
+                                                dismiss()
+                                                controller.openPhoneFileManager(context)
+                                            }
+                                        )
+                                        OmniVisionMenuRow(
+                                            label = "打开手机相机空间画中画",
+                                            leadingIcon = Icons.Rounded.PhotoCamera,
+                                            enabled = isCurrent,
+                                            onClick = {
+                                                dismiss()
+                                                controller.openCameraPipWindow(context)
+                                            }
+                                        )
+                                        OmniVisionMenuDivider()
+                                        OmniVisionMenuRow(
+                                            label = "开启固定 5555 端口",
+                                            leadingIcon = Icons.Rounded.Link,
+                                            enabled = isCurrent,
+                                            onClick = {
+                                                dismiss()
+                                                controller.pinRemoteTcpIp5555()
+                                            }
+                                        )
+                                        OmniVisionMenuDivider()
+                                        OmniVisionMenuRow(
+                                            label = "移除此手机",
+                                            leadingIcon = Icons.Rounded.DeleteOutline,
+                                            destructive = true,
+                                            onClick = {
+                                                dismiss()
+                                                if (isCurrent) controller.disconnectPhone()
+                                                controller.removeSavedDevice(device.id)
+                                            }
+                                        )
                                     }
                                 )
                             } else {
@@ -207,7 +307,7 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
                                     subtitle = if (unsavedDiscoveredCount > 0) {
                                         "局域网内还有 $unsavedDiscoveredCount 台待连接手机"
                                     } else {
-                                        "通过无线调试 IP 或 6 位配对码添加"
+                                        "手机打开「使用配对码配对设备」且不要关闭，上方会自动发现"
                                     },
                                     onClick = {
                                         OmniLinkPromptLauncher.launchConnectWindow(
@@ -245,7 +345,7 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
         }
 
         val unsavedDiscovered = runtime.discoveredDevices.filter { d ->
-            allPhones.none { it.host == d.host && !d.isPairingService }
+            !d.isPairingService && allPhones.none { it.host == d.host }
         }
         if (allPhones.isEmpty() || unsavedDiscovered.isNotEmpty()) {
             item("phone_lan_discovery") {
@@ -253,42 +353,27 @@ internal fun LazyListScope.omniLinkPhoneGalleryContent(
                     if (unsavedDiscovered.isEmpty()) {
                         VisionRow(
                             title = if (runtime.isScanningMdns) "正在扫描同一 Wi-Fi 下的手机…" else "未发现局域网手机",
-                            subtitle = "请在手机「开发者选项 → 无线调试」中开启；首次连接请点「6 位配对码配对」",
+                            subtitle = "请在手机「开发者选项 → 无线调试」点击「使用配对码配对设备」并保持弹窗不要关闭，上方会自动发现（无需手输 IP）",
                             icon = Icons.Rounded.Wifi,
                             iconTint = VisionTokens.Blue
                         )
                     } else {
                         unsavedDiscovered.forEachIndexed { idx, dev ->
                             val friendlyTitle = dev.displayName.ifBlank { dev.serviceName }
-                            val sub = if (dev.isPairingService) {
-                                "${dev.host}:${dev.port} · 等待 6 位配对码"
-                            } else {
-                                "${dev.host}:${dev.port} · 无线调试连接 (TLS)"
+                            val sub = "${dev.host}:${dev.port} · 点击连接（首次未配对将自动弹出配对码框）"
+                            val onConnectDiscovered = {
+                                onUpdateManualTarget(dev.host, dev.port.toString())
+                                controller.connectToPhone(dev.host, dev.port, dev.serviceName)
                             }
                             VisionRow(
                                 title = friendlyTitle,
                                 subtitle = sub,
-                                icon = if (dev.isPairingService) Icons.Rounded.Link else Icons.Rounded.Smartphone,
-                                iconTint = if (dev.isPairingService) VisionTokens.Amber else VisionTokens.Green,
+                                icon = Icons.Rounded.Smartphone,
+                                iconTint = VisionTokens.Green,
                                 showDivider = idx != unsavedDiscovered.lastIndex,
+                                onClick = onConnectDiscovered,
                                 trailing = {
-                                    if (dev.isPairingService) {
-                                        VisionGlassActionButton("配对", style = VisionButtonStyle.Primary) {
-                                            OmniLinkPromptLauncher.launchPairWindow(
-                                                context = context,
-                                                initialHost = dev.host,
-                                                initialPairPort = dev.port.toString(),
-                                                knownConnectPort = runtime.discoveredDevices.firstOrNull {
-                                                    !it.isPairingService && it.host == dev.host
-                                                }?.port
-                                            )
-                                        }
-                                    } else {
-                                        VisionGlassActionButton("添加", style = VisionButtonStyle.Primary) {
-                                            onUpdateManualTarget(dev.host, dev.port.toString())
-                                            controller.connectToPhone(dev.host, dev.port, dev.serviceName)
-                                        }
-                                    }
+                                    VisionGlassActionButton("连接", style = VisionButtonStyle.Primary, onClick = onConnectDiscovered)
                                 }
                             )
                         }
@@ -347,7 +432,6 @@ internal fun LazyListScope.omniLinkComputerGalleryContent(
     onSelectPcSettingsCat: (Int) -> Unit,
     onOpenKeyboardTab: () -> Unit,
     onRequestMicPermission: () -> Unit,
-    onOpenComputerMore: (ComputerCardModel) -> Unit,
     onRequestComputerDisconnect: (ComputerCardModel) -> Unit
 ) {
     val allHosts = buildList {
@@ -473,7 +557,6 @@ internal fun LazyListScope.omniLinkComputerGalleryContent(
                                             )
                                         }
                                     },
-                                    onClickMore = { onOpenComputerMore(hostItem) },
                                     onClickToggleConnect = {
                                         if (hostItem.connected) {
                                             onRequestComputerDisconnect(hostItem)
@@ -485,6 +568,82 @@ internal fun LazyListScope.omniLinkComputerGalleryContent(
                                                 overridePort = hostItem.port
                                             )
                                         }
+                                    },
+                                    moreMenuContent = { dismiss ->
+                                        val subCount = desktopState.virtualScreenSlots.size
+                                        if (hostItem.connected && desktopState.canCastDesktop) {
+                                            OmniVisionMenuRow(
+                                                label = "桌面投屏",
+                                                leadingIcon = Icons.Rounded.Cast,
+                                                enabled = !desktopState.startingCast,
+                                                onClick = {
+                                                    dismiss()
+                                                    MacCompanionClient.startDesktopCast(autoLaunchWindow = true)
+                                                }
+                                            )
+                                            OmniVisionMenuRow(
+                                                label = "新建虚拟扩展屏（$subCount/2）",
+                                                leadingIcon = Icons.Rounded.DesktopWindows,
+                                                enabled = subCount < 2 && !desktopState.creatingSubScreen,
+                                                onClick = {
+                                                    dismiss()
+                                                    MacCompanionClient.createVirtualSubScreen()
+                                                }
+                                            )
+                                            OmniVisionMenuDivider()
+                                        }
+                                        OmniVisionMenuRow(
+                                            label = "打开 / 关闭独立虚拟键盘",
+                                            leadingIcon = Icons.Rounded.Keyboard,
+                                            onClick = {
+                                                dismiss()
+                                                DesktopKeyboardWindowActivity.toggle(context)
+                                            }
+                                        )
+                                        if (hostItem.connected) {
+                                            OmniVisionMenuDivider()
+                                            OmniVisionMenuRow(
+                                                label = if (desktopState.micUploadActive) "停止头显麦克风回传" else "将头显用作电脑麦克风",
+                                                leadingIcon = Icons.Rounded.Mic,
+                                                onClick = {
+                                                    dismiss()
+                                                    if (desktopState.micUploadActive) {
+                                                        MacCompanionClient.stopMicUpload()
+                                                    } else if (QuestMicStreamer.hasRecordPermission(context)) {
+                                                        MacCompanionClient.startMicUpload(context)
+                                                    } else {
+                                                        onRequestMicPermission()
+                                                    }
+                                                }
+                                            )
+                                            OmniVisionMenuRow(
+                                                label = "把剪贴板发到电脑",
+                                                leadingIcon = Icons.Rounded.ContentCopy,
+                                                onClick = {
+                                                    dismiss()
+                                                    MacCompanionClient.pushClipboardToDesktop(context)
+                                                }
+                                            )
+                                            OmniVisionMenuRow(
+                                                label = "从电脑拉取剪贴板",
+                                                leadingIcon = Icons.Rounded.ContentCopy,
+                                                onClick = {
+                                                    dismiss()
+                                                    MacCompanionClient.pullClipboardFromDesktop()
+                                                }
+                                            )
+                                        }
+                                        OmniVisionMenuDivider()
+                                        OmniVisionMenuRow(
+                                            label = "移除此电脑",
+                                            leadingIcon = Icons.Rounded.DeleteOutline,
+                                            destructive = true,
+                                            onClick = {
+                                                dismiss()
+                                                if (hostItem.connected) MacCompanionClient.unpairCurrent()
+                                                else hostItem.saved?.let { MacCompanionClient.removeSavedHost(it.hostId) }
+                                            }
+                                        )
                                     }
                                 )
                             } else {
@@ -994,10 +1153,11 @@ private fun PhoneGalleryModuleCard(
     connected: Boolean,
     batteryPercent: Int?,
     onClickPreview: () -> Unit,
-    onClickMore: () -> Unit,
-    onClickToggleConnect: () -> Unit
+    onClickToggleConnect: () -> Unit,
+    moreMenuContent: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    var moreExpanded by remember(device.id) { mutableStateOf(false) }
     val previewBmp = remember(device.id, connected) {
         loadPreviewBitmap(context, "phone_${device.id}.jpg")
     }
@@ -1082,16 +1242,25 @@ private fun PhoneGalleryModuleCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                VisionCircleGlassButton(
-                    contentDescription = "更多快捷功能",
-                    onClick = onClickMore
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = null,
-                        tint = VisionTokens.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box {
+                    VisionCircleGlassButton(
+                        contentDescription = "更多快捷功能",
+                        onClick = { moreExpanded = !moreExpanded }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = null,
+                            tint = VisionTokens.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    SpatialDropdownMenu(
+                        expanded = moreExpanded,
+                        onDismissRequest = { moreExpanded = false },
+                        width = 260.dp
+                    ) {
+                        moreMenuContent { moreExpanded = false }
+                    }
                 }
                 VisionGlassActionButton(
                     label = if (connected) "断开" else "连接",
@@ -1110,10 +1279,11 @@ private fun ComputerGalleryModuleCard(
     aspectRatio: Float,
     connecting: Boolean,
     onClickPreview: () -> Unit,
-    onClickMore: () -> Unit,
-    onClickToggleConnect: () -> Unit
+    onClickToggleConnect: () -> Unit,
+    moreMenuContent: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    var moreExpanded by remember(item.id) { mutableStateOf(false) }
     val isMac = item.os.equals("macos", ignoreCase = true)
     val previewBmp = remember(item.id, item.connected) {
         loadPreviewBitmap(context, "pc_${item.id}.jpg")
@@ -1220,16 +1390,25 @@ private fun ComputerGalleryModuleCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                VisionCircleGlassButton(
-                    contentDescription = "更多快捷功能",
-                    onClick = onClickMore
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = null,
-                        tint = VisionTokens.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box {
+                    VisionCircleGlassButton(
+                        contentDescription = "更多快捷功能",
+                        onClick = { moreExpanded = !moreExpanded }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = null,
+                            tint = VisionTokens.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    SpatialDropdownMenu(
+                        expanded = moreExpanded,
+                        onDismissRequest = { moreExpanded = false },
+                        width = 260.dp
+                    ) {
+                        moreMenuContent { moreExpanded = false }
+                    }
                 }
                 VisionGlassActionButton(
                     label = if (item.connected) "断开" else if (connecting) "连接中" else "连接",

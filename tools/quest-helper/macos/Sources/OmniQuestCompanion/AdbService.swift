@@ -515,7 +515,7 @@ actor AdbService {
     private func queryCompanionUid(_ serial: String) async throws -> Int {
         let out = try await shell(serial, "content call --uri \(Self.shizukuProvider) --method companionStatus", timeout: 5)
         guard let marker = out.range(of: "omniquestShellUid=") else {
-            throw AdbError(title: "服务状态不可用", message: "未收到正式版激活接口响应。", suggestion: "请确认已安装 1.1.2 及以上正式版。", detail: out)
+            throw AdbError(title: "服务状态不可用", message: "未收到正式版激活接口响应。", suggestion: "请确认已安装 OmniQuest 正式版。", detail: out)
         }
         let tail = out[marker.upperBound...]
         let numText = tail.prefix(while: { $0.isNumber || $0 == "-" })
@@ -606,6 +606,8 @@ actor AdbService {
             _ = try? await shell(serial, "pm grant \(Self.omniPackageName) android.permission.\(permission)")
         }
         if uid != 2000 {
+            // Stop any stale embedded Shizuku process so the fresh instance always calls sendEmbeddedBinder into the current OmniQuest process.
+            _ = try? await shell(serial, "pkill -f omniquest_shizuku 2>/dev/null || true", timeout: 5)
             let cmd = "trap '' HUP; CLASSPATH='\(verified.base)' /system/bin/nohup /system/bin/app_process -Domniquest.manager.package=\(Self.omniPackageName) -Domniquest.desktop=true -Dshizuku.library.path='\(verified.lib)' /system/bin --nice-name=omniquest_shizuku rikka.shizuku.server.ShizukuService >/dev/null 2>&1 </dev/null & sleep 0.4"
             _ = try await shell(serial, cmd)
         }

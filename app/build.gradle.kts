@@ -17,6 +17,30 @@ android {
         sourceSets.getByName("main").assets.srcDir(localCarPlayAuthAssets)
     }
 
+    // Optional slim package for devices where app artwork and animated orbit icons should be
+    // resolved from each installed APK / static fallbacks instead of bundled snapshots.
+    // The normal release keeps these assets for the richest offline home-screen appearance.
+    // Add -PomniNoPrerenderedGlass=true to also use the realtime glass shader instead of the
+    // bundled 512px icon frames. This saves more space but changes the icon rendering path.
+    if (providers.gradleProperty("omniLiteAssets").orNull == "true") {
+        val omitPrerenderedGlass = providers.gradleProperty("omniNoPrerenderedGlass").orNull == "true"
+        val liteAssets = layout.buildDirectory.dir("liteAssets")
+        val prepareLiteAssets = tasks.register<Sync>("prepareLiteAssets") {
+            from("src/main/assets") {
+                exclude("store_artwork/**", "scan_orbit/**")
+                if (omitPrerenderedGlass) exclude("prism/**")
+            }
+            into(liteAssets)
+        }
+        val liteAssetDirs = buildList<Any> {
+            add(liteAssets)
+            // Keep locally injected CarPlay credentials available in the candidate build.
+            localCarPlayAuthAssets?.let { add(it) }
+        }
+        sourceSets.getByName("main").assets.setSrcDirs(liteAssetDirs)
+        tasks.named("preBuild").configure { dependsOn(prepareLiteAssets) }
+    }
+
     defaultConfig {
         applicationId = "com.mashiro.omniquest"
         val ruleKey = providers.gradleProperty("cleanerRulePublicKey").orNull.orEmpty()

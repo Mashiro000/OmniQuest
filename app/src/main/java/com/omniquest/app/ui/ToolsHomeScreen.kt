@@ -378,6 +378,12 @@ private fun rememberToolCatalog(includeLauncher: Boolean): List<List<ToolHomeEnt
                 adaptivePalette = toolPalettes["keyboard"] ?: ToolPalette(Color(0xFF60A5FA), Color(0xFF3B82F6), Color(0xFF1E3A8A)),
                 foregroundVector = Icons.Rounded.Keyboard,
                 onOpen = { openToolWindow(it, "keyboard") }
+            ),
+            ToolHomeEntry(
+                id = "shizuku",
+                label = "Shizuku",
+                drawableLayers = R.drawable.ic_tool_shizuku_background to R.drawable.ic_tool_shizuku_foreground,
+                onOpen = { openToolWindow(it, "shizuku") }
             )
         ).filterNot { !includeLauncher && it.id == "homescreen" }
     }

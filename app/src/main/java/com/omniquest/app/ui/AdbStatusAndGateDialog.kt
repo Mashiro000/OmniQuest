@@ -332,8 +332,21 @@ internal fun AdbConnectGuardDialog(
                             .putInt("authorized_local_port", port)
                             .apply()
                     }
-                    statusMessage = "ADB 已连接（$host:$port）"
-                    vm.showNotice("ADB 已连接")
+                    statusMessage = "ADB 已连接（$host:$port），正在自动激活内置 Shizuku…"
+                    vm.showNotice("ADB 已连接，正在激活内置 Shizuku")
+                    if (isLocal && !vm.container.shizuku.status.value.connected) {
+                        runCatching {
+                            vm.container.shizuku.activateLocal(port)
+                            if (vm.container.shizuku.status.value.connected && !vm.container.shizuku.status.value.external) {
+                                vm.container.shizuku.setStartOnLocalAdb(true)
+                            }
+                        }
+                    }
+                    statusMessage = if (vm.container.shizuku.status.value.connected) {
+                        "ADB 与内置 Shizuku 已全部激活"
+                    } else {
+                        "ADB 已连接（$host:$port）"
+                    }
                 }.onFailure { err ->
                     statusMessage = err.message ?: "ADB 连接或授权未完成"
                 }

@@ -241,8 +241,8 @@ class PhonePairWindowActivity : ComponentActivity() {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = when {
-                        endpointReady -> "已发现 ${host.trim()}:$port，请输入手机弹窗中的 6 位配对码"
-                        else -> "请在手机「无线调试 → 使用配对码配对设备」打开弹窗，或下方手动输入 IP 与配对端口"
+                        endpointReady -> "已自动识别 ${host.trim()}:$port，请保持手机配对弹窗不要关闭，直接输入 6 位配对码"
+                        else -> "请在手机「无线调试」点击「使用配对码配对设备」并保持该弹窗不要关闭，头显会自动识别 IP 与端口（无需手动填写）"
                     },
                     color = PromptDescColor,
                     fontSize = 14.sp,

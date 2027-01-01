@@ -562,12 +562,38 @@ class PhoneCastController(
         }
         val port = target?.port ?: knownPort?.takeIf { it in 1..65535 && it != pairingPort && it != 5555 }
         if (port == null) {
+            // If wireless TLS port wasn't broadcast via mDNS yet, try 5555 if open before giving up.
+            if (connectToPhoneSuspend(host, 5555, "", isAuto = false, jumpHome = jumpHome)) return
             _runtime.update { it.copy(connecting = false, statusText = "已配对，尚未连接",
                 lastError = "未发现无线调试端口。可填写手机无线调试首页的端口。") }
             return
         }
         delay(400L)
-        connectToPhoneSuspend(host, port, target?.serviceName.orEmpty(), isAuto = false, jumpHome = jumpHome)
+        if (connectToPhoneSuspend(host, port, target?.serviceName.orEmpty(), isAuto = false, jumpHome = jumpHome)) return
+
+        // Stale mDNS port recovery: drop the failed port, re-scan briefly, and retry with a fresh port.
+        _runtime.update { rt ->
+            rt.copy(
+                connecting = true,
+                statusText = "连接端口可能已变更，正在重新扫描…",
+                discoveredDevices = rt.discoveredDevices.filterNot { it.host == host && it.port == port }
+            )
+        }
+        startMdnsDiscovery()
+        val fresh = withTimeoutOrNull(4000L) {
+            runtime.mapNotNull { it.discoveredDevices.connectionFor(host, pairingPort) }
+                .first { it.port != port }
+        }
+        if (fresh != null) {
+            delay(250L)
+            if (connectToPhoneSuspend(host, fresh.port, fresh.serviceName, isAuto = false, jumpHome = jumpHome)) return
+        }
+        // Final fallback: if phone already has tcpip:5555 open, connect with the paired key.
+        connectToPhoneSuspend(host, 5555, "", isAuto = false, jumpHome = jumpHome)
+    }
+
+    fun clearNeedsPairPrompt() {
+        _runtime.update { it.copy(needsPairHost = null, needsPairKnownConnectPort = null) }
     }
 
     fun connectToPhone(host: String, port: Int, mDnsServiceName: String = "", isAuto: Boolean = false) {
@@ -608,15 +634,22 @@ class PhoneCastController(
         } else null)
         if (res.isFailure) {
             val err = res.exceptionOrNull()?.message ?: "连接失败"
+            val needsPair = !isAuto && port != 5555 && (
+                err.contains("尚未与本机配对") ||
+                    err.contains("TLS 验证未通过") ||
+                    err.contains("配对码")
+                )
             _runtime.update {
                 it.copy(
                     connected = false,
                     connecting = false,
-                    statusText = "未连接手机",
-                    lastError = if (isAuto) null else err
+                    statusText = if (needsPair) "该手机需先配对" else "未连接手机",
+                    lastError = if (isAuto || needsPair) null else err,
+                    needsPairHost = if (needsPair) host else it.needsPairHost,
+                    needsPairKnownConnectPort = if (needsPair) port else it.needsPairKnownConnectPort
                 )
             }
-            if (!isAuto) showToast(err)
+            if (!isAuto && !needsPair) showToast(err)
             return false
         }
 

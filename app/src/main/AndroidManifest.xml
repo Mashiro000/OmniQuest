@@ -815,9 +815,13 @@
 
         <service android:name=".phonecast.TransferService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".phonecast.PhoneImportActivity" android:exported="false"
+            android:label="导入到 Quest"
             android:taskAffinity="${applicationId}.phonecast.import" android:theme="@style/Theme.OmniQuest.SpatialGlass"
             android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
-            <layout android:defaultWidth="620dp" android:defaultHeight="560dp" />
+            <layout android:defaultWidth="520dp" android:defaultHeight="540dp"
+                android:minWidth="420dp" android:minHeight="400dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
         </activity>
         <activity
             android:name=".phonecast.PhoneFileManagerActivity"

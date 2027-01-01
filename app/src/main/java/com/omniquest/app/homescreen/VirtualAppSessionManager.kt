@@ -266,6 +266,10 @@ internal object VirtualAppSessionManager {
                 context,
                 "wm set-ignore-orientation-request -d $displayId true; " +
                     "wm fixed-to-user-rotation -d $displayId enabled; " +
+                    // Keep the virtual display in its wide, natural orientation even when a
+                    // video activity requests portrait. Without this, apps such as Bilibili
+                    // can rotate their content inside an unchanged Quest window.
+                    "wm user-rotation -d $displayId lock 0; " +
                     "wm size -d $displayId reset",
                 timeoutMs = 4000,
             )
@@ -298,6 +302,8 @@ internal object VirtualAppSessionManager {
         action: Int,
         normX: Float,
         normY: Float,
+        source: Int = InputDevice.SOURCE_TOUCHSCREEN,
+        buttonState: Int = 0,
     ) {
         val displayId = session.displayId
         if (displayId <= Display.DEFAULT_DISPLAY || session.closing) return
@@ -321,7 +327,7 @@ internal object VirtualAppSessionManager {
         session.touchJob = cleanupScope.launch {
             previous?.join()
             if (session.closing || session.displayId != displayId) return@launch
-            if (!injectTouchViaShizuku(displayId, action, downTime, x, y)) {
+            if (!injectTouchViaShizuku(displayId, action, downTime, x, y, source, buttonState)) {
                 val phase = when (action) {
                     MotionEvent.ACTION_DOWN -> "DOWN"
                     MotionEvent.ACTION_MOVE -> "MOVE"
@@ -374,6 +380,8 @@ internal object VirtualAppSessionManager {
         downTime: Long,
         x: Float,
         y: Float,
+        source: Int,
+        buttonState: Int,
     ): Boolean {
         if (!ensureShizukuInputManager()) return false
         return runCatching {
@@ -384,7 +392,11 @@ internal object VirtualAppSessionManager {
             val props = arrayOf(
                 MotionEvent.PointerProperties().apply {
                     id = 0
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                    toolType = if (source == InputDevice.SOURCE_MOUSE) {
+                        MotionEvent.TOOL_TYPE_MOUSE
+                    } else {
+                        MotionEvent.TOOL_TYPE_FINGER
+                    }
                 },
             )
             val coords = arrayOf(
@@ -408,8 +420,8 @@ internal object VirtualAppSessionManager {
                 1f,
                 0,
                 0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0,
+                source,
+                buttonState,
             )
             try {
                 setDisplayId.invoke(event, displayId)

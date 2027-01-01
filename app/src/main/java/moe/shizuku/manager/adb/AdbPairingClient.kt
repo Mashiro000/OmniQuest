@@ -10,6 +10,7 @@ import org.conscrypt.Conscrypt
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.Proxy
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -205,7 +206,7 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
 
     private fun setupTlsConnection() {
         val targetAddress = InetSocketAddress(host, port)
-        socket = Socket().apply {
+        socket = Socket(Proxy.NO_PROXY).apply {
             connect(targetAddress, 5_000)
             soTimeout = 10_000
         }

@@ -213,6 +213,8 @@ internal fun WelcomeGuide(vm: OmniQuestViewModel, page: WelcomePage, probeFinish
             Modifier.align(Alignment.CenterEnd).padding(end = maxWidth * .026f).size(pictureSize))
         Text("OmniQuest   2.0", Modifier.padding(start = maxWidth * .045f, top = maxHeight * .06f),
             color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        val guideSettings by vm.settings.collectAsState()
+        var showAdbDialog by remember { mutableStateOf(false) }
         AnimatedContent(
             targetState = page,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = side)
@@ -231,7 +233,7 @@ internal fun WelcomeGuide(vm: OmniQuestViewModel, page: WelcomePage, probeFinish
                         Caption("你好，Quest。", "在头显里连接手机、输入中文，\n把常用操作放到触手可及的地方。")
                         Action("开始体验　→", click = next)
                     }
-                    WelcomePage.Activate -> ActivationStep(vm, probeFinished, mode, { mode = it }, { busy = it }, next)
+                    WelcomePage.Activate -> ActivationStep(vm, probeFinished, mode, { mode = it }, { busy = it }, { showAdbDialog = true }, { showAdbDialog = false }, next)
                     WelcomePage.Guard -> GuardStep(vm, mode == 1, { mode = 1 }, next)
                     WelcomePage.Link -> PhoneStep(vm, { mode = it }, mode, { busy = it }, next)
                     WelcomePage.Keyboard -> KeyboardStep(vm, { busy = it }, next)
@@ -265,6 +267,13 @@ internal fun WelcomeGuide(vm: OmniQuestViewModel, page: WelcomePage, probeFinish
             onClick = ::previous, enabled = !busy,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = side, bottom = maxHeight * .06f)
         ) { Text("‹　上一步", color = Color.White, fontSize = 16.sp) }
+
+        com.omniquest.app.ui.AdbConnectGuardDialog(
+            visible = showAdbDialog,
+            vm = vm,
+            settings = guideSettings,
+            onDismiss = { showAdbDialog = false }
+        )
     }
 }
 
@@ -276,152 +285,89 @@ private fun Choices(label: String, configure: () -> Unit, next: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ActivationStep(vm: OmniQuestViewModel, probeFinished: Boolean, mode: Int,
-                           select: (Int) -> Unit, onBusy: (Boolean) -> Unit, next: () -> Unit) {
-    val ctx = LocalContext.current
+                           select: (Int) -> Unit, onBusy: (Boolean) -> Unit,
+                           openAdbDialog: () -> Unit, closeAdbDialog: () -> Unit, next: () -> Unit) {
     val service = vm.container.shizuku
     val status by service.status.collectAsState()
+    val adbState by vm.directAdbState.collectAsState()
+    val settings by vm.settings.collectAsState()
     val restoring by service.localAdbAutoStarting.collectAsState()
-    val scope = rememberCoroutineScope()
-    var error by remember(mode) { mutableStateOf<String?>(null) }
-    var overlayDialogMessage by remember { mutableStateOf<String?>(null) }
-    var noResponseDialogMessage by remember { mutableStateOf<String?>(null) }
-    var working by remember { mutableStateOf(false) }
-    var obscured by remember { mutableStateOf(false) }
     val life by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+
+    val adbReady = adbState == com.omniquest.core.model.AdbConnectionState.CONNECTED
+    val activated = status.connected || adbReady
+
     LaunchedEffect(mode, life, status.connected) {
         if (life.isAtLeast(Lifecycle.State.RESUMED) && !status.connected) {
             while (!service.status.value.connected) {
                 service.refresh()
-                delay(1500)
+                delay(1200)
             }
         }
     }
-    val touch = Modifier.pointerInteropFilter { e ->
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) obscured = false
-        if (OverlayWindowDetector.isMotionEventObscured(e)) obscured = true
-        false
-    }
-    fun authorize() {
-        if (working) return
-        val blocked = obscured
-        error = null
-        overlayDialogMessage = null
-        noResponseDialogMessage = null
-        working = true
-        onBusy(true)
-        scope.launch {
+
+    // Once ADB is authorized in-headset, automatically trigger embedded Shizuku activation.
+    LaunchedEffect(adbReady, status.connected) {
+        if (adbReady && !status.connected) {
+            onBusy(true)
             try {
-                val check = OverlayWindowDetector.detect(ctx, vm, blocked)
-                if (check.detected) {
-                    val msg = check.reason ?: "检测到当前存在悬浮窗遮挡，系统授权弹窗可能无法点击。"
-                    error = msg
-                    overlayDialogMessage = "$msg\n\n请先关闭悬浮窗后再重试，或改用电脑端「Omni 小帮手」连接激活，也可以先跳过此步骤。"
-                } else if (service.status.value.external) {
-                    service.requestExternalAccess().getOrThrow()
-                    // Wait briefly for external Shizuku permission dialog / grant; if swallowed (e.g. by overlay), guide user.
-                    repeat(8) {
-                        delay(300)
-                        service.refresh()
-                        if (service.status.value.connected) return@repeat
-                    }
-                    if (!service.status.value.connected) {
-                        val msg = "已发起访问申请，但未收到外部 Shizuku 弹窗响应。若有悬浮窗（如翻译/性能浮窗）可能会遮挡系统授权框，建议关闭悬浮窗、改用电脑连接「Omni 小帮手」激活，或先跳过此步骤。"
-                        error = msg
-                        noResponseDialogMessage = msg
-                    }
-                } else {
-                    val port = vm.settings.value.adbPort.takeIf { it in 1..65535 } ?: 5555
+                val port = settings.adbPort.takeIf { it in 1..65535 } ?: 5555
+                runCatching {
                     service.activateLocal(port)
                     if (service.status.value.connected && !service.status.value.external) {
                         service.setStartOnLocalAdb(true)
-                    } else if (!service.status.value.connected) {
-                        val msg = "未完成头显内激活。若系统授权框未弹出或无法点击，可能是悬浮窗遮挡或未开启本机调试，建议改用电脑「Omni 小帮手」连接激活，或先跳过。"
-                        error = msg
-                        noResponseDialogMessage = msg
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val detail = e.message?.takeIf { it.isNotBlank() }
-                error = detail ?: "未能激活。请检查本机无线调试，或改用电脑「Omni 小帮手」激活。"
-                noResponseDialogMessage = "${error}\n\n如果有悬浮窗遮挡授权框，建议改用电脑连接「Omni 小帮手」一键激活，或先跳过此步骤。"
             } finally {
-                working = false
                 onBusy(false)
             }
         }
     }
+
+    // Close the ADB dialog automatically once activation succeeds.
+    LaunchedEffect(activated) {
+        if (activated) {
+            closeAdbDialog()
+        }
+    }
+
     when {
         !probeFinished || restoring -> {
             Caption("正在检查激活状态", "正在恢复此前已授权的连接。")
             Action("跳过", secondary = true, click = next)
         }
-        status.connected -> {
-            Caption("系统功能已就绪", if (status.external) "已连接外部 Shizuku。" else "已连接内置 Shizuku。")
-            Action("继续　→", enabled = !working, click = next)
-        }
-        mode == 0 -> {
-            Caption("激活系统功能", "在头显上激活 ADB 与 Shizuku，或通过 USB 连接电脑，使用 Omni 小帮手。也可以先跳过，稍后再激活。")
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Action("在头显中激活") { select(1) }
-                Action("Omni 小帮手", secondary = true) { select(2) }
-                Action("跳过", secondary = true, click = next)
-            }
+        activated -> {
+            Caption(
+                "系统功能已就绪",
+                when {
+                    status.connected && !status.external -> "内置 Shizuku 与 ADB 已激活。"
+                    status.connected && status.external -> "已连接外部 Shizuku。"
+                    else -> "本机 ADB 已授权，正在自动激活内置 Shizuku。"
+                }
+            )
+            Action("继续　→", click = next)
         }
         mode == 2 -> {
             Caption("使用 Omni 小帮手", "在 Windows 或 Mac 上打开 Omni 小帮手，用 USB 连接 Quest，点击「立即激活 ADB」。")
             Note("正在等待激活…")
-            Action("跳过", secondary = true, enabled = !working, click = next)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Action("改为头显内授权 ADB", secondary = true) {
+                    select(0)
+                    openAdbDialog()
+                }
+                Action("跳过", secondary = true, click = next)
+            }
         }
         else -> {
-            Caption("在头显中激活", if (status.external) "检测到外部 Shizuku，请在授权窗口中允许 OmniQuest 访问。若有悬浮窗遮挡导致无反应，请改用电脑小帮手或先跳过。"
-                else "请先关闭遮挡授权框的悬浮窗。在系统弹窗中确认 USB 调试授权，将启动内置 Shizuku，之后自动恢复连接。")
+            Caption("激活系统功能", "在头显内授权 ADB（授权后自动激活内置 Shizuku），或通过 USB 连接电脑使用 Omni 小帮手。")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Action(if (working) "正在检查与激活…" else if (status.external) "申请访问" else "请求授权",
-                    enabled = !working, modifier = touch, click = ::authorize)
-                Action("改用电脑小帮手", secondary = true, enabled = !working) { select(2) }
-                Action("跳过", secondary = true, enabled = !working, click = next)
+                Action("在头显中激活") { openAdbDialog() }
+                Action("Omni 小帮手", secondary = true) { select(2) }
+                Action("跳过", secondary = true, click = next)
             }
-            error?.let { Note(it) }
         }
-    }
-
-    val dialogMsg = overlayDialogMessage ?: noResponseDialogMessage
-    if (dialogMsg != null) {
-        AlertDialog(
-            onDismissRequest = {
-                overlayDialogMessage = null
-                noResponseDialogMessage = null
-            },
-            title = {
-                Text(if (overlayDialogMessage != null) "检测到悬浮窗遮挡" else "未能收到授权响应")
-            },
-            text = { Text(dialogMsg) },
-            confirmButton = {
-                TextButton(onClick = {
-                    overlayDialogMessage = null
-                    noResponseDialogMessage = null
-                    select(2)
-                }) { Text("用电脑连接激活") }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        overlayDialogMessage = null
-                        noResponseDialogMessage = null
-                        next()
-                    }) { Text("跳过此步骤") }
-                    TextButton(onClick = {
-                        overlayDialogMessage = null
-                        noResponseDialogMessage = null
-                    }) { Text("知道了") }
-                }
-            }
-        )
     }
 }
 

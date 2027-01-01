@@ -438,7 +438,7 @@ public sealed partial class AdbService
         var idx = output.IndexOf("omniquestShellUid=", StringComparison.Ordinal);
         if (idx < 0)
         {
-            throw new AdbException("服务状态不可用", "未收到正式版激活接口响应。", "请确认已安装 1.1.2 及以上正式版。", output);
+            throw new AdbException("服务状态不可用", "未收到正式版激活接口响应。", "请确认已安装 OmniQuest 正式版。", output);
         }
         var tail = output[(idx + "omniquestShellUid=".Length)..];
         var numChars = new string(tail.TakeWhile(c => char.IsDigit(c) || c == '-').ToArray());
@@ -533,6 +533,8 @@ public sealed partial class AdbService
 
         if (uid != 2000)
         {
+            // Stop any stale embedded Shizuku process so the fresh instance always calls sendEmbeddedBinder into the current OmniQuest process.
+            await TryShellAsync(serial, "pkill -f omniquest_shizuku 2>/dev/null || true", 5);
             var cmd = $"trap '' HUP; CLASSPATH='{verified.BaseApk}' /system/bin/nohup /system/bin/app_process -Domniquest.manager.package={OmniPackageName} -Domniquest.desktop=true -Dshizuku.library.path='{verified.LibDir}' /system/bin --nice-name=omniquest_shizuku rikka.shizuku.server.ShizukuService >/dev/null 2>&1 </dev/null & sleep 0.4";
             await ShellAsync(serial, cmd);
         }

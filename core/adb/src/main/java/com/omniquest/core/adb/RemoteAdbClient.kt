@@ -22,6 +22,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -118,7 +119,7 @@ class RemoteAdbClient(
         _connectionState.value = AdbConnectionState.CONNECTING
         _lastError.value = null
         try {
-            val s = Socket()
+            val s = Socket(Proxy.NO_PROXY)
             s.tcpNoDelay = true
             s.receiveBufferSize = 2 * 1024 * 1024
             s.sendBufferSize = 512 * 1024

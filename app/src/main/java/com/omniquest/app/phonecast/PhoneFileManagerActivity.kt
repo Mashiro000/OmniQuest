@@ -30,6 +30,7 @@ open class PhoneFileManagerActivity : ComponentActivity() {
                 initial = com.omniquest.core.model.AppSettingsState()
             )
             val ambientColor = com.omniquest.app.rememberSyncedAmbientColor(settings)
+            com.omniquest.app.SystemWindowBlur(window = window, lowOverheadMode = settings.lowOverheadMode)
             OmniQuestSpatialTheme(
                 themeMode = settings.themeMode,
                 glassOpacity = settings.glassOpacity,
@@ -41,7 +42,12 @@ open class PhoneFileManagerActivity : ComponentActivity() {
                 ambientColor = ambientColor
             ) {
                 if (this@PhoneFileManagerActivity is PhoneImportActivity)
-                    ImportPanel(container, intent.getStringExtra("pkg"), intent.getStringExtra("apk")) { finish() }
+                    ImportPanel(
+                        container = container,
+                        pkg = intent.getStringExtra("pkg"),
+                        apk = intent.getStringExtra("apk"),
+                        lowOverheadMode = settings.lowOverheadMode
+                    ) { finish() }
                 else com.omniquest.app.omnifiles.OmniFilesScreen(phoneRequest = request)
             }
         }

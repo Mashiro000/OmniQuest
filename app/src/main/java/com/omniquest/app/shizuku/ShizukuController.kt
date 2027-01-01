@@ -103,10 +103,10 @@ class OmniShizukuProvider : ShizukuProvider() {
         }
         // Only the authorized shell can query this app's own binder. Never return the binder.
         if (method == "companionStatus" || method == "companionStop") {
-            if (externalSession) return null
             val identity = Binder.clearCallingIdentity()
             try {
-                val uid = runCatching { if (Shizuku.pingBinder()) Shizuku.getUid() else -1 }.getOrDefault(-1)
+                val isEmbeddedAlive = !externalSession && runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+                val uid = if (isEmbeddedAlive) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
                 if (method == "companionStop" && uid == 2000) {
                     val binder = Shizuku.getBinder() ?: return null
                     try {
