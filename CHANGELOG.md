@@ -16,7 +16,7 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
   - **手机文件管理合并入 OmniFiles**：配对 Android 手机后，可直接在 OmniFiles 设备列表中浏览手机存储并进行双向文件传输。
   - **权限管理统一整合**：在「设备 → 设备与应用」新增独立 **权限管理** 页面，集中管理存储、悬浮窗、通知、麦克风、相机、定位及 AppOps 权限。
   - **应用管理升级**：改为左右分栏详情布局，并集成 **自启动管理**（系统无法验证限制效果时自动降级为只读查看）。
-- **工具箱精简与新增**：新增独立的 **「控制中心」** 与 **「输入法 (OmniQuest 键盘)」** 工具窗口入口。
+- **工具箱精简与新增**：新增独立的 **「控制中心」**、**「输入法 (OmniQuest 键盘)」** 与 **「Shizuku」**（沿用原版双层图标）工具窗口入口。
 - **空间视觉与材质引擎**：新增液态玻璃图标（Liquid Glass Shader）、预渲染轻量化玻璃着色器、有机流光网格背景与水波畸变过渡动效，统一优化系统窗口高斯模糊。
 
 ### 二、OmniLink 跨设备互联（电脑、手机与多协议投屏）
@@ -30,7 +30,8 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
   - 新增 `QuestMicStreamer`（48kHz 16-bit PCM，支持硬件回声消除 AEC 与降噪 NS）与 Windows 端虚拟麦克风接收（可路由至 VB-Cable / VoiceMeeter），让 Quest 麦克风直接作为电脑麦克风使用。
 - **Android 手机双向文件传输与应用导入**：
   - 随包内置手机端轻量化文件服务（`phone-file-daemon.dex`），可在 **OmniFiles** 中浏览已配对手机存储，实现手机与头显双向复制/移动（直连不可用时自动尝试回退 ADB）。
-  - 手机应用菜单支持「导入到 Quest」，通过 InstallerX 安装 APK 与分包；启用内置 Shizuku 后还可一并导入可读的 OBB 与 `Android/data`（自动跳过缓存），重复导入同应用时会提示确认。
+  - 手机应用菜单支持「导入到 Quest」，弹窗按 `quest-ui` 组件库重构并补齐 Horizon OS 系统窗口模糊，通过 InstallerX 安装 APK 与分包；启用内置 Shizuku 后还可一并导入可读的 OBB、`Android/data` 与 `Android/media`（修复运行中文件微变误中断与 FUSE 目录合并问题，自动跳过缓存），同时新增兼容应用的 ADB 备份（`bu backup` / `restore`）与双端 Root `/data/data` 自动探测通道，并明确提示账号/登录状态受系统限制无法导入；重复导入同应用时会提示确认。
+  - **手机互联发现、配对与视觉体验优化**：进入「手机互联」主页面自动扫描局域网，手机开启「使用配对码配对设备」后页面顶部直接展示待配对卡片，点击即可输入 6 位配对码（无需手动找 IP）；点击「局域网自动发现」中的未配对设备会自动拉起配对弹窗；无线配对与连接改为局域网直连（绕过系统代理）并支持配对后旧 mDNS 端口自动重扫与 `5555` 回退；手机/电脑卡片「更多（`···`）」菜单复刻 OmniFiles 锚定实时 Haze 模糊样式，并恢复 OmniLink 窗口级系统背景模糊。
   - 新增 **「OmniLink 手机镜像（横屏）」** 专用独立窗口，并重构独立手机应用窗口的文字输入桥接。
 - **无线镜像接收与多协议车机互联（实验性）**：
   - 新增 **AirPlay** 与 **Miracast (Wi-Fi Direct)** 屏幕镜像接收，内置 **15 种按源比例自动匹配的独立空间窗口**（手机竖屏、平板、方屏、16:9 横屏、超宽带鱼屏、影院比例等）。
@@ -63,14 +64,16 @@ OmniQuest 2.0 是一次跨设备互联与空间体验的大版本更新：新增
 
 ### 五、首次启动、激活修复与配套电脑小帮手
 
-- **全新首次启动与激活体验**：新增棱镜开场动画、基于 Three.js 与 Touch Plus 手柄模型的 3D 交互式欢迎引导页，以及无线 / USB 双通道激活引导与启动连接检查。
+- **全新首次启动与激活体验**：新增棱镜开场动画、基于 Three.js 与 Touch Plus 手柄模型的 3D 交互式欢迎引导页，以及无线 / USB 双通道激活引导与启动连接检查；激活页新增「跳过」按钮，头显内激活改为先请求 ADB 授权并在连接后自动激活内置 Shizuku。
 - **修复与细节改进**：
-  - 修复重新安装后冷启动短暂闪过其他页面的问题（启动前先核查内置 Shizuku 恢复状态）；新增 `LOCKED_BOOT_COMPLETED` 开机恢复支持；检测到悬浮窗可能遮挡授权弹窗时主动提示先关闭。
+  - 修复重新安装后冷启动短暂闪过其他页面的问题（启动前先核查内置 Shizuku 恢复状态）；修复电脑小帮手激活成功后头显侧边栏仍显示未激活的问题；新增 `LOCKED_BOOT_COMPLETED` 开机恢复支持；检测到悬浮窗可能遮挡授权弹窗时主动提示先关闭。
+  - 未完成功能（优化与清理各模块）风险提示弹窗升级为全屏遮罩并将等待确认倒计时缩短为 3 秒。
   - 改进 GitHub 更新检查，API 受限时自动回退至发布页解析最新版本。
   - 首次启动弹窗与「关于」页 QQ 交流群更新为 **2156083222**；开源许可页补充 CarLink、DiPlay、MiAuto、OpenHC、carone 等上游项目协议声明。
 - **配套电脑端「[OmniQuest 小帮手 2.0.0](tools/quest-helper/CHANGELOG.md)」（macOS & Windows）**：
   - 统一原生界面（macOS SwiftUI + AppKit / Windows WinUI 3），支持真实应用名称、真实图标与离线封面、网格/列表切换、多选批量安装（支持 APK / APKS / XAPK / APKM 分包与 OBB）、批量导出与卸载、多设备去重识别、无线 ADB 配对、脱敏日志导出、受限本机终端、一键激活 Shizuku、强制停止（保留数据）与紧急暂停按键映射。
-  - Windows 版补齐与 macOS 的全阶段功能对等，新增 Inno Setup 安装程序与原生轻量启动器，并清理旧版 `OmniQuest-Helper` 归档包；仍在开发与验证中的扩展模块（文件与媒体、投屏与互联、存储分析、备份与迁移、性能调节）均提供非阻塞「未完成 / 测试中」提示条。
+  - **双端同步修复与增强（macOS + Windows）**：新增 USB 插拔实时自动检测（`adb track-devices`）与独立「立即激活 ADB」按钮；去除旧版 `1.1.2` 激活限制，激活前自动清理残留 `omniquest_shizuku` 进程；文件与媒体默认进入设备根目录 `/sdcard/` 并修复根目录读取为空问题；版本列表禁用缓存，点击刷新或连接设备时自动无感拉取最新版，并在下载旁新增「复制网盘链接」备用通道；修复 macOS 侧边栏上移及分段按钮左右留白异常。
+  - Windows 版补齐与 macOS 的全阶段功能对等，修复应用图标，新增 Inno Setup 单文件安装程序与原生轻量启动器（根目录仅保留主程序与 `data/`，清理旧版 `OmniQuest-Helper` 归档包）；仍在开发与验证中的扩展模块（文件与媒体、投屏与互联、存储分析、备份与迁移、性能调节）均提供非阻塞「未完成 / 测试中」提示条。
 
 ### English Release Notes
 
@@ -81,10 +84,10 @@ OmniQuest 2.0 introduces **real-time AI 3D depth conversion for any 2D app windo
 - **Navigation & Tool Consolidation** — Top-level navigation is reorganized into **Device, Tools, and Settings**. OmniGuard, Accessibility Manager, Startup Manager, and OmniBoost are consolidated under **Device → System & Performance**; paired Android phone browsing is merged into **OmniFiles**; Permissions and AppOps are unified in a dedicated **Permissions Manager**. Added Liquid Glass shaders, pre-rendered glass effects, and unified system window blur.
 - **Real-Time 3D for Any 2D App Window** — Launch any 2D Android app in a Virtual Stereo Window powered by **MiDaS v2.1 Small FP16** (TFLite GPU delegate with 4-thread CPU fallback, 2%–98% robust depth percentile stretch, temporal range smoothing, and motion-adaptive EMA stabilization), with a borderless auto-expanding top control pill for 2D/3D mode toggle, Low/Medium/High disparity levels, and live inference latency readout.
 - **Mac & Windows Desktop Streaming, Cross-Screen UHID & Mic Return** — Stream Mac or Windows desktops/windows to Quest (HEVC/H.264 + 48kHz stereo PCM audio, virtual displays, remote input). Control any Quest window directly from your PC keyboard/mouse via Shizuku `/dev/uhid` virtual HID with native 3D spatial cursor, and stream Quest's mic (48kHz PCM with hardware AEC/NS) back to PC. Added OmniLink Device Gallery, Desktop Keyboard Studio, and a Mac/PC Apps pane in Omni Launcher.
-- **Android Phone Transfers, Mirroring & Multi-Protocol Receivers** — Browse paired Android phones in OmniFiles with two-way copy/move and import apps (APK/splits + accessible OBB and `Android/data`, skipping caches) via InstallerX. Added landscape phone mirror window, improved phone window IME, AirPlay & Miracast receivers with 15 aspect-ratio adaptive windows, and experimental CarPlay (with spatial Cluster HUD), Android Auto, HiCar, CarLink, and CarLife receivers.
-- **Launcher & Control Center** — Added a customizable standalone **Control Center** with notification listener and media controls, long-press launcher icon menus, and a standalone Keyboard tool window.
+- **Android Phone Transfers, Mirroring & Multi-Protocol Receivers** — Browse paired Android phones in OmniFiles with two-way copy/move and import apps (APK/splits + accessible OBB, `Android/data` and `Android/media`, skipping caches, plus optional ADB backup for compatible apps and Root `/data/data` when both devices are rooted) via a redesigned `quest-ui` glass import window with full Horizon OS blur. Improved LAN pairing discovery (top spotlight card for pairing-ready phones, auto-launch pairing prompt when tapping unpaired LAN devices, proxy-bypass direct sockets, stale mDNS port retry + `5555` fallback), OmniFiles-style live-blurred `···` card menus, landscape phone mirror window, improved phone window IME, AirPlay & Miracast receivers with 15 aspect-ratio adaptive windows, and experimental CarPlay (with spatial Cluster HUD), Android Auto, HiCar, CarLink, and CarLife receivers.
+- **Launcher & Control Center** — Added a customizable standalone **Control Center** with notification listener and media controls, long-press launcher icon menus, standalone Keyboard tool window, and standalone **Shizuku** tool entry with its original icon.
 - **Gaming, Background Guard & Key Mapping** — Save up to 4 named **OmniBoost** profiles per game with post-session tuning advice; **OmniGuard** adds 4 background restriction tiers with thaw-on-launch and re-freeze-on-exit; **OmniKey** adds a 3-step rule wizard and a 5-second Volume Up + Volume Down emergency pause chord.
-- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding, prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3, with Inno Setup installer & native launcher) Companion 2.0.0 apps with real app names/icons, batch split-APK/OBB management, multi-device support, wireless pairing, sanitized log export, and non-blocking WIP notices for in-progress tabs.
+- **Onboarding, Fixes & Companion Apps** — Added 3D Touch Plus onboarding with a Skip option, unified ADB-first activation (auto-activating embedded Shizuku), synced sidebar status after Companion activation, full-screen 3-second unfinished-feature gate, prism intro animation, fixed reinstall flash, added `LOCKED_BOOT_COMPLETED` recovery and GitHub Release page fallback. Updated QQ group to **2156083222**. Redesigned native macOS (SwiftUI/AppKit) and Windows (WinUI 3, with Inno Setup installer, fixed icon & native launcher) Companion 2.0.0 apps with feature parity, real app names/icons, batch split-APK/OBB management, `/sdcard/` root browsing, instant USB hotplug detection (`adb track-devices`), dedicated "Activate ADB Now" button, stale Shizuku cleanup, uncached auto-refreshing release list with mirror link copy, and macOS sidebar/segmented-picker layout fixes.
 
 ## v1.1.1
 
