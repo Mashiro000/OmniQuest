@@ -8,6 +8,14 @@
 # Keep Shizuku / Rish / AppOpsNext privileged IPC, AIDL, and shell entrypoints
 -keep class rikka.shizuku.** { *; }
 -keep class rikka.rish.** { *; }
+-keep class rikka.hidden.compat.PackageManagerApis { *; }
+-keep class rikka.hidden.compat.ActivityManagerApis { *; }
+-keep class rikka.hidden.compat.UserManagerApis { *; }
+-keep class rikka.hidden.compat.DeviceIdleControllerApis { *; }
+-keep class rikka.hidden.compat.PermissionManagerApis { *; }
+-keep class rikka.hidden.compat.Services { *; }
+-keep class rikka.buildcompat.** { *; }
+-keep class rikka.refine.** { *; }
 -keep class moe.shizuku.** { *; }
 -keep class dev.izumi.appopsnext.** { *; }
 -keep class android.content.IIntentSender** { *; }
@@ -76,7 +84,7 @@
 -dontwarn android.os.**
 -dontwarn android.content.pm.**
 -dontwarn android.content.IContentProvider
--dontwarn android.hardware.display.IDisplayManager
+-dontwarn android.hardware.display.**
 -dontwarn android.permission.IPermissionManager
 -dontwarn com.android.internal.**
 -dontwarn android.app.**
@@ -87,6 +95,7 @@
 
 -keep class com.omniquest.app.homescreen.PanelShell { *; }
 -keep class com.omniquest.app.phonecast.receive.WfdAdvertise { public static void main(java.lang.String[]); }
+-keep class com.omniquest.app.omniguard.daemon.OmniGuardDaemonMain { public static void main(java.lang.String[]); }
 
 # The receiver library uses class-relative Java resources.
 -keepnames class io.github.airplayreceiver.protocol.**

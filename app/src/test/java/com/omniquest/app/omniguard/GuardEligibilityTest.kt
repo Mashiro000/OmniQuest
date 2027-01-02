@@ -5,56 +5,138 @@ import org.junit.Test
 
 class GuardEligibilityTest {
     private val self = "com.mashiro.omniquest.debug"
-    private val browser = "com.oculus.browser"
 
-    @Test fun vendorNameDoesNotMakeInstagramCore() {
-        val pkg = "com.oculus.igvr"
-        assertTrue(OmniGuardSafetyGuard.supportsGuard(pkg, self, false))
-        assertFalse(OmniGuardSafetyGuard.guardCore(pkg, self))
-        assertTrue(OmniGuardSafetyGuard.isHardProtectedSystemPackage(pkg, self))
-        for (core in listOf(self, "com.oculus.vrshell", "com.oculus.guardian", "com.android.systemui")) {
-            assertFalse(OmniGuardSafetyGuard.supportsGuard(core, self, false))
-            assertEquals(core != self, OmniGuardSafetyGuard.supportsGuard(core, self, true))
+    @Test
+    fun hardProtectedCoreListIsSingleSourceOfTruth() {
+        val mustBeHard = listOf(
+            self,
+            "android",
+            "com.android.systemui",
+            "com.android.shell",
+            "com.oculus.vrshell",
+            "com.oculus.systemux",
+            "com.oculus.vrruntimeservice",
+            "com.oculus.guardian",
+            "com.oculus.horizon",
+            "com.meta.shell.env.footprint.haven2025",
+            "horizonos.system.runtime"
+        )
+        for (pkg in mustBeHard) {
+            assertTrue("Expected $pkg hard-protected", OmniGuardSafetyGuard.isHardProtectedCorePackage(pkg, self))
+            assertEquals(
+                OmniGuardSafetyGuard.isHardProtectedCorePackage(pkg, self),
+                OmniGuardSafetyGuard.isHardProtectedSystemPackage(pkg, self)
+            )
+            val prot = OmniGuardSafetyGuard.evaluateEnrollmentProtection(pkg, self)
+            assertFalse("Expected $pkg not enrollable", prot.canEnroll)
+            assertEquals(ProtectionTier.HARD, prot.primaryReason.tier)
         }
-        assertTrue(OmniGuardSafetyGuard.supportsGuard("com.oculus.unknown", self, true))
-        assertTrue(OmniGuardSafetyGuard.supportsGuard(browser, self, true))
+
+        // Non-core Meta/Oculus apps like Instagram VR or Browser are NOT hard-locked
+        assertFalse(OmniGuardSafetyGuard.isHardProtectedCorePackage("com.oculus.igvr", self))
+        assertFalse(OmniGuardSafetyGuard.isHardProtectedCorePackage("com.oculus.browser", self))
     }
 
-    @Test fun allAndSystemNeedAcknowledgementBeforeShowingSystemApps() {
-        assertFalse(GuardAppSourceFilter.THIRD_PARTY.requiresWarning(false))
-        for (filter in listOf(GuardAppSourceFilter.ALL, GuardAppSourceFilter.SYSTEM)) {
-            assertTrue(filter.requiresWarning(false))
-            assertFalse(filter.requiresWarning(true))
-        }
+    @Test
+    fun defaultImeUidBelow10000AndPersistentAreHardProtected() {
+        val defaultIme = OmniGuardSafetyGuard.evaluateEnrollmentProtection(
+            packageName = "com.iflytek.inputmethod",
+            selfPackage = self,
+            defaultImePackage = "com.iflytek.inputmethod"
+        )
+        assertFalse(defaultIme.canEnroll)
+        assertEquals(GuardProtectionReason.DEFAULT_IME, defaultIme.hardReason)
+
+        // Non-default enabled IME is SOFT, not HARD!
+        val nonDefaultIme = OmniGuardSafetyGuard.evaluateEnrollmentProtection(
+            packageName = "com.google.android.inputmethod.latin",
+            selfPackage = self,
+            defaultImePackage = "com.iflytek.inputmethod",
+            nonDefaultEnabledImes = setOf("com.google.android.inputmethod.latin")
+        )
+        assertTrue(nonDefaultIme.canEnroll)
+        assertEquals(listOf(GuardProtectionReason.NON_DEFAULT_IME), nonDefaultIme.softReasons)
+
+        val lowUid = OmniGuardSafetyGuard.evaluateEnrollmentProtection("com.example.sys", self, uid = 1000)
+        assertFalse(lowUid.canEnroll)
+        assertEquals(GuardProtectionReason.SYSTEM_UID, lowUid.hardReason)
+
+        val persistent = OmniGuardSafetyGuard.evaluateEnrollmentProtection("com.example.persist", self, isPersistent = true)
+        assertFalse(persistent.canEnroll)
+        assertEquals(GuardProtectionReason.PERSISTENT_APP, persistent.hardReason)
     }
 
-    @Test fun systemSelectionDoesNotOverrideActiveWindow() {
-        val pkg = "com.oculus.vrshell"
-        fun reason(visible: Set<String>) = OmniGuardSafetyGuard.evaluateProtection(
-            pkg, self, emptySet(), emptySet(), emptySet(), emptySet(), emptySet(),
-            DynamicProtectionSnapshot(visiblePackages = visible), systemPackage = true)
-        assertEquals(GuardProtectionReason.NONE, reason(emptySet()))
-        assertEquals(GuardProtectionReason.VISIBLE_WINDOW, reason(setOf(pkg)))
-        assertFalse(OmniGuardConfig().allowsSystemAction(pkg, "standby"))
+    @Test
+    fun softProtectedAppsCanEnrollWithOverrideConfirmationIncludingVpnSystemAndSharedUid() {
+        val vpn = OmniGuardSafetyGuard.evaluateEnrollmentProtection(
+            packageName = "com.netclashapp.apk.hx",
+            selfPackage = self,
+            staticVpnPackages = setOf("com.netclashapp.apk.hx")
+        )
+        assertTrue(vpn.canEnroll)
+        assertEquals(listOf(GuardProtectionReason.VPN_SERVICE), vpn.softReasons)
+
+        val sysShared = OmniGuardSafetyGuard.evaluateEnrollmentProtection(
+            packageName = "com.oculus.browser",
+            selfPackage = self,
+            isSystemApp = true,
+            sharedUid = true,
+            enabledA11yPackages = setOf("com.oculus.browser")
+        )
+        assertTrue(sysShared.canEnroll)
+        assertTrue(GuardProtectionReason.SYSTEM_APP in sysShared.softReasons)
+        assertTrue(GuardProtectionReason.SHARED_UID in sysShared.softReasons)
+        assertTrue(GuardProtectionReason.ENABLED_A11Y in sysShared.softReasons)
     }
 
-    @Test fun visibleAppsRemainConfigurable() {
-        val entry = GuardAppEntry("com.oculus.igvr", "Instagram", false, isManaged = true,
-            protectionReason = GuardProtectionReason.VISIBLE_WINDOW)
-        assertTrue(entry.canConfigure && entry.isProtected && entry.isManaged)
-        assertFalse(entry.copy(protectionReason = GuardProtectionReason.SYSTEM_CORE).canConfigure)
-    }
+    @Test
+    fun dynamicProbeIsolationNeverVetoesWholeCycleAndEmptyVisibleIsValid() {
+        // Immersive VR game running -> visible-apps has NO 2D panels (empty set, known=true)
+        val immersiveDynamic = DynamicProtectionSnapshot(
+            visible = OmniGuardSafetyGuard.parseVisibleAppsProbe("WINDOW MANAGER DISPLAY CONTENTS\n  mFocusedApp=null"),
+            activeVpn = ProbeResult(known = true, packages = emptySet()),
+            playingAudio = ProbeResult(known = true, packages = emptySet()),
+            activeCastOrRecord = ProbeResult(known = true, packages = emptySet())
+        )
+        assertTrue(immersiveDynamic.visible.known)
+        assertTrue(immersiveDynamic.visible.packages.isEmpty())
 
-    @Test fun systemRequiresSeparateConsentAndExplicitPolicy() {
-        val old = OmniGuardConfig(managedPackages = setOf(browser), perAppPolicy = mapOf(browser to GuardPolicyLevel.HIBERNATE))
-        assertFalse(old.allowsSystemAction(browser, "hibernate"))
-        val enabled = old.copy(systemOptIns = setOf(browser))
-        assertTrue(enabled.allowsSystemAction(browser, "hibernate"))
-        assertFalse(enabled.allowsSystemAction(browser, "freeze"))
-        assertFalse(enabled.copy(managedPackages = emptySet()).allowsSystemAction(browser, "standby"))
-        val light = enabled.copy(perAppPolicy = mapOf(browser to GuardPolicyLevel.STANDBY))
-        assertTrue(light.allowsSystemAction(browser, "standby"))
-        assertFalse(light.allowsSystemAction(browser, "hibernate"))
-        assertFalse(light.allowsSystemAction(browser, "restrict_bg"))
+        val decision = OmniGuardSafetyGuard.evaluateDynamicDecision(
+            packageName = "com.tencent.tim",
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP, keepWhilePlaying = true),
+            dynamic = immersiveDynamic,
+            foregroundPackage = "com.beatgames.beatsaber"
+        )
+        assertTrue(decision.allowForceStop)
+        assertTrue(decision.allowStandby)
+
+        // Audio probe fails -> skips force-stop ONLY for keepWhilePlaying=true, STILL allows standby!
+        val audioUnknown = immersiveDynamic.copy(playingAudio = ProbeResult(known = false, error = "audio unknown"))
+        val withKeepPlaying = OmniGuardSafetyGuard.evaluateDynamicDecision(
+            packageName = "com.tencent.tim",
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP, keepWhilePlaying = true),
+            dynamic = audioUnknown
+        )
+        assertFalse(withKeepPlaying.allowForceStop)
+        assertTrue(withKeepPlaying.allowStandby)
+
+        // When keepWhilePlaying=false, audio probe unknown does NOT even block force-stop!
+        val withoutKeepPlaying = OmniGuardSafetyGuard.evaluateDynamicDecision(
+            packageName = "com.tencent.tim",
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP, keepWhilePlaying = false),
+            dynamic = audioUnknown
+        )
+        assertTrue(withoutKeepPlaying.allowForceStop)
+        assertTrue(withoutKeepPlaying.allowStandby)
+
+        // VPN probe unknown does NOT block a non-VPN app!
+        val vpnUnknown = immersiveDynamic.copy(activeVpn = ProbeResult(known = false, error = "vpn unknown"))
+        val nonVpnDecision = OmniGuardSafetyGuard.evaluateDynamicDecision(
+            packageName = "com.tencent.tim",
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP),
+            dynamic = vpnUnknown,
+            isStaticVpnApp = false
+        )
+        assertTrue(nonVpnDecision.allowForceStop)
     }
 }

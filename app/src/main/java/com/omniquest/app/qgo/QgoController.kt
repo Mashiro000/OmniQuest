@@ -8,7 +8,6 @@ import android.os.Looper
 import android.widget.Toast
 import com.omniquest.app.appvolume.AppVolumeController
 import com.omniquest.app.keymapper.KeyMapperController
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.core.adb.QuestCommandGateway
 import com.omniquest.core.model.DeviceTelemetry
 import com.omniquest.core.model.QuestModel
@@ -447,10 +446,7 @@ internal class QgoController(
     }
 
     fun toggleHud(show: Boolean) {
-        mainHandler.post {
-            val action = if (show) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD
-            runCatching { SpatialOverlayService.request(context, action) }
-        }
+        // 性能悬浮窗 HUD 已移除
     }
 
     // endregion
@@ -466,7 +462,7 @@ internal class QgoController(
         val beforeInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         val beforeMb = (beforeInfo.availMem / (1024 * 1024)).toInt()
 
-        val guard = omniGuardCleaner ?: return@withContext Result.failure(IllegalStateException("未接入后台守护"))
+        val guard = omniGuardCleaner ?: return@withContext Result.failure(IllegalStateException("未接入后台管理"))
         val res = runCatching { guard(targetPackage) }
         delay(350L)
         val afterInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }

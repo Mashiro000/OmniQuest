@@ -221,7 +221,8 @@ private class StereoBatchSurfaceView(
         if (!surfaceAlive || !stereo) return
 
         if (animating) {
-            if (!wasActive || !wasAnimating || keyChanged) {
+            // 动画期间由 Choreographer 单一驱动帧绘制，仅在刚进入动画态时补首帧，避免与 doFrame 同帧双绘
+            if (!wasActive || !wasAnimating) {
                 renderOnce()
             }
             scheduleNextFrame()

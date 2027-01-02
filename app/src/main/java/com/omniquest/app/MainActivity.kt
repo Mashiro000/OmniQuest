@@ -240,13 +240,8 @@ class MainActivity : ComponentActivity() {
         val container = vm.container
         lifecycleScope.launch(Dispatchers.IO) { container.cleaner.onStorageResume() }
         lifecycleScope.launch {
-            val savedPort = getSharedPreferences("omniquest_shizuku", android.content.Context.MODE_PRIVATE)
-                .getInt("authorized_local_port", 0)
-            if (savedPort in 1..65535 && !vm.container.adbClient.isConnected) {
-                // allowPrompt = false：仅在此前已获授权时静默重连，绝不弹系统授权窗
-                vm.container.adbClient.restoreLocal(savedPort)
-            }
-            vm.container.shizuku.probeStorage()
+            // 启动/回到前台仅做只读 Shizuku 状态刷新，绝不主动发起本地 ADB 连接，避免意外触发系统授权弹窗
+            vm.container.shizuku.refresh()
             initialProbeFinished = true
         }
     }
@@ -353,16 +348,17 @@ class MainActivity : ComponentActivity() {
                 sidebarOpacity = s.sidebarOpacity,
                 ambientColor = ambientColor
             ) {
-                com.omniquest.app.update.UpdateDialog(vm)
+                if (!showIntro && allowPostIntroPopups) {
+                    com.omniquest.app.update.UpdateDialog(vm)
+                }
                 CompositionLocalProvider(LocalAmbientGlassStatus provides ambientStatus) {
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.fillMaxSize()) {
-                            if (spatialWindow) com.omniquest.app.ui.PerformanceHudBar(vm)
                             Box(Modifier.weight(1f)) {
                                 Shell(
                                     vm = vm,
-                                    suppressFirstLaunchDialog = !allowPostIntroPopups,
-                                    checkConnections = initialProbeFinished && intent?.hasExtra(EXTRA_SCREEN) != true,
+                                    suppressFirstLaunchDialog = showIntro || !allowPostIntroPopups,
+                                    checkConnections = !showIntro && allowPostIntroPopups && initialProbeFinished && intent?.hasExtra(EXTRA_SCREEN) != true,
                                     onRequestCast = {
                                         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                                         castLauncher.launch(mpm.createScreenCaptureIntent())

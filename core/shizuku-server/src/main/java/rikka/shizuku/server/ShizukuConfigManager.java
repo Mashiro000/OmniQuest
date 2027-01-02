@@ -164,23 +164,66 @@ public class ShizukuConfigManager extends ConfigManager {
         HandlerKt.getWorkerHandler().postDelayed(mWriteRunner, WRITE_DELAY);
     }
 
-    private static List<String> currentIdentity(int uid) {
-        int userId = uid / 100000;
-        List<String> result = new ArrayList<>();
-        for (String name : PackageManagerApis.getPackagesForUidNoThrow(uid)) {
-            PackageInfo info = PackageManagerApis.getPackageInfoNoThrow(
-                    name, PackageManager.GET_SIGNING_CERTIFICATES, userId);
-            if (info == null || info.signingInfo == null) return java.util.Collections.emptyList();
+    private static boolean packagesMatch(@Nullable List<String> stored, @Nullable List<String> current) {
+        if (stored == null || stored.isEmpty() || current == null || current.isEmpty()) {
+            return false;
+        }
+        for (String name : stored) {
+            if (current.contains(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    @Nullable
+    private static android.content.pm.Signature[] resolveSigners(String packageName, int userId) {
+        PackageInfo info = PackageManagerApis.getPackageInfoNoThrow(
+                packageName, PackageManager.GET_SIGNING_CERTIFICATES, userId);
+        if (info != null && info.signingInfo != null) {
             android.content.pm.Signature[] signers = info.signingInfo.getApkContentsSigners();
-            if (signers == null || signers.length == 0) return java.util.Collections.emptyList();
-            for (android.content.pm.Signature signer : signers) {
-                try {
-                    byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
-                            .digest(signer.toByteArray());
-                    result.add(name + ":" + android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP));
-                } catch (java.security.NoSuchAlgorithmException e) {
-                    throw new IllegalStateException(e);
+            if (signers != null && signers.length > 0) {
+                return signers;
+            }
+            signers = info.signingInfo.getSigningCertificateHistory();
+            if (signers != null && signers.length > 0) {
+                return signers;
+            }
+        }
+        PackageInfo legacy = PackageManagerApis.getPackageInfoNoThrow(
+                packageName, PackageManager.GET_SIGNATURES, userId);
+        if (legacy != null && legacy.signatures != null && legacy.signatures.length > 0) {
+            return legacy.signatures;
+        }
+        return null;
+    }
+
+    private static List<String> currentIdentity(int uid, @Nullable List<String> fallbackPackages) {
+        int userId = uid / 100000;
+        List<String> packages = PackageManagerApis.getPackagesForUidNoThrow(uid);
+        if (packages.isEmpty() && fallbackPackages != null && !fallbackPackages.isEmpty()) {
+            packages = new ArrayList<>(fallbackPackages);
+        }
+        if (packages.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        List<String> result = new ArrayList<>();
+        for (String name : packages) {
+            android.content.pm.Signature[] signers = resolveSigners(name, userId);
+            if (signers != null && signers.length > 0) {
+                for (android.content.pm.Signature signer : signers) {
+                    try {
+                        byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                                .digest(signer.toByteArray());
+                        result.add(name + ":" + android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP));
+                    } catch (java.security.NoSuchAlgorithmException e) {
+                        throw new IllegalStateException(e);
+                    }
                 }
+            } else {
+                LOGGER.w("signing info unavailable for %s (uid=%d, user=%d); using package identity", name, uid, userId);
+                result.add("pkg:" + name);
             }
         }
         java.util.Collections.sort(result);
@@ -190,8 +233,29 @@ public class ShizukuConfigManager extends ConfigManager {
     private ShizukuConfig.PackageEntry findLocked(int uid) {
         for (ShizukuConfig.PackageEntry entry : config.packages) {
             if (uid == entry.uid) {
-                List<String> identity = currentIdentity(uid);
-                return !identity.isEmpty() && identity.equals(entry.signatures) ? entry : null;
+                List<String> currentPackages = PackageManagerApis.getPackagesForUidNoThrow(uid);
+                List<String> identity = currentIdentity(uid, null);
+                if (identity.isEmpty()) {
+                    LOGGER.w("currentIdentity empty for uid %d; matching by uid", uid);
+                    return entry;
+                }
+                if (entry.signatures != null && !entry.signatures.isEmpty()) {
+                    if (identity.equals(entry.signatures)) {
+                        return entry;
+                    }
+                    if (packagesMatch(entry.packages, currentPackages)) {
+                        entry.signatures = identity;
+                        scheduleWriteLocked();
+                        return entry;
+                    }
+                    return null;
+                }
+                if (currentPackages.isEmpty() || packagesMatch(entry.packages, currentPackages)) {
+                    entry.signatures = identity;
+                    scheduleWriteLocked();
+                    return entry;
+                }
+                return null;
             }
         }
         return null;
@@ -207,11 +271,10 @@ public class ShizukuConfigManager extends ConfigManager {
     private void updateLocked(int uid, List<String> packages, int mask, int values) {
         ShizukuConfig.PackageEntry entry = findLocked(uid);
         if (entry == null) {
-            List<String> identity = currentIdentity(uid);
-            if (identity.isEmpty()) return;
+            List<String> identity = currentIdentity(uid, packages);
             config.packages.removeIf(existing -> existing.uid == uid);
             entry = new ShizukuConfig.PackageEntry(uid, mask & values);
-            entry.signatures = identity;
+            entry.signatures = identity.isEmpty() ? null : identity;
             config.packages.add(entry);
         } else {
             int newValue = (entry.flags & ~mask) | (mask & values);

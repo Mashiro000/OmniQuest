@@ -28,7 +28,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Toast
 import com.omniquest.app.nav.QuestNavState
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.shizuku.ShizukuController
 import com.omniquest.core.adb.QuestCommandGateway
 import kotlinx.coroutines.CoroutineScope
@@ -1666,12 +1665,25 @@ internal class KeyMapperController(
                     Triple(true, "后台清理冷却中，请稍后再试", null)
                 } else {
                     lastCleanBackgroundAtMs = now
-                    val res = com.omniquest.app.OmniContainer.get(context).omniGuard.cleanBackgroundNow("keymapper")
-                    mainHandler.post {
-                        android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_SHORT).show()
+                    val guard = com.omniquest.app.OmniContainer.get(context).omniGuard
+                    val missingPriv = !guard.isPrivilegedConnected
+                    val msg = if (missingPriv) {
+                        "请先连接 Shizuku 或已授权的本地 ADB"
+                    } else {
+                        val summary = guard.cleanManagedNow("keymapper")
+                        when {
+                            summary.observationError != null -> "未执行：${summary.observationError}"
+                            summary.processedCount == 0 -> "黑域名单内暂无可强停的后台应用"
+                            else -> "已处理 ${summary.verifiedCount} 项，跳过 ${summary.skippedCount} 项，失败 ${summary.failedCount} 项" +
+                                if (summary.memBeforeKb > 0 && summary.memAfterKb > 0)
+                                    " · 可用内存 ${summary.memBeforeKb / 1024}→${summary.memAfterKb / 1024} MB" else ""
+                        }
                     }
-                    if (res.missingPrivilege) Triple(false, res.message, "shizuku")
-                    else Triple(true, res.message, null)
+                    mainHandler.post {
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    if (missingPriv) Triple(false, msg, "shizuku")
+                    else Triple(true, msg, null)
                 }
             }
             KeyActionType.OPEN_HOME, KeyActionType.OPEN_LINK, KeyActionType.OPEN_BOOST, KeyActionType.OPEN_GUARD,
@@ -1736,12 +1748,7 @@ internal class KeyMapperController(
                 if (res.isSuccess) Triple(true, "自动旋转已切换为 ${if (next == 1) "开" else "关"}", null)
                 else Triple(false, "需要 Shizuku 或修改系统设置权限", "write_settings")
             }
-            KeyActionType.TOGGLE_HUD -> {
-                mainHandler.post {
-                    runCatching { SpatialOverlayService.request(context, SpatialOverlayService.ACTION_TOGGLE_HUD) }
-                }
-                Triple(true, "已切换性能 HUD", null)
-            }
+            KeyActionType.TOGGLE_HUD -> Triple(false, "性能悬浮窗 HUD 已移除", null)
             KeyActionType.TOGGLE_VOLUME_PANEL -> {
                 mainHandler.post {
                     com.omniquest.app.appvolume.AppVolumePopupWindowActivity.toggle(context)

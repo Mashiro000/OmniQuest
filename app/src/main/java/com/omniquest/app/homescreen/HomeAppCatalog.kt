@@ -59,7 +59,7 @@ internal object HomeAppCatalog {
                 // A partial result must never satisfy a launcher or spatial catalog request.
                 val full = fullCatalogRequested
                 try {
-                    val entries = installedApps(app, toolsOnly = !full)
+                    val entries = loadInstalledAppsFast(app, toolsOnly = !full)
                     if (full) snapshot.value = entries
                     toolSnapshot.value = entries.filter { it.isExternalTool }
                     Log.d("QuestHomeCatalog", "Loaded ${entries.size} apps in ${SystemClock.elapsedRealtime() - startTime} ms")

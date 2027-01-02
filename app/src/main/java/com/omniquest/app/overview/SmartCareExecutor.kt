@@ -146,13 +146,10 @@ internal class SmartCareExecutor(private val context: Context, private val conta
             }
         }
         steps.putAll(guardSteps(plan, StartupAuditScanner(context, container)::disableRecommended,
-            container.omniGuard::enrollAndHibernate))
+            container.omniGuard::enrollAndEnforce))
         if (plan.guardPackages.isNotEmpty()) steps["后台"] = {
-            val guard = container.omniGuard
-            val eligible = guard.safeThirdPartyApps().filter { it.isManaged && it.isRunning && !it.isProtected && !it.isSystemApp }
-                .map { it.packageName }.intersect(plan.guardPackages)
-            check(eligible.isNotEmpty()) { "无符合条件的后台应用" }
-            guard.cleanBackgroundNow("overview", eligible).message
+            val summary = container.omniGuard.enforceNow(plan.guardPackages, reason = "智能总览一键清理")
+            summary.careSummary()
         }
         if (plan.cachePackages.isNotEmpty()) steps["内部缓存"] = {
             onProgress("正在核验受保护应用…")

@@ -8,117 +8,166 @@ class GuardCommandsTest {
     private val pkg = "org.example.player"
     private val calls = mutableListOf<String>()
     private val modes = mutableMapOf<String, String>()
-    private var baseline = emptyMap<String, String>()
-    private var frozen = FreezeStatus(false, false)
     private var bucket = "active"
     private var idle = "false"
-    private var safe = true
-    private var badStop = false
-    private var fail = ""
+    private var processAlive = false
+    private var failMatch = ""
+    private var frozen = FreezeStatus(false, false)
 
     private fun shell(command: String): Result<String> {
         calls += command
-        if (fail.isNotBlank() && command.contains(fail)) return Result.failure(IllegalStateException())
+        if (failMatch.isNotBlank() && command.contains(failMatch)) {
+            return Result.failure(IllegalStateException("simulated failure: $command"))
+        }
         val args = command.split(" ")
         val last = args.last()
         val output = when {
             command.startsWith("cmd appops get") -> "$last: ${modes[last] ?: "default"}"
-            command.startsWith("cmd appops set") -> { modes[args[args.size - 2]] = last; "" }
-            command.startsWith("am set-standby-bucket") -> { bucket = last; "" }
-            command.startsWith("am set-inactive") -> { idle = last; "" }
-            command.startsWith("am get-inactive") -> "Idle=$idle"
+            command.startsWith("cmd appops set") -> {
+                modes[args[args.size - 2]] = last
+                ""
+            }
+            command.startsWith("am set-standby-bucket") -> {
+                bucket = last
+                ""
+            }
             command.startsWith("am get-standby-bucket") -> bucket
-            command.startsWith("pm suspend") -> { frozen = frozen.copy(suspended = true); "" }
-            command.startsWith("pm unsuspend") -> { frozen = frozen.copy(suspended = false); "" }
-            command.startsWith("pm enable") -> { frozen = frozen.copy(disabled = false); "" }
-            command.startsWith("dumpsys package") -> "User 10: installed=true stopped=true"
-            command.startsWith("ps ") -> "PID RSS NAME\n100 2000 system_server\n" + if (badStop) "201 9000 $pkg:audio" else ""
+            command.startsWith("am make-uid-idle") -> ""
+            command.startsWith("am set-inactive") -> {
+                idle = last
+                ""
+            }
+            command.startsWith("am get-inactive") -> "Idle=$idle"
             command == "am force-stop --user 10 $pkg" -> ""
-            else -> error(command)
+            command.startsWith("ps ") -> "PID RSS NAME\n100 2000 system_server\n" +
+                if (processAlive) "201 9000 $pkg:service" else ""
+            command.startsWith("pm suspend") -> {
+                frozen = frozen.copy(suspended = true)
+                ""
+            }
+            command.startsWith("pm unsuspend") -> {
+                frozen = frozen.copy(suspended = false)
+                ""
+            }
+            command.startsWith("pm enable") -> {
+                frozen = frozen.copy(disabled = false)
+                ""
+            }
+            else -> error("unexpected shell command: $command")
         }
         return Result.success(output)
     }
 
-    private fun execute(action: String) = runBlocking {
-        GuardCommands(pkg, 10, ::shell, { frozen }, { safe }, baseline, { if (baseline.isEmpty()) baseline = it })
-            .execute(action).outcome
-    }
+    private fun commands() = GuardCommands(pkg, 10, ::shell)
 
-    @Test fun levelsAndCompleteRestoreReadBackBothAppOpsAndUserState() {
+    @Test
+    fun persistentRestrictionsWriteReadbackAndRestoreExactOriginals() = runBlocking {
         modes["RUN_IN_BACKGROUND"] = "allow"
-        assertEquals(GuardActionOutcome.VERIFIED, execute("standby"))
-        assertEquals("rare", bucket)
+        modes["RUN_ANY_IN_BACKGROUND"] = "default"
+        bucket = "working_set"
+
+        var recorded: OriginalAppState? = null
+        val restrictRes = commands().applyPersistentRestrictions(
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP, allowSync = false),
+            recordedOriginal = null,
+            onRecordOriginal = { recorded = it }
+        )
+        assertEquals(GuardOutcome.RESTRICTED, restrictRes.outcome)
+        assertEquals(OriginalAppState("allow", "default", "working_set"), recorded)
+        assertEquals("ignore", modes["RUN_IN_BACKGROUND"])
+        assertEquals("ignore", modes["RUN_ANY_IN_BACKGROUND"])
+        assertEquals("restricted", bucket)
+
+        // Standby calls make-uid-idle + set-inactive true
+        val standbyRes = commands().applyStandby()
+        assertEquals(GuardOutcome.STOPPED, standbyRes.outcome)
+        assertTrue(calls.contains("am make-uid-idle --user 10 $pkg"))
+        assertTrue(calls.contains("am set-inactive --user 10 $pkg true"))
         assertEquals("true", idle)
-        assertEquals(GuardActionOutcome.VERIFIED, execute("restrict_bg"))
-        assertEquals(2, modes.values.count { it == "ignore" })
-        assertFalse(calls.any { "force-stop" in it })
-        assertEquals(GuardActionOutcome.VERIFIED, execute("hibernate"))
-        assertTrue(calls.contains("am force-stop --user 10 $pkg"))
-        assertEquals(GuardActionOutcome.VERIFIED, execute("freeze"))
-        assertTrue(frozen.suspended)
-        frozen = frozen.copy(disabled = true)
-        assertEquals(GuardActionOutcome.VERIFIED, execute("unfreeze"))
-        assertFalse(frozen.frozen)
-        assertEquals(GuardActionOutcome.VERIFIED, execute("restore_bg"))
+
+        // Restore brings back exact recorded original values
+        val restoreRes = commands().restoreOriginal(recorded)
+        assertEquals(GuardOutcome.STOPPED, restoreRes.outcome)
         assertEquals("allow", modes["RUN_IN_BACKGROUND"])
         assertEquals("default", modes["RUN_ANY_IN_BACKGROUND"])
-        assertEquals("active", bucket)
+        assertEquals("working_set", bucket)
         assertEquals("false", idle)
     }
 
-    @Test fun incompleteOrLateProtectedStopRollsBack() {
-        safe = false
-        assertEquals(GuardActionOutcome.FAILED, execute("hibernate"))
-        assertFalse(calls.any { it.contains("force-stop") })
-        assertTrue(modes.values.all { it == "default" })
-        safe = true
-        badStop = true
-        assertEquals(GuardActionOutcome.FAILED, execute("hibernate"))
-        assertTrue(modes.values.all { it == "default" })
+    @Test
+    fun forceStopProcessRespawnNeverRollsBackAppOpsAndReturnsRestartedBy() = runBlocking {
+        modes["RUN_IN_BACKGROUND"] = "allow"
+        modes["RUN_ANY_IN_BACKGROUND"] = "allow"
+        bucket = "active"
+
+        val restrictRes = commands().applyPersistentRestrictions(
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP, allowSync = false),
+            recordedOriginal = null,
+            onRecordOriginal = {}
+        )
+        assertEquals(GuardOutcome.RESTRICTED, restrictRes.outcome)
+
+        // Process immediately respawns after force-stop
+        processAlive = true
+        val stopRes = commands().applyForceStop()
+        assertEquals(GuardOutcome.RESTARTED_BY, stopRes.outcome)
+
+        // CRITICAL Brevent invariant: persistent AppOps and restricted bucket MUST remain intact!
+        assertEquals("ignore", modes["RUN_IN_BACKGROUND"])
+        assertEquals("ignore", modes["RUN_ANY_IN_BACKGROUND"])
+        assertEquals("restricted", bucket)
+
+        // When process stays dead -> STOPPED
+        processAlive = false
+        assertEquals(GuardOutcome.STOPPED, commands().applyForceStop().outcome)
     }
 
-    @Test fun failedWriteOrMissingReadbackCannotClaimSuccess() {
-        fail = "RUN_IN_BACKGROUND ignore"
-        assertEquals(GuardActionOutcome.FAILED, execute("hibernate"))
-        assertFalse(calls.any { "force-stop" in it })
-        assertEquals("default", modes["RUN_ANY_IN_BACKGROUND"])
-        fail = "get-standby-bucket"
-        assertEquals(GuardActionOutcome.FAILED, execute("standby"))
-        fail = "pm suspend"
-        assertEquals(GuardActionOutcome.FAILED, execute("freeze"))
+    @Test
+    fun allowSyncRestrictsOnlyRunInBackgroundAndPreservesRunAnyAndBucket() = runBlocking {
+        modes["RUN_IN_BACKGROUND"] = "allow"
+        modes["RUN_ANY_IN_BACKGROUND"] = "allow"
+        bucket = "frequent"
+        var recorded: OriginalAppState? = null
+
+        val res = commands().applyPersistentRestrictions(
+            entry = GuardEntry(mode = GuardMode.STANDBY, allowSync = true),
+            recordedOriginal = null,
+            onRecordOriginal = { recorded = it }
+        )
+        assertEquals(GuardOutcome.RESTRICTED, res.outcome)
+        assertEquals("ignore", modes["RUN_IN_BACKGROUND"])
+        assertEquals("allow", modes["RUN_ANY_IN_BACKGROUND"])
+        assertEquals("frequent", bucket)
+        assertNotNull(recorded)
+    }
+
+    @Test
+    fun commandErrorReturnsFailedAndMissingReadbackIsDetected() = runBlocking {
+        failMatch = "am force-stop"
+        assertEquals(GuardOutcome.FAILED, commands().applyForceStop().outcome)
+
+        failMatch = "RUN_IN_BACKGROUND ignore"
+        val res = commands().applyPersistentRestrictions(
+            entry = GuardEntry(mode = GuardMode.FORCE_STOP),
+            recordedOriginal = OriginalAppState("allow", "allow", "active"),
+            onRecordOriginal = {}
+        )
+        assertEquals(GuardOutcome.FAILED, res.outcome)
+
         assertNull(appOpMode("Permission Denial", "RUN_IN_BACKGROUND"))
         assertNull(appOpMode("RUN_ANY_IN_BACKGROUND: ignore", "RUN_IN_BACKGROUND"))
+        assertEquals("restricted", standbyName("45"))
+        assertEquals("restricted", standbyName("Bucket: restricted"))
     }
 
-    @Test fun presetsPreserveUserExceptions() {
-        val cfg = OmniGuardConfig(userProtectedPackages = setOf(pkg))
-        assertTrue(GuardPreset.PREVIEW.applyTo(cfg).dryRunOnly)
-        val balanced = GuardPreset.BALANCED.applyTo(cfg)
-        assertTrue(balanced.autoEnabled && !balanced.dryRunOnly)
-        assertEquals(5, balanced.closeWindowDelaySeconds)
-        assertEquals(10, balanced.autoStandbyMinutes)
-        assertEquals(2, balanced.screenOffDelayMinutes)
-        val gaming = GuardPreset.GAMING.applyTo(cfg)
-        assertEquals(1, gaming.screenOffDelayMinutes)
-        assertEquals(2000, gaming.lowMemThresholdMb)
-        assertTrue(gaming.gamingSweep && pkg in gaming.userProtectedPackages)
-    }
+    @Test
+    fun independentFreezeToolWorksSeparatelyFromBackgroundModes() = runBlocking {
+        val freezeCmd = AppFreezeCommands(pkg, 10, ::shell) { frozen }
+        assertEquals(GuardOutcome.RESTRICTED, freezeCmd.freeze().outcome)
+        assertTrue(frozen.suspended)
 
-    @Test fun dynamicRolesAndStaticVpnRemainProtected() {
-        fun reason(dynamic: DynamicProtectionSnapshot = DynamicProtectionSnapshot(), ime: Boolean = false,
-                   a11y: Boolean = false, vpn: Boolean = false) =
-            OmniGuardSafetyGuard.evaluateProtection(pkg, "org.test.self",
-                if (ime) setOf(pkg) else emptySet(), if (a11y) setOf(pkg) else emptySet(),
-                if (vpn) setOf(pkg) else emptySet(), setOf(pkg), emptySet(), dynamic)
-        assertTrue(OmniGuardSafetyGuard.isHardProtectedSystemPackage("com.android.random", "x"))
-        assertEquals(GuardProtectionReason.ACTIVE_IME, reason(ime = true))
-        assertEquals(GuardProtectionReason.ACTIVE_A11Y, reason(a11y = true))
-        assertTrue(reason(vpn = true).isHardLock)
-        assertEquals(GuardProtectionReason.ACTIVE_CAST_RECORD,
-            reason(DynamicProtectionSnapshot(activeCastOrRecordPackages = setOf(pkg))))
-        assertEquals(setOf(pkg), projectionOwners("Media Projection: ($pkg, uid=10012)"))
-        assertEquals(setOf(10012), playingAudioUids("piid:33 u/pid:10012/213 state:started"))
-        assertNull(projectionOwners("Permission Denial"))
-        assertNull(playingAudioUids("state:started"))
+        frozen = frozen.copy(disabled = true)
+        assertEquals(GuardOutcome.STOPPED, freezeCmd.unfreeze().outcome)
+        assertFalse(frozen.frozen)
     }
 }

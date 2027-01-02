@@ -41,7 +41,6 @@ enum class ControlCenterQuickAction(
     TOOLS("tools", "工具箱", "Tools", "打开 Omni 启动器工具页", Icons.Rounded.Build),
     OMNIQUEST("omniquest", "OmniQuest", "OmniQuest", "回到 OmniQuest 主窗口", Icons.Rounded.SpaceDashboard),
     APP_VOLUME("app_volume", "应用音量", "App Volume", "打开独立应用音量管理", Icons.Rounded.GraphicEq),
-    PERF_HUD("perf_hud", "性能监控 HUD", "Perf HUD", "开启或关闭悬浮性能条", Icons.Rounded.MonitorHeart),
     LAUNCHER_SETTINGS("launcher_settings", "启动器设置", "Launcher Settings", "打开 Omni 启动器设置", Icons.Rounded.Tune),
     CONTROL_CENTER_SETTINGS("control_center_settings", "控制中心设置", "Control Center Settings", "自定义控制中心快捷项与通知", Icons.Rounded.Settings);
 

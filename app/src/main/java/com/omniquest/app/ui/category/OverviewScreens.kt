@@ -72,7 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniquest.app.OmniQuestViewModel
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.ui.CleanActionBtn
 import com.omniquest.app.ui.GlowingModuleIcon
 import com.omniquest.core.designsystem.CapabilityBadge
@@ -96,7 +95,6 @@ import com.omniquest.app.ui.formatUptime
 fun DeviceStatusScreen(vm: OmniQuestViewModel) {
     val t by vm.telemetry.collectAsState()
     val history by vm.telemetryHistory.collectAsState()
-    val hudVisible by SpatialOverlayService.visible.collectAsState()
     val info = vm.staticInfo
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -590,34 +588,6 @@ fun DeviceStatusScreen(vm: OmniQuestViewModel) {
                 }
             }
 
-            // 第四排：性能悬浮监控栏 (HUD) 快捷控制条
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(velvetyCardBrush)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("性能悬浮监控栏 (HUD)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "实时显示帧率、CPU/GPU 与温度 · 当前已采集 ${history.size} 个历史样本",
-                        color = Color.White.copy(alpha = 0.64f),
-                        fontSize = 12.sp
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CleanActionBtn("立即采样") {
-                        scope.launch { vm.container.refreshTelemetryOnce() }
-                    }
-                    XrSwitch(checked = hudVisible, onCheckedChange = vm::setPerformanceHudVisible)
-                }
-            }
         }
     }
 }

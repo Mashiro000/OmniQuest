@@ -11,6 +11,8 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -108,209 +110,139 @@ private fun adbStateColor(state: AdbConnectionState): Color {
 }
 
 // ---------------------------------------------------------------------------
-// 系统 → ADB 管理
+// 系统 → ADB 与 Shizuku（精简版：仅保留 ADB / Shizuku 连接状态与按钮 + 重新检测）
 // ---------------------------------------------------------------------------
 
 @Composable
 fun AdbManagerScreen(vm: OmniQuestViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     val tokens = LocalSpatialTokens.current
     val adb by vm.directAdbState.collectAsState()
-    val adbError by vm.adbError.collectAsState()
-    val logs by vm.adbLogs.collectAsState()
-    val saved by vm.savedCommands.collectAsState()
+    val shizuku by vm.container.shizuku.status.collectAsState()
     val settings by vm.settings.collectAsState()
 
-    var host by remember(settings.adbHost) { mutableStateOf(settings.adbHost) }
-    var port by remember(settings.adbPort) { mutableStateOf(settings.adbPort.toString()) }
-    var confirmCmd by remember { mutableStateOf<String?>(null) }
+    var showAdbDialog by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
 
-    val connected = adb == AdbConnectionState.CONNECTED
-    val statusColor = adbStateColor(adb)
-    val connect = {
-        vm.connectAdb(host.trim().ifBlank { "127.0.0.1" }, port.toIntOrNull() ?: 5555)
+    val adbConnected = adb == AdbConnectionState.CONNECTED
+    val shizukuConnected = shizuku.connected
+    val adbEffectiveReady = adbConnected || shizukuConnected
+
+    fun runCheck() {
+        if (checking) return
+        checking = true
+        scope.launch {
+            try {
+                vm.container.shizuku.probeStorage()
+                vm.refreshPermissionsAndCapabilities()
+                val adbNow = vm.directAdbState.value == AdbConnectionState.CONNECTED
+                val shizukuNow = vm.container.shizuku.status.value.connected
+                val summary = when {
+                    adbNow && shizukuNow -> "检测完成：ADB 与 Shizuku 均已连接"
+                    shizukuNow -> "检测完成：Shizuku 已连接，ADB Shell 权限已就绪"
+                    adbNow -> "检测完成：ADB 已连接，Shizuku 未连接"
+                    else -> "检测完成：ADB 与 Shizuku 均未连接"
+                }
+                vm.showNotice(summary)
+            } finally {
+                checking = false
+            }
+        }
     }
 
-    CategoryList {
-        item {
-            SectionCard(
-                title = "连接状态",
-                subtitle = "本地 ADB 通道，供系统参数、录制参数、截图与应用管理使用",
-                trailing = { StatusChip(adbStateLabel(adb), statusColor) }
-            ) {
-                com.omniquest.app.ui.ConnectionShortcuts(vm, settings)
-                InfoRow("当前状态", adbStateLabel(adb), valueColor = statusColor)
-                InfoRow("最近错误", adbError?.takeIf { it.isNotBlank() } ?: "无")
-                InfoRow("命令日志", "${logs.size} 条（滚动保留最近 200 条）")
-                InfoRow(
-                    "设备",
-                    "${vm.staticInfo.questModel.displayName} · Android ${vm.staticInfo.androidVersion}"
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SpatialActionButton(
-                        text = "清空命令日志",
-                        compact = true,
-                        onClick = {
-                            vm.container.commandGateway.clearLogs()
-                            vm.showNotice("命令日志已清空")
-                        }
-                    )
-                    SpatialActionButton(
-                        text = "刷新权限与能力",
-                        compact = true,
-                        onClick = { vm.refreshPermissionsAndCapabilities() }
-                    )
-                }
-            }
-        }
-
-        item {
-            SectionCard("连接配置", subtitle = "保存后作为默认地址，供自动连接与一键连接使用") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        label = { Text("主机") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = port,
-                        onValueChange = { port = it.filter(Char::isDigit).take(5) },
-                        label = { Text("端口") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.5f)
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SpatialActionButton(
-                        text = "连接",
-                        enabled = adb != AdbConnectionState.CONNECTING,
-                        onClick = connect
-                    )
-                    SpatialActionButton(
-                        text = "断开",
-                        enabled = adb != AdbConnectionState.DISCONNECTED,
-                        onClick = { vm.disconnectAdb() }
-                    )
-                    SpatialActionButton(
-                        text = "保存为默认",
-                        compact = true,
-                        onClick = {
-                            val p = port.toIntOrNull() ?: 5555
-                            vm.updateSettings { it.copy(adbHost = host.trim(), adbPort = p) }
-                            vm.showNotice("默认 ADB 地址已保存（$host:$p）")
-                        }
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-
-        if (!connected) {
+    Box(Modifier.fillMaxSize()) {
+        CategoryList {
             item {
-                PermissionRequiredCard(
-                    title = "ADB 尚未连接",
-                    description = "系统参数管理、录制参数写入、截图与部分应用操作都依赖 ADB。请先在头显「设置 → 开发者」中启用 USB 调试，并允许本机调试密钥。",
-                    actionLabel = "立即连接",
-                    isAdbRequirement = true,
-                    onGrantClick = connect
-                )
-            }
-        }
-
-        item {
-            SectionCard("常用命令", subtitle = "高风险命令执行前需二次确认") {
-                if (saved.isEmpty()) {
-                    Text(
-                        text = "暂无常用命令记录。可在「系统工具箱」中直接执行内置命令，或在命令库中保存常用项。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textTertiary
-                    )
-                } else {
-                    saved.forEach { entity ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = entity.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (entity.dangerous) tokens.accentRed else tokens.textPrimary
-                                )
-                                Text(
-                                    text = entity.command,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.textTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            SpatialActionButton(
-                                text = "执行",
-                                compact = true,
-                                accent = if (entity.dangerous) tokens.accentRed else null,
-                                onClick = {
-                                    if (entity.dangerous) confirmCmd = entity.command
-                                    else vm.runAdbCommand(entity.command, "MANAGER")
-                                }
+                SectionCard(
+                    title = "ADB 与 Shizuku",
+                    subtitle = "检测当前特权通道状态，未连接时可点击下方按钮连接",
+                    trailing = {
+                        SpatialActionButton(
+                            text = if (checking) "检测中…" else "重新检测",
+                            compact = true,
+                            enabled = !checking,
+                            onClick = ::runCheck
+                        )
+                    }
+                ) {
+                    // 1. ADB
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("ADB", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                            Text(
+                                text = when {
+                                    adbConnected -> "本地 ADB 已连接"
+                                    shizukuConnected -> "已通过 Shizuku 获得完整 ADB Shell 权限，无需再单独连 5555"
+                                    adb == AdbConnectionState.CONNECTING -> "正在连接 ADB…"
+                                    adb == AdbConnectionState.UNAUTHORIZED -> "等待头显确认调试授权"
+                                    else -> "未连接（需电脑开启 5555，或直接连接下方 Shizuku 无线配对）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
+                        if (adbEffectiveReady) {
+                            StatusChip(if (adbConnected) "已连接" else "已就绪", tokens.accentGreen)
+                        } else {
+                            SpatialActionButton(
+                                text = "连接 ADB",
+                                compact = true,
+                                enabled = adb != AdbConnectionState.CONNECTING,
+                                onClick = { showAdbDialog = true }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = tokens.divider)
+
+                    // 2. Shizuku
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Shizuku", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                            Text(
+                                text = when {
+                                    shizukuConnected && shizuku.external -> "已连接外部 Shizuku"
+                                    shizukuConnected && shizuku.uid == 0 -> "内置 Shizuku 已连接（Root）"
+                                    shizukuConnected -> "内置 Shizuku 已连接（ADB Shell）"
+                                    shizuku.external -> "检测到外部 Shizuku，等待授权"
+                                    else -> "未连接 Shizuku（支持无线调试配对或电脑小帮手激活）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        if (shizukuConnected) {
+                            StatusChip("已连接", tokens.accentGreen)
+                        } else {
+                            SpatialActionButton(
+                                text = "连接 Shizuku",
+                                compact = true,
+                                onClick = { com.omniquest.app.ui.openToolWindow(context, "shizuku") }
+                            )
+                        }
                     }
                 }
             }
         }
 
-        item { SpatialSectionHeader("最近命令", "来自 commandGateway 的命令审计日志") }
-        if (logs.isEmpty()) {
-            item {
-                GlassEmptyState(
-                    title = "还没有命令记录",
-                    subtitle = "连接 ADB 并执行任意命令后会记录在此",
-                    icon = Icons.Rounded.Terminal
-                )
-            }
-        } else {
-            items(logs.take(20), key = { it.id }) { log ->
-                SpatialGlassSurface(cornerRadius = 12.dp, padding = PaddingValues(10.dp)) {
-                    Text(
-                        text = "[${log.source}] ${log.command}  (${log.durationMs}ms)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = log.output.take(400),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textTertiary
-                    )
-                }
-            }
-        }
-    }
-
-    confirmCmd?.let { c ->
-        DangerousConfirmDialog(
-            title = "确认执行高风险命令？",
-            message = c,
-            onConfirm = {
-                vm.runAdbCommand(c, "MANAGER")
-                confirmCmd = null
-            },
-            onDismiss = { confirmCmd = null }
+        com.omniquest.app.ui.AdbConnectGuardDialog(
+            visible = showAdbDialog,
+            vm = vm,
+            settings = settings,
+            onDismiss = { showAdbDialog = false }
         )
     }
 }

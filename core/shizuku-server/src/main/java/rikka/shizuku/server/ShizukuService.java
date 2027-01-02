@@ -71,12 +71,25 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             if (OsUtils.getUid() == 0) android.system.Os.chmod(directory.getAbsolutePath(), 0700);
             java.io.File slot = new java.io.File(directory,
                     ServerConstants.MANAGER_APPLICATION_ID + ".lock");
+            java.io.File pidFile = new java.io.File(directory,
+                    ServerConstants.MANAGER_APPLICATION_ID + ".pid");
             java.nio.channels.FileChannel channel = new java.io.RandomAccessFile(slot, "rw").getChannel();
             processLock = channel.tryLock();
             if (processLock == null) {
-                channel.close();
-                return;
+                terminateStaleInstance(pidFile, slot);
+                for (int i = 0; i < 20 && processLock == null; i++) {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException ignored) {
+                    }
+                    processLock = channel.tryLock();
+                }
+                if (processLock == null) {
+                    channel.close();
+                    return;
+                }
             }
+            writePidFile(pidFile, android.os.Process.myPid());
         } catch (java.io.IOException | android.system.ErrnoException e) {
             throw new IllegalStateException("Cannot lock the embedded service", e);
         }
@@ -86,6 +99,65 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         Looper.prepareMainLooper();
         new ShizukuService();
         Looper.loop();
+    }
+
+    private static void writePidFile(java.io.File pidFile, int pid) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(pidFile)) {
+            out.write(Integer.toString(pid).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void terminateStaleInstance(java.io.File pidFile, java.io.File lockFile) {
+        int myPid = android.os.Process.myPid();
+        boolean killed = false;
+        if (pidFile.isFile()) {
+            try {
+                String text = new String(java.nio.file.Files.readAllBytes(pidFile.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8).trim();
+                int oldPid = Integer.parseInt(text);
+                if (oldPid > 1 && oldPid != myPid) {
+                    LOGGER.i("Terminating stale ShizukuService pid=%d", oldPid);
+                    android.os.Process.killProcess(oldPid);
+                    killed = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!killed) {
+            // Fallback for stale instances launched before .pid tracking existed:
+            // --nice-name overwrites /proc/<pid>/cmdline, so identify the exact lock holder via /proc/<pid>/fd/*.
+            String targetPath = lockFile.getAbsolutePath();
+            java.io.File proc = new java.io.File("/proc");
+            java.io.File[] entries = proc.listFiles();
+            if (entries != null) {
+                for (java.io.File entry : entries) {
+                    String name = entry.getName();
+                    if (!name.matches("[0-9]+")) continue;
+                    int pid;
+                    try {
+                        pid = Integer.parseInt(name);
+                    } catch (NumberFormatException ignored) {
+                        continue;
+                    }
+                    if (pid <= 1 || pid == myPid) continue;
+                    java.io.File fdDir = new java.io.File(entry, "fd");
+                    java.io.File[] fds = fdDir.listFiles();
+                    if (fds == null) continue;
+                    for (java.io.File fd : fds) {
+                        try {
+                            String link = android.system.Os.readlink(fd.getAbsolutePath());
+                            if (targetPath.equals(link)) {
+                                LOGGER.i("Terminating lock-holding ShizukuService pid=%d (%s)", pid, targetPath);
+                                android.os.Process.killProcess(pid);
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static void waitSystemService(String name) {
@@ -100,7 +172,14 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     }
 
     public static ApplicationInfo getManagerApplicationInfo() {
-        return PackageManagerApis.getApplicationInfoNoThrow(MANAGER_APPLICATION_ID, 0, 0);
+        ApplicationInfo ai = PackageManagerApis.getApplicationInfoNoThrow(MANAGER_APPLICATION_ID, 0, 0);
+        if (ai != null) return ai;
+        for (int userId : UserManagerApis.getUserIdsNoThrow()) {
+            if (userId == 0) continue;
+            ai = PackageManagerApis.getApplicationInfoNoThrow(MANAGER_APPLICATION_ID, 0, userId);
+            if (ai != null) return ai;
+        }
+        return null;
     }
 
     @SuppressWarnings({"FieldCanBeLocal"})
@@ -128,7 +207,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         }
 
         assert ai != null;
-        managerAppId = ai.uid;
+        managerAppId = UserHandleCompat.getAppId(ai.uid);
 
         configManager = getConfigManager();
         clientManager = getClientManager();
@@ -146,7 +225,27 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         mainHandler.post(() -> {
             sendBinderToManager();
             sendBinderToClient();
+            maybeRestoreOmniGuardDaemon(ai);
         });
+    }
+
+    private static void maybeRestoreOmniGuardDaemon(ApplicationInfo ai) {
+        try {
+            java.io.File cfg = new java.io.File("/data/local/tmp/omniquest_guard_" + MANAGER_APPLICATION_ID + "/config.json");
+            if (!cfg.isFile()) return;
+            String text = new String(java.nio.file.Files.readAllBytes(cfg.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            if (!text.contains("\"enabled\":true")) return;
+            String source = ai.sourceDir;
+            if (source == null || !source.startsWith("/data/app/")) return;
+            String cmd = "trap '' HUP; CLASSPATH='" + source + "' /system/bin/nohup /system/bin/app_process " +
+                    "-Domniquest.manager.package=" + MANAGER_APPLICATION_ID + " -Domniquest.guard.user=0 " +
+                    "/system/bin --nice-name=omniquest_guard com.omniquest.app.omniguard.daemon.OmniGuardDaemonMain " +
+                    ">/dev/null 2>&1 </dev/null &";
+            new ProcessBuilder("sh", "-c", cmd).start();
+            LOGGER.i("Restored OmniGuard shell daemon from ShizukuService");
+        } catch (Throwable tr) {
+            LOGGER.w(tr, "maybeRestoreOmniGuardDaemon");
+        }
     }
 
     @Override
@@ -164,9 +263,13 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         return new ShizukuConfigManager();
     }
 
+    private boolean isManagerUid(int callingUid) {
+        return UserHandleCompat.getAppId(callingUid) == managerAppId;
+    }
+
     @Override
     public boolean checkCallerManagerPermission(String func, int callingUid, int callingPid) {
-        return callingUid == managerAppId;
+        return isManagerUid(callingUid);
     }
 
     private int checkCallingPermission() {
@@ -182,7 +285,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     @Override
     public boolean checkCallerPermission(String func, int callingUid, int callingPid, @Nullable ClientRecord clientRecord) {
-        if (callingUid == managerAppId) {
+        if (isManagerUid(callingUid)) {
             return true;
         }
         return false;
@@ -295,7 +398,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     @Override
     public void dispatchPermissionConfirmationResult(int requestUid, int requestPid, int requestCode, Bundle data) throws RemoteException {
-        if (Binder.getCallingUid() != managerAppId) {
+        if (!isManagerUid(Binder.getCallingUid())) {
             LOGGER.w("dispatchPermissionConfirmationResult called not from the manager package");
             return;
         }
@@ -339,8 +442,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     @Override
     public int getFlagsForUid(int uid, int mask) {
-        if (Binder.getCallingUid() != managerAppId) {
-            LOGGER.w("updateFlagsForUid is allowed to be called only from the manager");
+        if (!isManagerUid(Binder.getCallingUid())) {
+            LOGGER.w("getFlagsForUid is allowed to be called only from the manager (callingUid=%d, managerAppId=%d)",
+                    Binder.getCallingUid(), managerAppId);
             return 0;
         }
         return getFlagsForUidInternal(uid, mask);
@@ -348,16 +452,18 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     @Override
     public void updateFlagsForUid(int uid, int mask, int value) throws RemoteException {
-        if (Binder.getCallingUid() != managerAppId) {
-            LOGGER.w("updateFlagsForUid is allowed to be called only from the manager");
+        if (!isManagerUid(Binder.getCallingUid())) {
+            LOGGER.w("updateFlagsForUid is allowed to be called only from the manager (callingUid=%d, managerAppId=%d)",
+                    Binder.getCallingUid(), managerAppId);
             return;
         }
 
         int userId = UserHandleCompat.getUserId(uid);
+        List<String> packages = PackageManagerApis.getPackagesForUidNoThrow(uid);
+        configManager.update(uid, packages, mask, value);
 
         if ((mask & ConfigManager.MASK_PERMISSION) != 0) {
             boolean allowed = (value & ConfigManager.FLAG_ALLOWED) != 0;
-            boolean denied = (value & ConfigManager.FLAG_DENIED) != 0;
 
             List<ClientRecord> records = clientManager.findClients(uid);
             for (ClientRecord record : records) {
@@ -370,10 +476,18 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 }
             }
 
-
+            if (allowed && records.isEmpty() && !packages.isEmpty()) {
+                List<String> targets = new ArrayList<>(packages);
+                mainHandler.post(() -> {
+                    for (String pkg : targets) {
+                        PackageInfo pi = PackageManagerApis.getPackageInfoNoThrow(pkg, PackageManager.GET_PERMISSIONS, userId);
+                        if (pi != null && pi.requestedPermissions != null && ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                            sendBinderToUserApp(this, pkg, userId);
+                        }
+                    }
+                });
+            }
         }
-
-        configManager.update(uid, PackageManagerApis.getPackagesForUidNoThrow(uid), mask, value);
     }
 
     private void onPermissionRevoked(String packageName) {

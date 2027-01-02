@@ -33,7 +33,6 @@ import com.omniquest.app.homescreen.ControlCenterCaptureManager
 import com.omniquest.app.homescreen.HomeMenuSettingsWindow
 import com.omniquest.app.homescreen.HomeScreenWindow
 import com.omniquest.app.service.ScreenCastService
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.ui.openToolWindow
 import com.omniquest.app.webcast.QuestWebCast
 
@@ -121,51 +120,6 @@ object OmniFeatureRegistry {
                 runCatching {
                     AppVolumePopupWindowActivity.toggle(ctx)
                     "已切换独立音量面板"
-                }
-            }
-        ),
-        OmniFeatureDescriptor(
-            id = "toggle_perf_hud",
-            title = "切换性能监控 HUD",
-            subtitle = "开启或关闭悬浮帧率 / 温度 / 电量条",
-            group = OmniFeatureGroup.QUICK_CONTROL,
-            actionKind = OmniFeatureActionKind.TOGGLE,
-            icon = Icons.Rounded.MonitorHeart,
-            keywords = listOf("性能", "监控", "hud", "帧率", "fps"),
-            execute = { ctx ->
-                runCatching {
-                    SpatialOverlayService.request(ctx, SpatialOverlayService.ACTION_TOGGLE_HUD)
-                    "已切换性能监控 HUD"
-                }
-            }
-        ),
-        OmniFeatureDescriptor(
-            id = "open_perf_hud",
-            title = "开启性能监控 HUD",
-            subtitle = "显示悬浮性能监控条",
-            group = OmniFeatureGroup.QUICK_CONTROL,
-            actionKind = OmniFeatureActionKind.OPEN,
-            icon = Icons.Rounded.MonitorHeart,
-            keywords = listOf("开启", "性能", "hud"),
-            execute = { ctx ->
-                runCatching {
-                    SpatialOverlayService.request(ctx, SpatialOverlayService.ACTION_SHOW_HUD)
-                    "已开启性能监控 HUD"
-                }
-            }
-        ),
-        OmniFeatureDescriptor(
-            id = "close_perf_hud",
-            title = "关闭性能监控 HUD",
-            subtitle = "隐藏悬浮性能监控条",
-            group = OmniFeatureGroup.QUICK_CONTROL,
-            actionKind = OmniFeatureActionKind.CLOSE,
-            icon = Icons.Rounded.StopCircle,
-            keywords = listOf("关闭", "性能", "hud"),
-            execute = { ctx ->
-                runCatching {
-                    SpatialOverlayService.request(ctx, SpatialOverlayService.ACTION_HIDE_HUD)
-                    "已关闭性能监控 HUD"
                 }
             }
         ),
@@ -268,13 +222,13 @@ object OmniFeatureRegistry {
         ),
         OmniFeatureDescriptor(
             id = "tool_omniguard",
-            title = "打开后台守护",
-            subtitle = "后台应用休眠与内存清理",
+            title = "打开后台管理",
+            subtitle = "后台管理 · OmniGuard 黑域式压制与唤醒链",
             group = OmniFeatureGroup.TOOLS,
             actionKind = OmniFeatureActionKind.OPEN,
             icon = Icons.Rounded.Shield,
-            keywords = listOf("智域守护", "后台", "后台守护", "休眠", "清理", "omniguard"),
-            execute = { ctx -> runCatching { openToolWindow(ctx, "omniguard"); "已打开后台守护" } }
+            keywords = listOf("后台管理", "后台", "黑域", "休眠", "清理", "omniguard"),
+            execute = { ctx -> runCatching { openToolWindow(ctx, "omniguard"); "已打开后台管理" } }
         ),
         OmniFeatureDescriptor(
             id = "tool_accessibility",

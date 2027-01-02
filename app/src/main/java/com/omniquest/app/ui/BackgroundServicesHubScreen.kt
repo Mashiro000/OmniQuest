@@ -16,7 +16,7 @@ import com.omniquest.app.nav.QuestNavState
 import com.omniquest.app.omniguard.OmniGuardScreen
 import com.omniquest.core.designsystem.SpatialSegmentedPill
 
-private val BackgroundServiceTabs = listOf("后台守护", "自启动管理", "无障碍管理")
+private val BackgroundServiceTabs = listOf("后台管理", "自启动管理", "无障碍管理")
 
 /**
  * 「设备 → 后台与服务」整合容器：

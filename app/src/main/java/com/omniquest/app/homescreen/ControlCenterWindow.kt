@@ -114,7 +114,6 @@ import com.omniquest.app.MainActivity
 import com.omniquest.app.OmniContainer
 import com.omniquest.app.appvolume.AppVolumeController
 import com.omniquest.app.rememberSyncedAmbientColor
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.ui.openToolWindow
 import com.omniquest.app.webcast.QuestWebCast
 import com.omniquest.core.designsystem.LocalSpatialTokens
@@ -170,7 +169,6 @@ private val ControlCardGap = 10.dp
 
 class ControlCenterWindow : ComponentActivity() {
     private val audio by lazy { getSystemService(AudioManager::class.java)!! }
-    private var hudVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -741,14 +739,6 @@ class ControlCenterWindow : ComponentActivity() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             )
             ControlCenterQuickAction.APP_VOLUME -> openToolWindow(this, "appvolume")
-            ControlCenterQuickAction.PERF_HUD -> {
-                hudVisible = !hudVisible
-                SpatialOverlayService.request(
-                    this,
-                    if (hudVisible) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD,
-                )
-                toast(if (hudVisible) l("Performance HUD shown", "已开启性能监控 HUD") else l("Performance HUD hidden", "已关闭性能监控 HUD"))
-            }
             ControlCenterQuickAction.LAUNCHER_SETTINGS -> open(
                 Intent(this, HomeMenuSettingsWindow::class.java)
                     .setData(Uri.parse("omniquest://home/settings"))

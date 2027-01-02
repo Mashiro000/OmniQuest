@@ -11,7 +11,6 @@ import androidx.annotation.StringRes
 import com.omniquest.app.MainActivity
 import com.omniquest.app.R
 import com.omniquest.app.service.ScreenCastService
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.ui.openToolWindow
 import com.omniquest.app.webcast.QuestWebCast
 import kotlinx.coroutines.Dispatchers
@@ -94,18 +93,6 @@ internal class KeyShortcutRegistry(
             if (web.running || web.starting) QuestWebCast.stop(context).getOrThrow()
             val stoppedLegacy = context.stopService(Intent(context, ScreenCastService::class.java))
             done(if (web.running || web.starting || stoppedLegacy) "已请求停止投屏" else "当前没有运行中的头显投屏")
-        },
-        Entry(KeyActionType.START_MONITOR, R.string.omnikey_start_monitor, ShortcutGroup.FEATURE) {
-            if (!com.omniquest.app.nav.QuestNavState.isXrHeadset() && !Settings.canDrawOverlays(context)) {
-                ShortcutResult(ShortcutResult.Status.NEEDS_PERMISSION, "请授予悬浮窗权限", "overlay")
-            } else {
-                SpatialOverlayService.request(context, SpatialOverlayService.ACTION_SHOW_HUD)
-                done("已请求开启性能监控 HUD")
-            }
-        },
-        Entry(KeyActionType.STOP_MONITOR, R.string.omnikey_stop_monitor, ShortcutGroup.FEATURE) {
-            SpatialOverlayService.request(context, SpatialOverlayService.ACTION_HIDE_HUD)
-            done("已请求关闭性能监控 HUD")
         },
         Entry(KeyActionType.SWITCH_SCENE, R.string.omnikey_switch_scene, ShortcutGroup.FEATURE, ShortcutParameter.PROFILE) {
             if (config().scenes.none { scene -> scene.id == it.sceneTargetId && scene.enabled }) {

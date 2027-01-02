@@ -57,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.omniquest.app.OmniQuestViewModel
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.app.update.UpdateResult
 import com.omniquest.app.update.GITHUB_REPOSITORY_URL
 import com.omniquest.app.update.openGitHubPage
@@ -70,13 +69,11 @@ fun MonitorScreen(vm: OmniQuestViewModel) {
     val tokens = LocalSpatialTokens.current
     val t by vm.telemetry.collectAsState()
     val history by vm.telemetryHistory.collectAsState()
-    val overlay by vm.overlayConfig.collectAsState()
-    val hudVisible by SpatialOverlayService.visible.collectAsState()
     val usage by vm.usageSummary.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SpatialSegmentedPill(listOf("实时监控", "悬浮监控", "使用统计"), tab, { tab = it })
+        SpatialSegmentedPill(listOf("实时监控", "使用统计"), tab, { tab = it })
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             when (tab) {
                 0 -> {
@@ -112,23 +109,6 @@ fun MonitorScreen(vm: OmniQuestViewModel) {
                     }
                     item {
                         UnsupportedCapabilityBanner("逐应用 FPS / 掉帧 / 合成器数据", "此处 FPS 为显示刷新率，非游戏实测帧率；逐应用帧数据需 ADB 解析 gfxinfo/OVRMetrics，尚待真机验证后接入。")
-                    }
-                }
-                1 -> item {
-                    SpatialGlassSurface {
-                        SpatialSectionHeader(
-                            "性能悬浮监控",
-                            if (QuestNavState.isXrHeadset()) "固定在 OmniQuest 窗口顶部，可从监控栏直接关闭"
-                            else "需要显示在其他应用上层的权限"
-                        )
-                        SpatialToggleRow("启用悬浮监控", null, hudVisible, vm::setPerformanceHudVisible)
-                        SpatialToggleRow("显示 CPU", null, overlay.showCpu, { vm.updateOverlayConfig(overlay.copy(showCpu = it)) })
-                        SpatialToggleRow("显示 GPU", null, overlay.showGpu, { vm.updateOverlayConfig(overlay.copy(showGpu = it)) })
-                        SpatialToggleRow("显示内存", null, overlay.showMemory, { vm.updateOverlayConfig(overlay.copy(showMemory = it)) })
-                        SpatialToggleRow("显示电量", null, overlay.showBattery, { vm.updateOverlayConfig(overlay.copy(showBattery = it)) })
-                        SpatialToggleRow("显示温度", null, overlay.showTemp, { vm.updateOverlayConfig(overlay.copy(showTemp = it)) })
-                        SpatialSliderRow("透明度", "${(overlay.opacity * 100).toInt()}%", overlay.opacity, 0.35f..1f, { vm.updateOverlayConfig(overlay.copy(opacity = it)) })
-                        SpatialSliderRow("刷新间隔", "${overlay.sampleIntervalMs} ms", overlay.sampleIntervalMs.toFloat(), 500f..5000f, { vm.updateOverlayConfig(overlay.copy(sampleIntervalMs = it.toLong())) })
                     }
                 }
                 else -> {
@@ -324,10 +304,8 @@ internal val settingsCategories = listOf(
     SpatialSidebarItem("appearance", "外观", Icons.Rounded.Palette),
     SpatialSidebarItem("glass", "空间玻璃", Icons.Rounded.BlurOn),
     SpatialSidebarItem("control_center", "控制中心设置", Icons.Rounded.Tune),
-    SpatialSidebarItem("system", "后台与 ADB", Icons.Rounded.Settings),
+    SpatialSidebarItem("system", "启动与后台", Icons.Rounded.Settings),
     SpatialSidebarItem("permission", "权限", Icons.Rounded.Lock),
-    SpatialSidebarItem("capability", "功能矩阵", Icons.Rounded.Checklist),
-    SpatialSidebarItem("device", "设备参数", Icons.Rounded.Devices),
     SpatialSidebarItem("capture", "截图与录制", Icons.Rounded.Videocam),
     SpatialSidebarItem("adb", "ADB 与 Shizuku", Icons.Rounded.Terminal),
     SpatialSidebarItem("about", "关于", Icons.Rounded.Info)
@@ -342,9 +320,9 @@ private fun SettingsCategoryContent(
     caps: List<CapabilityItem>,
     onResetRequest: () -> Unit
 ) {
-    when (category) {
+    val activeCategory = if (settingsCategories.any { it.id == category }) category else "appearance"
+    when (activeCategory) {
         "control_center" -> { com.omniquest.app.homescreen.ControlCenterSettingsScreen(vm); return }
-        "device" -> { com.omniquest.app.ui.category.SystemParamsScreen(vm); return }
         "capture" -> { com.omniquest.app.ui.category.CaptureConfigScreen(vm); return }
         "adb" -> { com.omniquest.app.ui.category.AdbManagerScreen(vm); return }
     }
@@ -353,7 +331,7 @@ private fun SettingsCategoryContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        when (category) {
+        when (activeCategory) {
             "appearance" -> item {
                 SpatialSettingsGroup(title = "主题与动效") {
                     SpatialSettingRow(
@@ -499,13 +477,7 @@ private fun SettingsCategoryContent(
             }
 
             "system" -> item {
-                SpatialSettingsGroup(title = "后台与 ADB") {
-                    val hudVisible by SpatialOverlayService.visible.collectAsState()
-                    SpatialToggleRow(
-                        title = "性能悬浮监控",
-                        checked = hudVisible,
-                        onCheckedChange = vm::setPerformanceHudVisible
-                    )
+                SpatialSettingsGroup(title = "启动与后台") {
                     val ctx = LocalContext.current
                     val activeBootMode = s.effectiveBootLaunchMode()
                     val canOverlay = remember(s.bootLaunchMode) {
@@ -619,19 +591,6 @@ private fun SettingsCategoryContent(
                                 }
                             )
                         }
-                    }
-                }
-            }
-
-            "capability" -> item {
-                SpatialSettingsGroup(title = "功能可行性矩阵") {
-                    caps.forEachIndexed { i, c ->
-                        SpatialSettingRow(
-                            title = c.title,
-                            subtitle = c.reason,
-                            showDivider = i != caps.lastIndex,
-                            trailing = { CapabilityBadge(c.status) }
-                        )
                     }
                 }
             }

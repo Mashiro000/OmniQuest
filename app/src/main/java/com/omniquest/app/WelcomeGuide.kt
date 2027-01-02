@@ -42,11 +42,11 @@ import com.omniquest.app.ime.OmniQuestInputMethodService
 import com.omniquest.app.ime.openAndroidKeyboardSettings
 import com.omniquest.app.ime.showSystemInputMethodPicker
 import com.omniquest.app.ime.launchKeyboardPreviewWindow
-import com.omniquest.app.omniguard.GuardPreset
 import com.omniquest.app.phonecast.DiscoveredPhoneDevice
 import com.omniquest.app.ui.KeyMapperMainWindow
 import com.omniquest.app.ui.OverlayWindowDetector
 import com.omniquest.app.ui.openToolWindow
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -160,8 +160,10 @@ private fun Action(label: String, secondary: Boolean = false, enabled: Boolean =
     Button(onClick = click, enabled = enabled, modifier = modifier.heightIn(min = 48.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (secondary) Color.White.copy(.14f) else Color.White,
-            contentColor = if (secondary) Color.White else Color(0xFF17172D)
-        )) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+            contentColor = if (secondary) Color.White else Color(0xFF17172D),
+            disabledContainerColor = Color.White.copy(.16f),
+            disabledContentColor = Color.White.copy(.72f),
+        )) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
 }
 
 @Composable
@@ -213,8 +215,6 @@ internal fun WelcomeGuide(vm: OmniQuestViewModel, page: WelcomePage, probeFinish
             Modifier.align(Alignment.CenterEnd).padding(end = maxWidth * .026f).size(pictureSize))
         Text("OmniQuest   2.0", Modifier.padding(start = maxWidth * .045f, top = maxHeight * .06f),
             color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        val guideSettings by vm.settings.collectAsState()
-        var showAdbDialog by remember { mutableStateOf(false) }
         AnimatedContent(
             targetState = page,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = side)
@@ -233,7 +233,7 @@ internal fun WelcomeGuide(vm: OmniQuestViewModel, page: WelcomePage, probeFinish
                         Caption("你好，Quest。", "在头显里连接手机、输入中文，\n把常用操作放到触手可及的地方。")
                         Action("开始体验　→", click = next)
                     }
-                    WelcomePage.Activate -> ActivationStep(vm, probeFinished, mode, { mode = it }, { busy = it }, { showAdbDialog = true }, { showAdbDialog = false }, next)
+                    WelcomePage.Activate -> ActivationStep(vm, probeFinished, mode, { mode = it }, { busy = it }, next)
                     WelcomePage.Guard -> GuardStep(vm, mode == 1, { mode = 1 }, next)
                     WelcomePage.Link -> PhoneStep(vm, { mode = it }, mode, { busy = it }, next)
                     WelcomePage.Keyboard -> KeyboardStep(vm, { busy = it }, next)
@@ -267,13 +267,6 @@ internal fun WelcomeGuide(vm: OmniQuestViewModel, page: WelcomePage, probeFinish
             onClick = ::previous, enabled = !busy,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = side, bottom = maxHeight * .06f)
         ) { Text("‹　上一步", color = Color.White, fontSize = 16.sp) }
-
-        com.omniquest.app.ui.AdbConnectGuardDialog(
-            visible = showAdbDialog,
-            vm = vm,
-            settings = guideSettings,
-            onDismiss = { showAdbDialog = false }
-        )
     }
 }
 
@@ -287,8 +280,8 @@ private fun Choices(label: String, configure: () -> Unit, next: () -> Unit) {
 
 @Composable
 private fun ActivationStep(vm: OmniQuestViewModel, probeFinished: Boolean, mode: Int,
-                           select: (Int) -> Unit, onBusy: (Boolean) -> Unit,
-                           openAdbDialog: () -> Unit, closeAdbDialog: () -> Unit, next: () -> Unit) {
+                           select: (Int) -> Unit, onBusy: (Boolean) -> Unit, next: () -> Unit) {
+    val context = LocalContext.current
     val service = vm.container.shizuku
     val status by service.status.collectAsState()
     val adbState by vm.directAdbState.collectAsState()
@@ -326,10 +319,61 @@ private fun ActivationStep(vm: OmniQuestViewModel, probeFinished: Boolean, mode:
         }
     }
 
-    // Close the ADB dialog automatically once activation succeeds.
-    LaunchedEffect(activated) {
-        if (activated) {
-            closeAdbDialog()
+    // 监听本机「使用配对码配对设备」广播服务；检测到后「立即连接」才变为可点状态
+    var pairingEndpoint by remember { mutableStateOf<com.omniquest.app.shizuku.LocalAdbEndpoint?>(null) }
+    var pairingStarting by remember { mutableStateOf(false) }
+    var pairedOnce by remember { mutableStateOf(false) }
+    var lastPairedPort by remember { mutableIntStateOf(0) }
+    var pairingError by remember { mutableStateOf<String?>(null) }
+
+    fun retryStartAfterPairing() {
+        if (pairingStarting) return
+        pairingStarting = true
+        pairingError = null
+        onBusy(true)
+        vm.viewModelScope.launch {
+            try {
+                service.startAfterPairing(lastPairedPort)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                pairingError = "已配对，但启动未完成：${e.message.orEmpty()}"
+            } finally {
+                pairingStarting = false
+                onBusy(false)
+            }
+        }
+    }
+    LaunchedEffect(activated, mode) {
+        if (activated || mode != 1) {
+            pairingEndpoint = null
+            return@LaunchedEffect
+        }
+        com.omniquest.app.shizuku.observeLocalAdbEndpoint(context, pairing = true).collect { endpoint ->
+            pairingEndpoint = endpoint?.takeIf { it.port in 1..65535 }
+        }
+    }
+
+    DisposableEffect(service) {
+        val previousOpen = com.omniquest.app.shizuku.ShizukuPromptBridge.onOpenDebuggingSettings
+        val previousPaired = com.omniquest.app.shizuku.ShizukuPromptBridge.onPairingSucceeded
+        val openSettings: () -> Unit = {
+            pairingError = service.openDebuggingSettings().exceptionOrNull()?.message
+        }
+        val onPaired: (Int) -> Unit = { port ->
+            pairedOnce = true
+            lastPairedPort = port
+            retryStartAfterPairing()
+        }
+        com.omniquest.app.shizuku.ShizukuPromptBridge.onOpenDebuggingSettings = openSettings
+        com.omniquest.app.shizuku.ShizukuPromptBridge.onPairingSucceeded = onPaired
+        onDispose {
+            if (com.omniquest.app.shizuku.ShizukuPromptBridge.onOpenDebuggingSettings === openSettings) {
+                com.omniquest.app.shizuku.ShizukuPromptBridge.onOpenDebuggingSettings = previousOpen
+            }
+            if (com.omniquest.app.shizuku.ShizukuPromptBridge.onPairingSucceeded === onPaired) {
+                com.omniquest.app.shizuku.ShizukuPromptBridge.onPairingSucceeded = previousPaired
+            }
         }
     }
 
@@ -342,29 +386,74 @@ private fun ActivationStep(vm: OmniQuestViewModel, probeFinished: Boolean, mode:
             Caption(
                 "系统功能已就绪",
                 when {
-                    status.connected && !status.external -> "内置 Shizuku 与 ADB 已激活。"
+                    status.connected && !status.external -> "内置 Shizuku 与 Shell 权限已激活。"
                     status.connected && status.external -> "已连接外部 Shizuku。"
                     else -> "本机 ADB 已授权，正在自动激活内置 Shizuku。"
                 }
             )
             Action("继续　→", click = next)
         }
+        pairingStarting -> {
+            Caption("正在激活", "无线调试已配对，正在启动内置 Shizuku…")
+        }
         mode == 2 -> {
-            Caption("使用 Omni 小帮手", "在 Windows 或 Mac 上打开 Omni 小帮手，用 USB 连接 Quest，点击「立即激活 ADB」。")
-            Note("正在等待激活…")
+            Caption(
+                "使用电脑 Omni 小帮手",
+                "1. 点「打开设置」→ 应用信息页点「打开」→ 开启「开发者选项」与「USB 调试」。\n" +
+                    "2. 用 USB 连接 Windows 或 Mac，打开 Omni 小帮手点击「立即激活 ADB」。"
+            )
+            Note("正在等待激活… 暂不激活也可跳过，基础功能照常使用。")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Action("改为头显内授权 ADB", secondary = true) {
-                    select(0)
-                    openAdbDialog()
+                Action("打开设置") { service.openDebuggingSettings() }
+                Action("跳过", secondary = true, click = next)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Action("头显内配对", secondary = true) { select(1) }
+            }
+        }
+        mode == 1 -> {
+            Caption(
+                "头显内配对激活",
+                "点「打开设置」→ 应用信息页点「打开」进入系统设置 → 「开发者选项 → 无线调试」，" +
+                    "打开无线调试并点「使用配对码配对设备」，保持配对弹窗不要关闭。"
+            )
+            Note(
+                when {
+                    pairingEndpoint != null -> "已检测到配对服务，点「立即连接」输入六位配对码。"
+                    pairedOnce -> "配对已完成，请确认「无线调试」保持开启后点「重试启动」。"
+                    else -> "正在等待「使用配对码配对设备」弹窗…"
                 }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Action("打开设置", secondary = true) {
+                    pairingError = service.openDebuggingSettings().exceptionOrNull()?.message
+                }
+                if (pairedOnce && pairingEndpoint == null) {
+                    Action("重试启动") { retryStartAfterPairing() }
+                } else {
+                    Action("立即连接", enabled = pairingEndpoint != null) {
+                        pairingError = null
+                        com.omniquest.app.shizuku.ShizukuPromptBridge.launchPairingWindow(context, "")
+                    }
+                }
+            }
+            pairingError?.let { Note(it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Action("改用小帮手", secondary = true) { select(2) }
                 Action("跳过", secondary = true, click = next)
             }
         }
         else -> {
-            Caption("激活系统功能", "在头显内授权 ADB（授权后自动激活内置 Shizuku），或通过 USB 连接电脑使用 Omni 小帮手。")
+            Caption(
+                "激活系统功能",
+                "激活后可解锁全部系统级功能。优先推荐用电脑小帮手激活；也可以直接在头显内通过无线调试配对码激活，或先跳过（基础功能照常使用，仅部分 ADB 功能暂不可用）。"
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Action("在头显中激活") { openAdbDialog() }
-                Action("Omni 小帮手", secondary = true) { select(2) }
+                Action("电脑小帮手（推荐）") { select(2) }
+                Action("头显内配对", secondary = true) { select(1) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Action("打开设置", secondary = true) { service.openDebuggingSettings() }
                 Action("跳过", secondary = true, click = next)
             }
         }
@@ -375,22 +464,26 @@ private fun ActivationStep(vm: OmniQuestViewModel, probeFinished: Boolean, mode:
 private fun GuardStep(vm: OmniQuestViewModel, choose: Boolean, configure: () -> Unit, next: () -> Unit) {
     val guard = vm.container.omniGuard
     val config by guard.config.collectAsState()
+    val engineState by guard.state.collectAsState()
+    val scope = rememberCoroutineScope()
     if (!choose) {
         Caption("让后台安静下来", when {
-            !config.autoEnabled -> "为不常用的应用设置后台限制，减少它们对前台体验的影响。"
-            config.dryRunOnly -> "当前处于安全预览模式，只记录守护计划。"
-            else -> "后台守护已开启。继续会保留你的现有规则。"
+            engineState.isRunning -> "后台管理 · OmniGuard 引擎运行中，继续会保留你的现有黑域名单。"
+            config.enabled -> "后台管理已开启，连接特权通道后将自动恢复黑域引擎。"
+            else -> "名单制黑域后台管理：仅管你加入名单的应用，离开前台或被后台拉起时自动待机或强停。"
         })
-        Choices("配置后台守护", configure, next)
+        Choices("配置后台管理", configure, next)
     } else {
         val ready by vm.container.shizuku.status.collectAsState()
-        Caption("选择守护方式", "安全预览只记录计划。均衡模式会替换当前守护策略并自动执行。\n" + GuardPreset.BALANCED.description)
+        Caption("开启后台管理 · OmniGuard", "开启后将在 Shell 独立进程中启动事件驱动引擎，后续可在「后台管理」中勾选黑域名单，随时支持一键还原。")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action("安全预览") { guard.applyPreset(GuardPreset.PREVIEW); next() }
-            Action("应用均衡模式", secondary = true, enabled = ready.connected) {
-                guard.applyPreset(GuardPreset.BALANCED)
-                next()
+            Action("立即开启引擎", enabled = ready.connected) {
+                scope.launch {
+                    guard.startEngine()
+                    next()
+                }
             }
+            Action("稍后在页面中配置", secondary = true, click = next)
         }
     }
 }
@@ -428,14 +521,9 @@ private fun KeyboardStep(vm: OmniQuestViewModel, onBusy: (Boolean) -> Unit, next
         error = null
         scope.launch {
             try {
-                val id = android.content.ComponentName(context, OmniQuestInputMethodService::class.java)
-                    .flattenToShortString()
-                if (access.connected) {
-                    if (!status.enabled) service.runShell("ime enable '$id'")
-                    service.runShell("ime set '$id'")
-                    delay(250)
-                }
-                status = readImeSystemStatus(context)
+                // 不通过 Shell 执行 `ime enable` / `ime set`：Horizon OS 上绕过系统设置启用输入法
+                // 会导致系统给 InputMethod 分配 360×355 的正方形容器，裁切掉右半边键盘。
+                status = withContext(Dispatchers.IO) { readImeSystemStatus(context) }
                 when {
                     status.selected -> waitForEnable = false
                     status.enabled -> pick()
@@ -453,14 +541,12 @@ private fun KeyboardStep(vm: OmniQuestViewModel, onBusy: (Boolean) -> Unit, next
     Caption("你好，中文。", when {
         status.selected -> "OmniQuest 已是当前输入法。长按空格可切换中英文。"
         waitForEnable -> "在系统窗口中启用 OmniQuest 键盘，然后在选择器中选中它。"
-        access.connected -> "点击后将启用 OmniQuest 键盘，并将它设为当前输入法。"
         status.enabled -> "在系统输入法选择器中选择 OmniQuest 键盘。"
-        else -> "先在系统中启用 OmniQuest 键盘，再选择它作为当前输入法。"
+        else -> "先在系统设置中启用 OmniQuest 键盘，再选择它作为当前输入法。"
     })
     if (working) Note("正在设置输入法…")
     else if (status.selected) Choices("测试键盘", { launchKeyboardPreviewWindow(context) }, next)
     else Choices(when {
-        access.connected && !status.enabled -> "启用并切换"
         status.enabled -> "设为当前输入法"
         else -> "启用输入法"
     }, ::configure, next)

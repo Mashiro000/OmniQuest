@@ -1092,7 +1092,7 @@ internal fun SmartCarePermissionsOverlay(
                 icon = Icons.Rounded.Terminal,
                 accent = CareAccentViolet,
                 title = "Shizuku 增强授权",
-                subtitle = "用于后台守护休眠、自启管控与增强缓存清理",
+                subtitle = "用于后台管理 · OmniGuard、自启管控与增强缓存清理",
                 actionLabel = "检查授权",
                 onClick = onShizuku
             )

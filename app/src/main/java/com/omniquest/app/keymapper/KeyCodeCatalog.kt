@@ -110,7 +110,7 @@ object KeyCodeCatalog {
         RuleTemplate(
             id = "tpl_vol_down_menu",
             title = "长按音量- → 呼出 Quest 快捷动作菜单",
-            description = "一按弹出悬浮动作菜单（截图 / 静音 / 播放暂停 / 性能 HUD / 主页）",
+            description = "一按弹出悬浮动作菜单（截图 / 静音 / 播放暂停 / 主页）",
             requiredPermission = "无障碍服务",
             paramsToCustomize = "可在「动作库 → 动作菜单」中增减菜单项",
             rule = KeyMappingRule(
@@ -155,22 +155,6 @@ object KeyCodeCatalog {
                 triggerKeyCodes = listOf(KeyEvent.KEYCODE_VOLUME_UP),
                 triggerType = KeyTriggerType.DOUBLE_PRESS,
                 actions = listOf(KeyActionSpec(actionType = KeyActionType.MEDIA_PLAY_PAUSE)),
-                keyBehavior = KeyBehaviorMode.INTERCEPT_ON_MATCH
-            )
-        ),
-        RuleTemplate(
-            id = "tpl_gamepad_hud",
-            title = "手柄 Select 长按 → 切换性能悬浮窗 HUD",
-            description = "玩 VR / 串流游戏时用手柄快速开关 FPS/CPU/GPU 监控浮窗",
-            requiredPermission = "无障碍服务 + 悬浮窗权限",
-            paramsToCustomize = "可绑定到具体蓝牙手柄设备",
-            rule = KeyMappingRule(
-                name = "手柄 Select 长按 → 性能 HUD",
-                group = "游戏手柄",
-                sceneId = "scene_game",
-                triggerKeyCodes = listOf(KeyEvent.KEYCODE_BUTTON_SELECT),
-                triggerType = KeyTriggerType.LONG_PRESS,
-                actions = listOf(KeyActionSpec(actionType = KeyActionType.TOGGLE_HUD)),
                 keyBehavior = KeyBehaviorMode.INTERCEPT_ON_MATCH
             )
         )

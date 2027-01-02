@@ -594,7 +594,7 @@ internal fun KeyMapperSettingsTab(
                         InfoRow("无障碍服务（解锁全局按键拦截/导航/截图）", if (runtime.fullyActive) "已就绪" else "未启用", valueColor = if (runtime.fullyActive) tokens.accentGreen else tokens.accentAmber)
                         InfoRow("内置 Shizuku（解锁自动授权/模拟组合键/Shell/文本输入）", if (runtime.shizukuConnected) "已连接" else "未启动", valueColor = if (runtime.shizukuConnected) tokens.accentGreen else tokens.accentAmber)
                         InfoRow("修改系统设置（解锁亮度/旋转切换）", if (runtime.writeSettingsGranted) "已授权" else "需授权", valueColor = if (runtime.writeSettingsGranted) tokens.accentGreen else tokens.textSecondary)
-                        InfoRow("悬浮窗权限（解锁性能 HUD 切换）", if (runtime.overlayGranted) "已授权" else "需授权", valueColor = if (runtime.overlayGranted) tokens.accentGreen else tokens.textSecondary)
+                        InfoRow("悬浮窗权限", if (runtime.overlayGranted) "已授权" else "需授权", valueColor = if (runtime.overlayGranted) tokens.accentGreen else tokens.textSecondary)
                         InfoRow("闪光灯硬件（手电筒动作）", if (runtime.hasFlashlight) "支持" else "当前头显不支持", valueColor = if (runtime.hasFlashlight) tokens.accentGreen else tokens.accentRed)
                         InfoRow("息屏 / 锁屏按键捕获", "受 Horizon OS 电源策略限制，亮屏时稳定可用", valueColor = tokens.textSecondary)
                         Spacer(Modifier.height(10.dp))

@@ -22,7 +22,7 @@ class DeviceNavigationTest {
     @Test fun deviceIconsFollowOnlyTheDeviceSidebar() {
         val items = TopLevelCategory.Overview.subNav
         assertEquals(listOf("device", "cleaner", "cleaner_tools", "spacelens", "omniguard_hub",
-            "startup", "qgo_hub", "apps", "status"), items.map { it.id })
+            "accessibility", "qgo_hub", "apps", "permissions", "status"), items.map { it.id })
         assertTrue(items.all { it.icon != null })
     }
 }

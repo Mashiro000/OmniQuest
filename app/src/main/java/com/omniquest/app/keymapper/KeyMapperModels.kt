@@ -52,7 +52,7 @@ enum class KeyActionType(
     OPEN_HOME("打开 OmniQuest 主屏幕", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_LINK("打开 OmniLink", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_BOOST("打开 OmniBoost", ActionCategory.AUTOMATION, "基础能力"),
-    OPEN_GUARD("打开后台守护", ActionCategory.AUTOMATION, "基础能力"),
+    OPEN_GUARD("打开后台管理", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_CLEANER("打开空间清理", ActionCategory.AUTOMATION, "基础能力"),
     OPEN_SPACE_LENS("打开空间透镜", ActionCategory.AUTOMATION, "基础能力"),
     CLEAN_BACKGROUND("一键清理后台", ActionCategory.AUTOMATION, "Shizuku / 无障碍"),
@@ -500,7 +500,6 @@ data class KeyMapperConfig(
                     ActionMenuItem(label = "系统截图", action = KeyActionSpec(actionType = KeyActionType.TAKE_SCREENSHOT)),
                     ActionMenuItem(label = "静音切换", action = KeyActionSpec(actionType = KeyActionType.VOLUME_MUTE_TOGGLE)),
                     ActionMenuItem(label = "播放 / 暂停", action = KeyActionSpec(actionType = KeyActionType.MEDIA_PLAY_PAUSE)),
-                    ActionMenuItem(label = "切换性能 HUD", action = KeyActionSpec(actionType = KeyActionType.TOGGLE_HUD)),
                     ActionMenuItem(label = "返回主页", action = KeyActionSpec(actionType = KeyActionType.GLOBAL_HOME))
                 )
             )

@@ -215,7 +215,6 @@ internal class ShizukuController(
         try {
             refresh()
             if (status.value.connected) return
-            com.omniquest.app.service.SpatialOverlayService.dismissForActivation()
             if (!adb.isLocalConnection) adb.connect("127.0.0.1", port, 5000).getOrThrow()
             startManagerService()
         } finally {
@@ -458,7 +457,8 @@ internal class ShizukuController(
         check(uid == app.uid) { "应用身份已变化，请刷新列表" }
         val service = IShizukuService.Stub.asInterface(binder)
         service.updateFlagsForUid(uid, MASK_PERMISSION, decision.flags)
-        check(service.getFlagsForUid(uid, MASK_PERMISSION) == decision.flags) { "授权决定未生效" }
+        val actual = service.getFlagsForUid(uid, MASK_PERMISSION)
+        check(actual == decision.flags) { "授权决定未生效（期望=${decision.flags}，实际=$actual）" }
     }
 
     private val wirelessLock = Mutex()
@@ -468,15 +468,35 @@ internal class ShizukuController(
 
     suspend fun startAfterPairing(pairingPort: Int, onConnectPort: (Int) -> Unit = {}): String {
         if (adb.isLocalConnection) return startManagerService()
-        repeat(3) { attempt ->
-            val endpoint = findLocalAdbEndpoint(context, pairing = false, excludedPort = pairingPort)
+        val stalePorts = mutableSetOf<Int>()
+        if (pairingPort in 1..65535) stalePorts += pairingPort
+        var lastError: Throwable? = null
+        // 配对完成后 adbd 可能会立即更换无线调试连接端口，mDNS 缓存可能短暂残留旧端口；
+        // 遇到 ConnectException 时排除该旧端口并短暂等待后重新扫描。
+        repeat(5) { attempt ->
+            if (attempt > 0) delay(900)
+            val endpoint = findLocalAdbEndpoint(context, pairing = false, excludedPorts = stalePorts)
+                ?: findLocalAdbEndpoint(context, pairing = false, excludedPort = pairingPort)
             if (endpoint != null) {
                 onConnectPort(endpoint.port)
-                return startWireless(endpoint.port, endpoint.host)
+                try {
+                    return startWireless(endpoint.port, endpoint.host)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastError = e
+                    val isConnRefused = e is ConnectException || e.cause is ConnectException
+                    if (isConnRefused) {
+                        Log.w(TAG, "startAfterPairing: port ${endpoint.port} refused connection (stale), retrying...")
+                        stalePorts += endpoint.port
+                    } else {
+                        throw e
+                    }
+                }
             }
-            if (attempt < 2) delay(900)
         }
-        error("未找到连接端口。请填写「无线调试」首页显示的连接端口，再点击启动。")
+        if (lastError != null) throw lastError!!
+        error("未找到连接端口。请确认「无线调试」已开启，或稍后点击重试。")
     }
 
     suspend fun exportRish(destination: android.net.Uri) = withContext(Dispatchers.IO) {
@@ -580,25 +600,42 @@ internal class ShizukuController(
         wirelessLock.withLock {
             if (!OmniShizukuProvider.externalSession && Shizuku.pingBinder()) return@withLock verifyExistingService()
             val command = managerStarterCommand()
-            try {
-                Log.i(TAG, "startWireless: connecting to $host:$port")
-                AdbClient(host, port, wirelessKey()).use { client ->
-                    client.connect()
-                    val output = ByteArrayOutputStream()
-                    client.shellCommand(command) { output.write(it) }
-                    checkStarterOutput(output.toString(Charsets.UTF_8.name()))
+            val hostsToTry = buildList {
+                add(LOCAL_HOST)
+                if (host.isNotBlank() && host != LOCAL_HOST) add(host)
+            }
+            var lastConnectError: ConnectException? = null
+            var connected = false
+            for ((index, targetHost) in hostsToTry.withIndex()) {
+                try {
+                    Log.i(TAG, "startWireless: connecting to $targetHost:$port")
+                    AdbClient(targetHost, port, wirelessKey()).use { client ->
+                        client.connect()
+                        val output = ByteArrayOutputStream()
+                        client.shellCommand(command) { output.write(it) }
+                        checkStarterOutput(output.toString(Charsets.UTF_8.name()))
+                    }
+                    connected = true
+                    break
+                } catch (e: ConnectException) {
+                    Log.w(TAG, "startWireless: connect failed on $targetHost:$port", e)
+                    lastConnectError = e
+                    if (index < hostsToTry.lastIndex) continue
+                } catch (e: SSLException) {
+                    Log.e(TAG, "startWireless: TLS failed on $targetHost:$port", e)
+                    throw IllegalStateException("无线调试未授权或密钥不匹配，请先完成无线配对（${e.message ?: e.javaClass.simpleName}）", e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.e(TAG, "startWireless: failed on $targetHost:$port", e)
+                    throw IllegalStateException("无线启动失败（${e.javaClass.simpleName}）：${e.message ?: "请检查无线调试状态"}", e)
                 }
-            } catch (e: ConnectException) {
-                Log.e(TAG, "startWireless: connect failed on $host:$port", e)
-                throw IllegalStateException("无法连接无线调试端口 $port，请确认「无线调试」已开启并核对首页端口", e)
-            } catch (e: SSLException) {
-                Log.e(TAG, "startWireless: TLS failed on $host:$port", e)
-                throw IllegalStateException("无线调试未授权或密钥不匹配，请先完成无线配对（${e.message ?: e.javaClass.simpleName}）", e)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.e(TAG, "startWireless: failed on $host:$port", e)
-                throw IllegalStateException("无线启动失败（${e.javaClass.simpleName}）：${e.message ?: "请检查无线调试状态"}", e)
+            }
+            if (!connected) {
+                throw IllegalStateException(
+                    "无法连接无线调试端口 $port，请确认「无线调试」已开启并核对首页端口",
+                    lastConnectError
+                )
             }
             awaitBinder(expectEmbedded = true).also {
                 if (status.value.uid == 2000) preferences.edit().putBoolean("restore_with_root", false).apply()
@@ -668,7 +705,7 @@ internal class ShizukuController(
     }
 
     private suspend fun awaitBinder(expectEmbedded: Boolean = false): String {
-        repeat(20) {
+        repeat(48) {
             if (Shizuku.pingBinder()) {
                 val external = OmniShizukuProvider.externalSession
                 if (expectEmbedded && external) {
@@ -696,7 +733,7 @@ internal class ShizukuController(
         }
         refresh()
         Log.w(TAG, "Starter command completed but embedded Shizuku did not publish its binder")
-        error("启动命令已发送，但内置 Shizuku 服务在 5 秒内未就绪。")
+        error("启动命令已发送，但内置 Shizuku 服务在 12 秒内未就绪。")
     }
 
     companion object {

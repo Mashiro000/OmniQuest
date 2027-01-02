@@ -21,7 +21,7 @@ enum class TopLevelCategory(
             SubNav("cleaner", "垃圾清理", Icons.Rounded.CleaningServices, group = "优化与清理"),
             SubNav("cleaner_tools", "清理工具", Icons.Rounded.Layers, group = "优化与清理"),
             SubNav("spacelens", "空间透镜", Icons.Rounded.DonutLarge, group = "优化与清理"),
-            SubNav("omniguard_hub", "后台守护", Icons.Rounded.Shield, group = "系统与性能"),
+            SubNav("omniguard_hub", "后台管理", Icons.Rounded.Shield, group = "系统与性能"),
             SubNav("accessibility", "无障碍管理", Icons.Rounded.AccessibilityNew, group = "系统与性能"),
             SubNav("qgo_hub", "游戏调校", Icons.Rounded.RocketLaunch, group = "系统与性能"),
             SubNav("apps", "应用管理", Icons.Rounded.Apps, group = "设备与应用"),

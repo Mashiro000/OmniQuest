@@ -4,7 +4,7 @@
     <string name="omnikey_open_home">打开 OmniQuest 主屏幕</string>
     <string name="omnikey_open_link">打开 OmniLink</string>
     <string name="omnikey_open_boost">打开 OmniBoost</string>
-    <string name="omnikey_open_guard">打开后台守护</string>
+    <string name="omnikey_open_guard">打开后台管理</string>
     <string name="omnikey_open_cleaner">打开空间清理</string>
     <string name="omnikey_open_space_lens">打开空间透镜</string>
     <string name="omnikey_clean_background">一键清理后台</string>

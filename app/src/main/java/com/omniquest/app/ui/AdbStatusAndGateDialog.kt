@@ -348,7 +348,14 @@ internal fun AdbConnectGuardDialog(
                         "ADB 已连接（$host:$port）"
                     }
                 }.onFailure { err ->
-                    statusMessage = err.message ?: "ADB 连接或授权未完成"
+                    val raw = err.message.orEmpty()
+                    statusMessage = if (raw.contains("ECONNREFUSED", ignoreCase = true) ||
+                        raw.contains("Connection refused", ignoreCase = true)
+                    ) {
+                        "头显本机 $port 端口未开启（重启头显后会自动关闭）。请改用「Shizuku 无线调试配对」免电脑激活，或连接电脑用 Omni 小帮手开启。"
+                    } else {
+                        raw.ifBlank { "ADB 连接或授权未完成" }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

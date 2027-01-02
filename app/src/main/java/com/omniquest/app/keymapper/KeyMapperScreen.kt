@@ -737,25 +737,6 @@ private fun QuickTemplatesTab(
                     ),
                     keyBehavior = defaultBehavior
                 )
-            ),
-            QuickTemplateItem(
-                title = "组合键 音量+ & 音量- → 切换性能监控 HUD",
-                subtitle = "随时显示或隐藏悬浮帧率、温度与电量监控",
-                icon = Icons.Rounded.MonitorHeart,
-                rule = KeyMappingRule(
-                    name = "性能监控 HUD",
-                    sceneId = activeSceneId,
-                    triggerType = KeyTriggerType.COMBO,
-                    triggerKeyCodes = listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN),
-                    actions = listOf(
-                        KeyActionSpec(
-                            actionType = KeyActionType.OMNI_FEATURE,
-                            textOrUrl = "toggle_perf_hud",
-                            targetAppLabel = "切换性能监控 HUD"
-                        )
-                    ),
-                    keyBehavior = defaultBehavior
-                )
             )
         )
     }

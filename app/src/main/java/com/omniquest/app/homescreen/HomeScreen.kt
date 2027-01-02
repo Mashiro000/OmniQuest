@@ -131,7 +131,10 @@ import com.omniquest.app.homescreen.HomeMenuOption.*
 import dev.questui.QuestOrnamentToolbar
 import dev.questui.QuestSlider
 import dev.chrisbanes.haze.hazeSource
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -301,7 +304,7 @@ private fun Bitmap.fullLegacyIcon(): ImageBitmap {
     return output.asImageBitmap()
 }
 
-private data class HomeIconArtwork(
+internal data class HomeIconArtwork(
     val image: ImageBitmap,
     val layers: AppIconLayers? = null,
     val fallbackInitial: ImageBitmap? = null,
@@ -625,10 +628,22 @@ private enum class HomeFilter(val icon: Int) {
     TOOLS(0),
 }
 
+private data class PendingAppEntry(
+    val result: android.content.pm.ResolveInfo,
+    val packageName: String,
+    val activityName: String,
+    val label: String,
+    val immersive: Boolean,
+    val systemApp: Boolean,
+    val externalTool: Boolean,
+    val alternateLaunchers: List<android.content.pm.ResolveInfo>,
+)
+
 @Suppress("DEPRECATION")
-internal fun installedApps(context: Context, toolsOnly: Boolean = false): List<LaunchableApp> {
+private fun collectPendingApps(context: Context, toolsOnly: Boolean): List<PendingAppEntry> {
     val manager = context.packageManager
-    val entries = linkedMapOf<String, LaunchableApp>()
+    val seen = hashSetOf<String>()
+    val pending = ArrayList<PendingAppEntry>(64)
     val categories = if (toolsOnly) listOf(OMNI_TOOL_CATEGORY) else listOf(OMNI_TOOL_CATEGORY, QUEST_VR_CATEGORY, Intent.CATEGORY_LAUNCHER)
     val launchers = categories
         .associateWith { category ->
@@ -647,7 +662,7 @@ internal fun installedApps(context: Context, toolsOnly: Boolean = false): List<L
             val isAndroidSettings = info.packageName == ANDROID_SETTINGS_PACKAGE
             // Its launcher Activity is private on Horizon OS. The app-info intent is public.
             if ((!info.exported && !isAndroidSettings) || !info.enabled || !info.applicationInfo.enabled ||
-                info.packageName in shellPackages || info.packageName in entries) continue
+                info.packageName in shellPackages || !seen.add(info.packageName)) continue
             val rawAppLabel = runCatching { manager.getApplicationLabel(info.applicationInfo).toString().trim() }
                 .getOrNull().orEmpty()
             val rawActivityLabel = runCatching { result.loadLabel(manager).toString().trim() }
@@ -671,26 +686,87 @@ internal fun installedApps(context: Context, toolsOnly: Boolean = false): List<L
             } else applicationLabel
             val systemApp = info.packageName in horizonUtilities ||
                 (info.applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-            val artwork = loadBundledStoreArtwork(context, info.packageName)
-                ?: if (immersive && !systemApp) loadPublicStoreCover(context, info.packageName) else null
             val alternateLaunchers = launchersByPackage[info.packageName].orEmpty().filter { it !== result }
-            val resolvedArtwork = artwork ?: loadHomeArtwork(result, manager, label, immersive, systemApp, alternateLaunchers) {
-                loadPublicStoreCover(context, info.packageName)
-            }
-            entries[info.packageName] = LaunchableApp(
-                label,
-                resolvedArtwork.image,
-                resolvedArtwork.layers,
-                ComponentName(info.packageName, info.name),
-                immersive,
-                systemApp,
-                resolvedArtwork.fallbackInitial,
-                isExternalTool = externalTool,
+            pending += PendingAppEntry(
+                result = result,
+                packageName = info.packageName,
+                activityName = info.name,
+                label = label,
+                immersive = immersive,
+                systemApp = systemApp,
+                externalTool = externalTool,
+                alternateLaunchers = alternateLaunchers,
             )
         }
     }
+    return pending
+}
+
+private fun resolvePendingApp(
+    context: Context,
+    manager: PackageManager,
+    entry: PendingAppEntry,
+    versionMap: Map<String, String>,
+): LaunchableApp {
+    val pkg = entry.packageName
+    val fingerprint = "${versionMap[pkg] ?: "0"}_${if (entry.immersive) 1 else 0}_${if (entry.systemApp) 1 else 0}_${entry.label.take(2)}"
+    val cached = HomeIconDiskCache.get(context, pkg, fingerprint)
+    val resolvedArtwork = if (cached != null) {
+        cached
+    } else {
+        val artwork = loadBundledStoreArtwork(context, pkg)
+            ?: if (entry.immersive && !entry.systemApp) loadPublicStoreCover(context, pkg) else null
+        (artwork ?: loadHomeArtwork(
+            entry.result, manager, entry.label, entry.immersive, entry.systemApp, entry.alternateLaunchers
+        ) {
+            loadPublicStoreCover(context, pkg)
+        }).also { HomeIconDiskCache.put(context, pkg, fingerprint, it) }
+    }
+    return LaunchableApp(
+        entry.label,
+        resolvedArtwork.image,
+        resolvedArtwork.layers,
+        ComponentName(pkg, entry.activityName),
+        entry.immersive,
+        entry.systemApp,
+        resolvedArtwork.fallbackInitial,
+        isExternalTool = entry.externalTool,
+    )
+}
+
+@Suppress("DEPRECATION")
+private fun buildPackageVersionMap(manager: PackageManager): Map<String, String> = runCatching {
+    manager.getInstalledPackages(0).associate { pi ->
+        val ver = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
+        pi.packageName to "${pi.lastUpdateTime}_$ver"
+    }
+}.getOrDefault(emptyMap())
+
+internal suspend fun loadInstalledAppsFast(context: Context, toolsOnly: Boolean = false): List<LaunchableApp> =
+    withContext(Dispatchers.IO) {
+        val manager = context.packageManager
+        val pending = collectPendingApps(context, toolsOnly)
+        if (pending.isEmpty()) return@withContext emptyList()
+        val versionMap = buildPackageVersionMap(manager)
+        val pool = Dispatchers.IO.limitedParallelism(6)
+        val resolved = coroutineScope {
+            pending.map { entry ->
+                async(pool) { resolvePendingApp(context, manager, entry, versionMap) }
+            }.awaitAll()
+        }
+        val collator = Collator.getInstance()
+        resolved.sortedWith { a, b -> collator.compare(a.label, b.label) }
+    }
+
+@Suppress("DEPRECATION")
+internal fun installedApps(context: Context, toolsOnly: Boolean = false): List<LaunchableApp> {
+    val manager = context.packageManager
+    val pending = collectPendingApps(context, toolsOnly)
+    if (pending.isEmpty()) return emptyList()
+    val versionMap = buildPackageVersionMap(manager)
     val collator = Collator.getInstance()
-    return entries.values.sortedWith { a, b -> collator.compare(a.label, b.label) }
+    return pending.map { resolvePendingApp(context, manager, it, versionMap) }
+        .sortedWith { a, b -> collator.compare(a.label, b.label) }
 }
 
 @Composable
@@ -930,7 +1006,7 @@ internal fun HomeScreenContent(
     var openFolderAnchorBounds by remember { mutableStateOf<ComposeRect?>(null) }
     var folderGridTopInWindow by remember { mutableStateOf<Float?>(null) }
     var draggedItem by remember { mutableStateOf<HomeGridItem?>(null) }
-    var dragPointerWindow by remember { mutableStateOf(Offset.Zero) }
+    val dragPointerWindowState = remember { mutableStateOf(Offset.Zero) }
     var mergeCandidateId by remember { mutableStateOf<String?>(null) }
     var mergeReadyId by remember { mutableStateOf<String?>(null) }
     var swapCandidateId by remember { mutableStateOf<String?>(null) }
@@ -1008,16 +1084,21 @@ internal fun HomeScreenContent(
         }
     }
 
-    val editFloatTransition = rememberInfiniteTransition(label = "EditFloat")
-    val editPhase by editFloatTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "EditFloatPhase",
-    )
+    // 仅在编辑模式运行无限动画，且以 State<Float> 透传至 graphicsLayer 读取，避免每帧触发整树重组
+    val editPhaseState: State<Float> = if (editMode) {
+        val editFloatTransition = rememberInfiniteTransition(label = "EditFloat")
+        editFloatTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "EditFloatPhase",
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
 
     val folderBackdropProgress by animateFloatAsState(
         targetValue = if (openFolder != null) 1f else 0f,
@@ -1455,7 +1536,7 @@ internal fun HomeScreenContent(
         // - 拖 App 盖到目标图标本体（< iconPx * 0.68f）时，立即锁定合并候选并清空换位候选，目标绝不躲避；
         // - 只有停留在图标本体外沿缝隙区（>= iconPx * 0.68f）并短暂停顿（260ms）才触发换位重排。
         val handleDragMove: (HomeGridItem, Offset) -> Unit = { dragging, pointerWin ->
-            dragPointerWindow = pointerWin
+            dragPointerWindowState.value = pointerWin
             if (pager.isScrollInProgress) {
                 mergeCandidateId = null
                 swapCandidateId = null
@@ -1549,7 +1630,7 @@ internal fun HomeScreenContent(
                     if (slot >= 0) {
                         val nextSlot = pageItems.size
                         val nearVacancy = nextSlot < 13 &&
-                            (dragPointerWindow + dragGrabOffset - desktopSlotCenter(nextSlot)).getDistance() <=
+                            (dragPointerWindowState.value + dragGrabOffset - desktopSlotCenter(nextSlot)).getDistance() <=
                             minOf(iconPx * 0.65f, cellPx / 2f)
                         val landingSlot = if (canReorderDesktop && nearVacancy && slot < pageItems.lastIndex) {
                             HomeLayoutStore.reorder(context, displayedFilter.name, currentItems, dragging.id, pageItems.last().id)
@@ -1582,18 +1663,24 @@ internal fun HomeScreenContent(
             onDragEndRef.value = handleDragEnd
         }
 
-        // 拖动图标至屏幕左右（或纵向分页上下）边缘时自动跨页翻页
+        // 拖动图标至屏幕左右（或纵向分页上下）边缘时自动跨页翻页（使用 derivedStateOf，仅进出边缘区域时触发状态变更）
         val rootWPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val rootHPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val edgeZonePx = with(density) { 88.dp.toPx() }.coerceAtMost((if (verticalPaging) rootHPx else rootWPx) * 0.18f)
-        val dragLocalPos = dragPointerWindow - rootOffsetInWindow
-        val edgeTurnDir = when {
-            draggedItem == null || openFolder != null || pages.size <= 1 -> 0
-            verticalPaging && dragLocalPos.y <= edgeZonePx && pager.currentPage > 0 -> -1
-            verticalPaging && dragLocalPos.y >= rootHPx - edgeZonePx && pager.currentPage < pages.lastIndex -> 1
-            !verticalPaging && dragLocalPos.x <= edgeZonePx && pager.currentPage > 0 -> -1
-            !verticalPaging && dragLocalPos.x >= rootWPx - edgeZonePx && pager.currentPage < pages.lastIndex -> 1
-            else -> 0
+        val edgeTurnDir by remember(verticalPaging, rootWPx, rootHPx, edgeZonePx, pages.size, openFolder) {
+            derivedStateOf {
+                if (draggedItem == null || openFolder != null || pages.size <= 1) 0
+                else {
+                    val dragLocalPos = dragPointerWindowState.value - rootOffsetInWindow
+                    when {
+                        verticalPaging && dragLocalPos.y <= edgeZonePx && pager.currentPage > 0 -> -1
+                        verticalPaging && dragLocalPos.y >= rootHPx - edgeZonePx && pager.currentPage < pages.lastIndex -> 1
+                        !verticalPaging && dragLocalPos.x <= edgeZonePx && pager.currentPage > 0 -> -1
+                        !verticalPaging && dragLocalPos.x >= rootWPx - edgeZonePx && pager.currentPage < pages.lastIndex -> 1
+                        else -> 0
+                    }
+                }
+            }
         }
         LaunchedEffect(edgeTurnDir, draggedItem?.id, pages.size) {
             if (edgeTurnDir == 0 || draggedItem == null) return@LaunchedEffect
@@ -1712,38 +1799,12 @@ internal fun HomeScreenContent(
                             val slotTargetX = gridDx * cellPx
                             val slotTargetY = rowIndex * rowHeightPx
                             key(item.id) {
-                                val tileBounds = itemWindowBounds[item.id]
-                                val repulseTarget = remember(
-                                    draggedItem?.id,
-                                    dragPointerWindow,
-                                    mergeCandidateId,
-                                    mergeReadyId,
-                                    tileBounds,
-                                    cellPx,
-                                    iconPx,
-                                ) {
-                                    val dragging = draggedItem
-                                    if (dragging == null ||
-                                        dragging.id == item.id ||
-                                        mergeCandidateId == item.id ||
-                                        mergeReadyId == item.id ||
-                                        tileBounds == null
-                                    ) {
-                                        Offset.Zero
-                                    } else {
-                                        val delta = tileBounds.center - dragPointerWindow
-                                        val dist = delta.getDistance()
-                                        val radius = cellPx * 2.45f
-                                        if (dist > 1f && dist < radius) {
-                                            val norm = (1f - dist / radius).coerceIn(0f, 1f)
-                                            // 柔和但清晰可见的径向让位曲线：覆盖周围一圈及斜对角邻居
-                                            val strength = norm * (1.35f - 0.35f * norm)
-                                            val maxPush = with(density) { 24.dp.toPx() }
-                                            (delta / dist) * (maxPush * strength)
-                                        } else Offset.Zero
-                                    }
-                                }
                                 val tileSlotIndex = idx
+                                val isRepulseEligible = draggedItem != null &&
+                                    draggedItem?.id != item.id &&
+                                    mergeCandidateId != item.id &&
+                                    mergeReadyId != item.id &&
+                                    page == pager.currentPage
                                 HomeGridItemTile(
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
@@ -1756,6 +1817,7 @@ internal fun HomeScreenContent(
                                     slotTargetX = slotTargetX,
                                     slotTargetY = slotTargetY,
                                     cell = cell,
+                                    cellPx = cellPx,
                                     rowHeight = rowHeight,
                                     iconSize = iconSize,
                                     labelGap = labelGap,
@@ -1768,12 +1830,13 @@ internal fun HomeScreenContent(
                                     editMode = editMode,
                                     interactionEnabled = !isFolderBackdropActive && returningIcon?.folderDrop == null,
                                     dragEnabled = !layoutLocked,
-                                    editPhase = editPhase,
+                                    editPhaseState = editPhaseState,
                                     isDraggedSource = draggedItem?.id == item.id || returningIcon?.item?.id == item.id,
                                     isMergeTarget = mergeReadyId == item.id,
                                     folderDrop = returningIcon?.folderDrop?.takeIf { it.target.id == item.id },
                                     isOpenFolderSource = openFolder?.id == item.id,
-                                    repulseTarget = repulseTarget,
+                                    isRepulseEligible = isRepulseEligible,
+                                    dragPointerWindowState = dragPointerWindowState,
                                     hoveredIconState = hoveredIconState,
                                     isScrolling = { pager.isScrollInProgress },
                                     isCurrentPage = { page == pager.currentPage },
@@ -1808,7 +1871,7 @@ internal fun HomeScreenContent(
                                         hoveredIconState.value = null
                                         returningIcon = null
                                         draggedItem = item
-                                        dragPointerWindow = startWinPos
+                                        dragPointerWindowState.value = startWinPos
                                         dragGrabOffset = iconCenter - startWinPos
                                         mergeCandidateId = null
                                         mergeReadyId = null
@@ -1907,13 +1970,17 @@ internal fun HomeScreenContent(
                             }
                     }
                 }
+                // 仅在存在 Haze 采样目标（应用操作浮层）时才挂载 hazeSource，避免翻页/拖动时每帧额外离屏捕获
+                val effectivePagerModifier = if (actionMenuApp != null) {
+                    pagerModifier.hazeSource(homeHazeState)
+                } else pagerModifier
                 key(verticalPaging) {
                     if (verticalPaging) {
                         VerticalPager(
                             state = pager,
                             userScrollEnabled = draggedItem == null && returningIcon == null && openFolder == null,
                             beyondViewportPageCount = 1,
-                            modifier = pagerModifier.hazeSource(homeHazeState),
+                            modifier = effectivePagerModifier,
                             pageSpacing = -verticalOverlap, pageContent = pageContent,
                         )
                     } else {
@@ -1921,7 +1988,7 @@ internal fun HomeScreenContent(
                             state = pager,
                             userScrollEnabled = draggedItem == null && returningIcon == null && openFolder == null,
                             beyondViewportPageCount = 1,
-                            modifier = pagerModifier.hazeSource(homeHazeState),
+                            modifier = effectivePagerModifier,
                             pageSpacing = cell * (-pageOverlap / 100f), pageContent = pageContent,
                         )
                     }
@@ -2189,7 +2256,7 @@ internal fun HomeScreenContent(
                     useInitialFallback = useInitialFallback,
                     mergeReady = mergeReadyId != null,
                     rebound = settings[DRAG_REBOUND] / 100f,
-                    centerInRoot = { dragPointerWindow + dragGrabOffset - rootOffsetInWindow },
+                    centerInRoot = { dragPointerWindowState.value + dragGrabOffset - rootOffsetInWindow },
                     landingCenterInRoot = landing?.let {
                         val drop = it.folderDrop
                         val center = itemWindowBounds[drop?.target?.id ?: it.item.id]?.center
@@ -2264,7 +2331,7 @@ internal fun HomeScreenContent(
                 editMode = true
                 returningIcon = null
                 draggedItem = HomeGridItem.App(app)
-                dragPointerWindow = rootOffsetInWindow + pointer
+                dragPointerWindowState.value = rootOffsetInWindow + pointer
                 dragGrabOffset = grabOffset
                 mergeCandidateId = null
                 mergeReadyId = null
@@ -2418,6 +2485,7 @@ private fun HomeGridItemTile(
     slotTargetX: Float,
     slotTargetY: Float,
     cell: Dp,
+    cellPx: Float,
     rowHeight: Dp,
     iconSize: Dp,
     labelGap: Dp,
@@ -2430,12 +2498,13 @@ private fun HomeGridItemTile(
     editMode: Boolean,
     interactionEnabled: Boolean,
     dragEnabled: Boolean,
-    editPhase: Float,
+    editPhaseState: State<Float>,
     isDraggedSource: Boolean,
     isMergeTarget: Boolean,
     folderDrop: HomeFolderDrop?,
     isOpenFolderSource: Boolean,
-    repulseTarget: Offset,
+    isRepulseEligible: Boolean,
+    dragPointerWindowState: State<Offset>,
     hoveredIconState: State<ComponentName?>,
     isScrolling: () -> Boolean,
     isCurrentPage: () -> Boolean,
@@ -2529,17 +2598,74 @@ private fun HomeGridItemTile(
         }
     }
 
-    // 拖动时邻居径向斥力弹簧偏移
-    val repulseX by animateFloatAsState(
-        targetValue = repulseTarget.x,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 340f),
-        label = "TileRepulseX",
-    )
-    val repulseY by animateFloatAsState(
-        targetValue = repulseTarget.y,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 340f),
-        label = "TileRepulseY",
-    )
+    // 拖动时邻居径向斥力弹簧偏移（与原 spring(0.72f, 340f) 同参数按帧积分，不取消动画且渲染层直读 0 重组）
+    val repulseOffsetState = remember { mutableStateOf(Offset.Zero) }
+    val repulseVelocityRef = remember { FloatArray(2) }
+    val maxPushPx = with(density) { 24.dp.toPx() }
+    LaunchedEffect(isRepulseEligible, cellPx) {
+        val stiffness = 340f
+        val damping = 2f * 0.72f * kotlin.math.sqrt(stiffness)
+        val radius = cellPx * 2.45f
+        var x = repulseOffsetState.value.x
+        var y = repulseOffsetState.value.y
+        var vx = repulseVelocityRef[0]
+        var vy = repulseVelocityRef[1]
+        if (!isRepulseEligible && kotlin.math.abs(x) < 0.1f && kotlin.math.abs(y) < 0.1f &&
+            kotlin.math.abs(vx) < 0.5f && kotlin.math.abs(vy) < 0.5f
+        ) {
+            if (repulseOffsetState.value != Offset.Zero) repulseOffsetState.value = Offset.Zero
+            return@LaunchedEffect
+        }
+        var lastFrameNs = 0L
+        while (true) {
+            val frameNs = withFrameNanos { it }
+            val dt = if (lastFrameNs == 0L) 1f / 72f else ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+            lastFrameNs = frameNs
+
+            val target = if (!isRepulseEligible) {
+                Offset.Zero
+            } else {
+                val pointerWin = dragPointerWindowState.value
+                val bounds = slotCoordsRef[0]?.takeIf { it.isAttached }?.let { computeStableIconRect(it) }
+                if (bounds == null) {
+                    Offset.Zero
+                } else {
+                    val delta = bounds.center - pointerWin
+                    val dist = delta.getDistance()
+                    if (dist > 1f && dist < radius) {
+                        val norm = (1f - dist / radius).coerceIn(0f, 1f)
+                        // 柔和但清晰可见的径向让位曲线：覆盖周围一圈及斜对角邻居
+                        val strength = norm * (1.35f - 0.35f * norm)
+                        (delta / dist) * (maxPushPx * strength)
+                    } else Offset.Zero
+                }
+            }
+
+            // 半隐式欧拉分步（2 子步）保证高刚度弹簧在 72/90Hz 下绝对稳定
+            val subDt = dt * 0.5f
+            repeat(2) {
+                val ax = stiffness * (target.x - x) - damping * vx
+                val ay = stiffness * (target.y - y) - damping * vy
+                vx += ax * subDt
+                vy += ay * subDt
+                x += vx * subDt
+                y += vy * subDt
+            }
+            repulseVelocityRef[0] = vx
+            repulseVelocityRef[1] = vy
+
+            if (!isRepulseEligible &&
+                kotlin.math.abs(x) < 0.25f && kotlin.math.abs(y) < 0.25f &&
+                kotlin.math.abs(vx) < 1f && kotlin.math.abs(vy) < 1f
+            ) {
+                repulseVelocityRef[0] = 0f
+                repulseVelocityRef[1] = 0f
+                repulseOffsetState.value = Offset.Zero
+                break
+            }
+            repulseOffsetState.value = Offset(x, y)
+        }
+    }
     // 合并预备态：目标图标周围浮现 1.18x 磨砂玻璃底座
     val mergeProgress by animateFloatAsState(
         targetValue = if (isMergeTarget) 1f else 0f,
@@ -2547,16 +2673,10 @@ private fun HomeGridItemTile(
         label = "TileMergeProgress",
     )
 
-    // 编辑模式下相位错开的轻柔空间悬浮微摆（克制平稳）
+    // 编辑模式下相位错开的轻柔空间悬浮微摆参数（实际读取下沉至 graphicsLayer，0 重组）
     val phaseOffset = remember(item.id) { (item.id.hashCode() and 0xFF) * 0.09f }
     val floatAmpPx = with(density) { 2.6.dp.toPx() }
-    val editFloatY = if (editMode && !isDraggedSource && !isMergeTarget && folderDrop == null) {
-        sin(editPhase + phaseOffset) * floatAmpPx
-    } else 0f
-    val editTiltDeg = if (editMode && !isDraggedSource && !isMergeTarget && folderDrop == null) {
-        // Use integer harmonic (1x) of editPhase so wrap 2π -> 0 is 100% seamless with no jump/reset.
-        cos(editPhase + phaseOffset * 1.7f) * 1.35f
-    } else 0f
+    val shouldFloat = editMode && !isDraggedSource && !isMergeTarget && folderDrop == null
 
     val canUninstall = appItem != null &&
         !appItem.app.isSystem &&
@@ -2588,8 +2708,20 @@ private fun HomeGridItemTile(
             scaleY = visuals.scale
             val slotGlideX = glideX.value - slotTargetX
             val slotGlideY = glideY.value - slotTargetY
-            translationX = visuals.tx + repulseX + slotGlideX
-            translationY = visuals.ty + repulseY + slotGlideY + editFloatY
+            val editFloatY: Float
+            val editTiltDeg: Float
+            if (shouldFloat) {
+                val phase = editPhaseState.value
+                editFloatY = sin(phase + phaseOffset) * floatAmpPx
+                // Use integer harmonic (1x) of editPhase so wrap 2π -> 0 is 100% seamless with no jump/reset.
+                editTiltDeg = cos(phase + phaseOffset * 1.7f) * 1.35f
+            } else {
+                editFloatY = 0f
+                editTiltDeg = 0f
+            }
+            val repulse = repulseOffsetState.value
+            translationX = visuals.tx + repulse.x + slotGlideX
+            translationY = visuals.ty + repulse.y + slotGlideY + editFloatY
             rotationZ = editTiltDeg
             renderEffect = if (visuals.opacity > .01f && visuals.blurPx >= 1.5f) {
                 cachedBlur(visuals.blurPx)

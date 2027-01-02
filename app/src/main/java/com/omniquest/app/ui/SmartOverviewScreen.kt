@@ -154,10 +154,7 @@ fun SmartOverviewScreen(vm: OmniQuestViewModel) {
                             buildList {
                                 val memory = guard.memory.value
                                 if (memory.totalKb <= 0L || memory.availableKb <= 0L) add("内存读数不可用")
-                                val dynamic = guard.dynamicSnapshot.value
-                                if (!dynamic.probeSucceeded) {
-                                    add("后台状态受限：${dynamic.probeError ?: "无法确认保护状态"}")
-                                }
+                                if (!guard.isPrivilegedConnected) add("特权通道未连接")
                                 guard.refreshIssue.value?.let { add("后台状态不完整：$it") }
                             }
                             .also { issues ->
@@ -618,7 +615,7 @@ fun SmartOverviewScreen(vm: OmniQuestViewModel) {
                 if (includeGuard && (!guardReady || startups.isNotEmpty() || unmanaged.isNotEmpty() || guards.isNotEmpty() || single == GUARD)) {
                     val guardSelectedCount = (if (guardReady) disable.size + enroll.size + selectedGuards.size else 0)
                     SmartCareSectionCard(
-                        title = "后台守护与自启管控",
+                        title = "后台管理与自启管控",
                         subtitle = if (single == GUARD) "当前备战状态：$readiness" else "释放后台常驻内存并拦截非必要自启动",
                         badge = if (guardReady) "$guardSelectedCount 项已选" else "权限受限",
                         icon = Icons.Rounded.Shield,
@@ -628,9 +625,6 @@ fun SmartOverviewScreen(vm: OmniQuestViewModel) {
                             SmartCareNoticeStrip("后台保护状态未核实，当前为只读模式。")
                             CleanActionBtn("检查权限", primary = true) { showPlan = false; permissions = true }
                         } else {
-                            if (guardConfig.dryRunOnly) {
-                                SmartCareNoticeStrip("守护处于预览模式，纳管与休眠仅模拟；自启变更会实际执行。")
-                            }
                             if (startups.isNotEmpty()) {
                                 SmartCareExpandableGroup(
                                     title = "禁止非必要应用开机自启",
@@ -804,7 +798,7 @@ fun SmartOverviewScreen(vm: OmniQuestViewModel) {
             ScanFeatureHighlight(Icons.Rounded.CleaningServices, "空间清理", "清理缓存与残留") {
                 QuestNavState.navigate(TopLevelCategory.Overview, "cleaner")
             },
-            ScanFeatureHighlight(Icons.Rounded.Shield, "后台守护", "保护前台与释放内存") {
+            ScanFeatureHighlight(Icons.Rounded.Shield, "后台管理", "黑域式后台压制与释放内存") {
                 QuestNavState.navigate(TopLevelCategory.Overview, "omniguard_hub")
             },
             ScanFeatureHighlight(Icons.Rounded.PowerSettingsNew, "自启动", "管控开机启动项") {

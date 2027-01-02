@@ -688,7 +688,6 @@ internal fun KeyMapperLibraryTab(
                                 KeyActionType.MEDIA_PLAY_PAUSE,
                                 KeyActionType.GLOBAL_BACK,
                                 KeyActionType.GLOBAL_HOME,
-                                KeyActionType.TOGGLE_HUD,
                                 KeyActionType.PASTE_CLIPBOARD
                             ).forEach { act ->
                                 KmSelectablePill(label = act.label, selected = newActionType == act, accent = tokens.accentGreen, onClick = { newActionType = act })
@@ -885,7 +884,7 @@ internal fun KeyMapperLibraryTab(
                 item {
                     SectionCard(
                         title = "动作菜单",
-                        subtitle = "单键呼出悬浮动作菜单，再点选执行（如长按音量- 呼出截图 / 静音 / 性能 HUD）",
+                        subtitle = "单键呼出悬浮动作菜单，再点选执行（如长按音量- 呼出截图 / 静音 / 播放暂停）",
                         trailing = {
                             SpatialActionButton(
                                 text = "新建菜单",
@@ -977,8 +976,7 @@ internal fun KeyMapperLibraryTab(
                                     KeyActionType.TAKE_SCREENSHOT,
                                     KeyActionType.VOLUME_MUTE_TOGGLE,
                                     KeyActionType.MEDIA_PLAY_PAUSE,
-                                    KeyActionType.TOGGLE_HUD,
-                                    KeyActionType.GLOBAL_HOME,
+                                        KeyActionType.GLOBAL_HOME,
                                     KeyActionType.GLOBAL_BACK
                                 ).forEach { act ->
                                     SpatialActionButton(text = "+ ${act.label}", compact = true, onClick = {

@@ -483,10 +483,10 @@ fun QgoScreen(vm: OmniQuestViewModel, embedded: Boolean = false) {
                                 }
                             )
                             com.omniquest.app.ui.SpatialCategoryModuleCard(
-                                title = "性能浮窗 HUD",
-                                subtitle = "实时悬浮监控游戏帧率、帧耗时、CPU/GPU 负载与温控状态。",
+                                title = "帧率复盘与建议",
+                                subtitle = "记录单局游戏帧率、功耗与温控表现，提供针对性优化建议。",
                                 icon = QgoNavTab.HUD.icon,
-                                badge = "实时监控",
+                                badge = "性能复盘",
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     currentTab = QgoNavTab.HUD
@@ -631,7 +631,7 @@ fun QgoScreen(vm: OmniQuestViewModel, embedded: Boolean = false) {
                             val tabDesc = when (selectedTab) {
                                 QgoNavTab.PROFILES -> "管理全局预设、Horizon Home 画质与热门游戏推荐配置。"
                                 QgoNavTab.RECORDING -> "自定义系统录屏分辨率、帧率、码率与双眼录制参数。"
-                                QgoNavTab.HUD -> "配置游戏内悬浮性能监控浮窗及显示指标。"
+                                QgoNavTab.HUD -> "查看单局帧率与功耗复盘报告。"
                                 QgoNavTab.TOOLS -> "实时读取 Oculus 系统属性、通道状态与诊断工具。"
                                 QgoNavTab.SETTINGS -> "管理自动识别、启动前清后台联动与全局复位。"
                                 else -> ""
@@ -1662,13 +1662,6 @@ private fun QgoGameDetailScreen(
                     val linkedKmName = keyMapperCfg.scenes.firstOrNull { it.id == draft.linkedKeyMapperSceneId }?.name ?: "不联动"
                     val assignedFolders = config.folders.filter { packageName in it.packageNames }.joinToString("、") { it.name }.ifBlank { "未归类" }
                     VisionGroup("OmniQuest 协同联动") {
-                        VisionToggleRow(
-                            title = "启动游戏时自动显示性能浮窗 HUD",
-                            subtitle = "退出返回主界面后自动隐藏",
-                            checked = draft.autoShowHud,
-                            showDivider = true,
-                            onCheckedChange = { draft = draft.copy(autoShowHud = it) }
-                        )
                         VisionRow(
                             icon = Icons.Rounded.GraphicEq,
                             iconTint = VisionTokens.Green,

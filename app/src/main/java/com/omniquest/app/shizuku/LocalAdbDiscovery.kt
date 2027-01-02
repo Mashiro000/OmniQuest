@@ -179,10 +179,14 @@ internal fun observeLocalAdbEndpoint(context: Context, pairing: Boolean): Flow<L
 internal suspend fun findLocalAdbEndpoint(
     context: Context,
     pairing: Boolean,
-    excludedPort: Int? = null
+    excludedPort: Int? = null,
+    excludedPorts: Set<Int> = emptySet(),
 ): LocalAdbEndpoint? = withTimeoutOrNull(6_000) {
     observeLocalAdbEndpoint(context, pairing).firstOrNull { endpoint ->
-        endpoint != null && endpoint.port in 1..65535 && endpoint.port != excludedPort
+        endpoint != null &&
+            endpoint.port in 1..65535 &&
+            endpoint.port != excludedPort &&
+            endpoint.port !in excludedPorts
     }
 }
 

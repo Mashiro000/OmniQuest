@@ -108,7 +108,7 @@ class OmniContainer(private val appContext: Context) {
             if (shizuku.status.value.connected) shizuku.runShell(query).getOrNull()
             else commandGateway.runShell(query, "QGO_WINDOW", timeoutMs = 1500, localOnly = true).getOrNull()
         },
-        omniGuardCleaner = { targetPkg -> omniGuard.hibernateForLaunch(targetPkg) }
+        omniGuardCleaner = { targetPkg -> omniGuard.enforceForLaunch(targetPkg) }
     )
 
     val phoneCast: com.omniquest.app.phonecast.PhoneCastController =
@@ -208,7 +208,7 @@ class OmniContainer(private val appContext: Context) {
             OmniSeedData.seedIfEmpty(database, staticInfo.questModel)
             refreshTelemetryOnce()
         }
-        appScope.launch { shizuku.observeLocalAdbAutoStart() }
+        // 不在进程启动时后台自动连本地 ADB，所有 ADB 授权与激活仅由用户手动触发
         // Keep scheduled maintenance initialized even for a service-only process.
         appScope.launch { cleaner }
         appScope.launch {
@@ -328,5 +328,9 @@ class OmniQuestApplication : dev.izumi.appopsnext.AppOpsNextApplication() {
         if (selectedIme?.substringBefore('/') == packageName) {
             container.appScope.launch { dev.questui.QuestInputMethodService.warmUpChineseInput(applicationContext) }
         }
+        // 低优先级预热主屏幕应用目录与图标缓存，避免首次打开主屏幕时等待加载
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            com.omniquest.app.homescreen.HomeAppCatalog.start(applicationContext)
+        }, 350L)
     }
 }

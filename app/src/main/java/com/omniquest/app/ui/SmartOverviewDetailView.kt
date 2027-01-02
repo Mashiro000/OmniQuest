@@ -212,7 +212,7 @@ internal fun SmartOverviewDetailView(
 
         OptimizationModule.GUARD -> {
             val managed = guardApps.filter { it.isManaged && !it.isSystemApp }
-            val locked = guardApps.filter { it.isProtected || it.isSystemApp || it.isStaticVpn || it.isUserProtected }
+            val locked = guardApps.filter { it.isHardProtected || it.isSoftProtected || it.isDynamicProtected }
             val pending = recommendations.unmanaged
             val sleepers = recommendations.managed.map { it.packageName }.toSet()
             var tab by remember { mutableStateOf("suggested") }

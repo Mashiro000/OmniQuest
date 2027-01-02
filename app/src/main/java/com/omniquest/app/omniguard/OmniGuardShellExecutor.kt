@@ -1,9 +1,9 @@
 package com.omniquest.app.omniguard
 
 import android.content.Context
-import android.os.Process
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Process
 import com.omniquest.app.shizuku.ShizukuController
 import com.omniquest.app.webcast.QuestWebCast
 import com.omniquest.core.adb.QuestCommandGateway
@@ -12,18 +12,24 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
-internal data class ShellActionResult(
-    val outcome: GuardActionOutcome,
-    val detail: String
-)
-
+/**
+ * App 侧特权命令与独立探针执行器：
+ * - 各保护维度探针完全独立，单维度失败绝不作废整轮
+ * - 重型 dumpsys（audio / connectivity / media_projection）仅在强停前按需调用，并带 10 秒缓存
+ * - 可见窗口为空（沉浸 VR 游戏 / 主页）是完全合法状态
+ */
 internal class OmniGuardShellExecutor(
     private val context: Context,
     private val shizuku: ShizukuController,
     private val commandGateway: QuestCommandGateway
 ) {
     private val actionMutex = Mutex()
-    private val currentUserId: Int = Process.myUserHandle().hashCode().takeIf { it in 0..999 } ?: -1
+    val currentUserId: Int = Process.myUserHandle().hashCode().takeIf { it in 0..999 } ?: 0
+
+    @Volatile private var cachedAudio: ProbeResult = ProbeResult()
+    @Volatile private var cachedVpn: ProbeResult = ProbeResult()
+    @Volatile private var cachedProjection: ProbeResult = ProbeResult()
+    @Volatile private var cachedVisible: ProbeResult = ProbeResult()
 
     val isPrivilegedConnected: Boolean
         get() = shizuku.status.value.connected || commandGateway.isConnected
@@ -54,117 +60,171 @@ internal class OmniGuardShellExecutor(
         }
     }
 
-    suspend fun probeDynamicProtections(): DynamicProtectionSnapshot {
+    /**
+     * 按需探测动态保护状态：
+     * - visibleAlways=true 时刷新可见窗口（空集完全合法！）
+     * - includeHeavy=true 时按需调用 audio / connectivity / media_projection，且复用 10 秒缓存
+     */
+    suspend fun probeDynamicProtections(
+        includeHeavy: Boolean = false,
+        forceRefresh: Boolean = false
+    ): DynamicProtectionSnapshot {
         val now = System.currentTimeMillis()
         if (!isPrivilegedConnected) {
-            return DynamicProtectionSnapshot(probeSucceeded = false, sampledAtMs = now)
-        }
-        val visibleRes = runShell("dumpsys window visible-apps", timeoutMs = 4_000L)
-        val visiblePkgs = visibleRes.getOrNull()?.let { OmniGuardSafetyGuard.parseVisibleAppsOutput(it) }.orEmpty()
-
-        val vpnRes = runShell("dumpsys connectivity", timeoutMs = 4_000L)
-        val vpnUids = vpnRes.getOrNull()?.let { OmniGuardSafetyGuard.parseActiveVpnUids(it) }.orEmpty()
-        val uidLookups = vpnUids.map { uid -> runCatching { context.packageManager.getPackagesForUid(uid) } }
-        val activeVpnPkgs = uidLookups.flatMap { it.getOrNull()?.toList().orEmpty() }.toSet()
-
-        val mediaRes = runShell("dumpsys media_session", timeoutMs = 4_000L)
-        val playingPkgs = mediaRes.getOrNull()?.let { OmniGuardSafetyGuard.parsePlayingMediaPackages(it) }.orEmpty()
-        fun invalidDump(result: Result<String>): Boolean {
-            val output = result.getOrNull() ?: return true
-            return output.isBlank() || output.contains("Permission Denial", ignoreCase = true) ||
-                output.trimStart().startsWith("Can't find service")
-        }
-        val projection = runShell("dumpsys media_projection").getOrNull()?.let(::projectionOwners)
-        val audioUids = runShell("dumpsys audio").getOrNull()?.let(::playingAudioUids)
-        val audioOwners = audioUids.orEmpty().map { uid -> runCatching {
-            context.packageManager.getPackagesForUid(uid)?.toList()
-        }.getOrNull() }
-        val probeFailures = buildList {
-            if (projection == null) add("无法读取投屏状态")
-            if (audioUids == null || audioOwners.any { it.isNullOrEmpty() }) add("音频进程归属未知")
-            if (invalidDump(visibleRes) || visiblePkgs.isEmpty()) add("无法读取可见窗口")
-            if (invalidDump(vpnRes)) add("无法读取 VPN 状态")
-            if (vpnRes.isSuccess && uidLookups.any { it.getOrNull().isNullOrEmpty() }) add("无法解析 VPN 所属应用")
-            if (invalidDump(mediaRes)) add("无法读取音频播放状态")
+            return DynamicProtectionSnapshot(sampledAtMs = now)
         }
 
-        val castPkgs = buildSet {
-            addAll(projection.orEmpty())
-            if (QuestWebCast.state.value.running) {
-                add(context.packageName)
-            }
+        val visible = if (forceRefresh || now - cachedVisible.sampledAtMs > VISIBLE_TTL_MS) {
+            val res = runShell("dumpsys window visible-apps", timeoutMs = 3_500L).getOrNull()
+            OmniGuardSafetyGuard.parseVisibleAppsProbe(res).also { cachedVisible = it }
+        } else cachedVisible
+
+        if (!includeHeavy) {
+            return DynamicProtectionSnapshot(
+                visible = visible,
+                activeVpn = cachedVpn,
+                playingAudio = cachedAudio,
+                activeCastOrRecord = cachedProjection,
+                sampledAtMs = now
+            )
         }
+
+        val vpn = if (forceRefresh || now - cachedVpn.sampledAtMs > HEAVY_CACHE_TTL_MS) {
+            probeVpn(now).also { cachedVpn = it }
+        } else cachedVpn
+
+        val audio = if (forceRefresh || now - cachedAudio.sampledAtMs > HEAVY_CACHE_TTL_MS) {
+            probeAudio(now).also { cachedAudio = it }
+        } else cachedAudio
+
+        val projection = if (forceRefresh || now - cachedProjection.sampledAtMs > HEAVY_CACHE_TTL_MS) {
+            probeProjection(now).also { cachedProjection = it }
+        } else cachedProjection
 
         return DynamicProtectionSnapshot(
-            visiblePackages = visiblePkgs,
-            activeVpnPackages = activeVpnPkgs,
-            playingAudioPackages = playingPkgs + audioOwners.filterNotNull().flatten(),
-            activeCastOrRecordPackages = castPkgs,
-            probeSucceeded = probeFailures.isEmpty(),
-            sampledAtMs = now,
-            probeError = probeFailures.takeIf { it.isNotEmpty() }?.joinToString("；")
+            visible = visible,
+            activeVpn = vpn,
+            playingAudio = audio,
+            activeCastOrRecord = projection,
+            sampledAtMs = now
         )
     }
 
-    suspend fun queryAppIdle(packageName: String): Boolean? {
-        if (!OmniGuardSafetyGuard.isValidPackageName(packageName) || !isPrivilegedConnected) return null
-        val out = runShell("am get-inactive --user $currentUserId $packageName", timeoutMs = 3_000L).getOrNull()
-            ?: return null
-        return when {
-            out.contains("Idle=true", ignoreCase = true) -> true
-            out.contains("Idle=false", ignoreCase = true) -> false
-            else -> null
+    private suspend fun probeVpn(now: Long): ProbeResult {
+        val raw = runShell("dumpsys connectivity", timeoutMs = 3_500L).getOrNull()
+        if (raw.isNullOrBlank() || raw.contains("Permission Denial", true) || raw.trimStart().startsWith("Can't find service")) {
+            return ProbeResult(known = false, error = "无法读取 VPN 状态", sampledAtMs = now)
+        }
+        val uids = OmniGuardSafetyGuard.parseActiveVpnUids(raw)
+        val pkgs = uids.flatMap { uid ->
+            runCatching { context.packageManager.getPackagesForUid(uid)?.toList() }.getOrNull().orEmpty()
+        }.toSet()
+        return ProbeResult(known = true, packages = pkgs, sampledAtMs = now)
+    }
+
+    private suspend fun probeAudio(now: Long): ProbeResult {
+        val mediaRaw = runShell("dumpsys media_session", timeoutMs = 3_500L).getOrNull()
+        val mediaPkgs = mediaRaw?.let { OmniGuardSafetyGuard.parsePlayingMediaPackages(it) }.orEmpty()
+        val audioRaw = runShell("dumpsys audio", timeoutMs = 3_500L).getOrNull()
+        val parsed = OmniGuardSafetyGuard.parsePlayingAudioUids(audioRaw)
+        if (!parsed.known) {
+            return ProbeResult(known = false, packages = mediaPkgs, error = parsed.error ?: "音频状态未知", sampledAtMs = now)
+        }
+        val uidPkgs = parsed.uids.flatMap { uid ->
+            runCatching { context.packageManager.getPackagesForUid(uid)?.toList() }.getOrNull().orEmpty()
+        }.toSet()
+        return ProbeResult(known = true, packages = mediaPkgs + uidPkgs, sampledAtMs = now)
+    }
+
+    private suspend fun probeProjection(now: Long): ProbeResult {
+        val raw = runShell("dumpsys media_projection", timeoutMs = 3_500L).getOrNull()
+        val owners = OmniGuardSafetyGuard.parseProjectionOwners(raw)
+        val castPkgs = buildSet {
+            addAll(owners.orEmpty())
+            if (QuestWebCast.state.value.running) add(context.packageName)
+        }
+        return if (owners == null) {
+            ProbeResult(known = false, packages = castPkgs, error = "无法读取投屏状态", sampledAtMs = now)
+        } else {
+            ProbeResult(known = true, packages = castPkgs, sampledAtMs = now)
         }
     }
 
-    internal fun status(pkg: String): FreezeStatus? = runCatching {
+    internal fun freezeStatus(pkg: String): FreezeStatus? = runCatching {
         val info = context.packageManager.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS)
         FreezeStatus(info.flags and ApplicationInfo.FLAG_SUSPENDED != 0, !info.enabled)
     }.getOrNull()
 
-    suspend fun perform(pkg: String, action: String, systemPackage: Boolean, originals: Map<String, String>,
-                        rememberModes: (Map<String, String>) -> Unit, stillSafe: suspend () -> Boolean): ShellActionResult =
+    suspend fun withCommands(pkg: String, block: suspend (GuardCommands) -> GuardActionResult): GuardActionResult =
         actionMutex.withLock {
-            if (currentUserId < 0 || !isPrivilegedConnected || !OmniGuardSafetyGuard.isValidPackageName(pkg) ||
-                !OmniGuardSafetyGuard.supportsGuard(pkg, context.packageName, systemPackage)) {
-                return@withLock ShellActionResult(GuardActionOutcome.SKIPPED, "特权通道不可用或目标受保护")
+            if (!isPrivilegedConnected) {
+                return@withLock GuardActionResult(pkg, GuardOutcome.FAILED, "特权通道未连接")
             }
-            if (!stillSafe()) return@withLock ShellActionResult(GuardActionOutcome.SKIPPED, "实时保护复核未通过")
-            GuardCommands(pkg, currentUserId, { runShell(it) }, { status(pkg) }, stillSafe, originals, rememberModes).execute(action)
+            if (!OmniGuardSafetyGuard.isValidPackageName(pkg) ||
+                OmniGuardSafetyGuard.isHardProtectedCorePackage(pkg, context.packageName)
+            ) {
+                return@withLock GuardActionResult(pkg, GuardOutcome.FAILED, "目标受硬保护")
+            }
+            block(GuardCommands(pkg, currentUserId) { runShell(it) })
         }
 
+    suspend fun executeFreeze(pkg: String, freeze: Boolean): GuardActionResult = actionMutex.withLock {
+        if (!isPrivilegedConnected) {
+            return@withLock GuardActionResult(pkg, GuardOutcome.FAILED, "特权通道未连接")
+        }
+        if (!OmniGuardSafetyGuard.isValidPackageName(pkg) ||
+            OmniGuardSafetyGuard.isHardProtectedCorePackage(pkg, context.packageName)
+        ) {
+            return@withLock GuardActionResult(pkg, GuardOutcome.FAILED, "目标受硬保护")
+        }
+        val cmd = AppFreezeCommands(pkg, currentUserId, { runShell(it) }, { freezeStatus(pkg) })
+        if (freeze) cmd.freeze() else cmd.unfreeze()
+    }
+
     suspend fun inspectAppDetail(packageName: String): GuardAppLiveDetail {
-        val frozen = status(packageName)?.frozen == true
+        val frozen = freezeStatus(packageName)?.frozen == true
         if (!OmniGuardSafetyGuard.isValidPackageName(packageName) || !isPrivilegedConnected) {
             return GuardAppLiveDetail(packageName = packageName, isFrozen = frozen)
         }
-        val idle = queryAppIdle(packageName)
-        val appOpsOut = runShell("cmd appops get --user $currentUserId $packageName RUN_ANY_IN_BACKGROUND", timeoutMs = 3_000L)
-            .getOrNull().orEmpty()
-        val mode = appOpMode(appOpsOut, "RUN_ANY_IN_BACKGROUND")
-        val bgRestricted = mode?.let { it == "ignore" || it == "deny" }
-        val bootMode = runShell("cmd appops get --user $currentUserId $packageName BOOT_COMPLETED")
-            .getOrNull()?.let { appOpMode(it, "BOOT_COMPLETED") }
-        val bucket = runShell("am get-standby-bucket --user $currentUserId $packageName")
+        val target = "--user $currentUserId $packageName"
+        val idle = runShell("am get-inactive $target", 3_000L).getOrNull()?.let { out ->
+            when {
+                out.contains("Idle=true", ignoreCase = true) -> true
+                out.contains("Idle=false", ignoreCase = true) -> false
+                else -> null
+            }
+        }
+        val runInBg = runShell("cmd appops get $target RUN_IN_BACKGROUND", 3_000L)
+            .getOrNull()?.let { appOpMode(it, "RUN_IN_BACKGROUND") }
+        val runAnyInBg = runShell("cmd appops get $target RUN_ANY_IN_BACKGROUND", 3_000L)
+            .getOrNull()?.let { appOpMode(it, "RUN_ANY_IN_BACKGROUND") }
+        val bucket = runShell("am get-standby-bucket $target", 3_000L)
             .getOrNull()?.let(::standbyName)
-        val services = runShell("dumpsys activity services $packageName").getOrNull()
+        val services = runShell("dumpsys activity services $packageName", 3_000L).getOrNull()
             ?.takeIf { it.contains("ACTIVITY MANAGER SERVICES") }?.lineSequence()
             ?.filter { it.contains("* ServiceRecord{") && it.contains("$packageName/") }?.distinct()?.count()
         val uid = runCatching { context.packageManager.getApplicationInfo(packageName, 0).uid }.getOrNull()
-        val wakeLocks = runShell("dumpsys power").getOrNull()?.substringAfter("Wake Locks: " , "")
+        val wakeLocks = runShell("dumpsys power", 3_000L).getOrNull()?.substringAfter("Wake Locks: ", "")
             ?.takeIf { it.isNotBlank() && uid != null }?.substringBefore("\n\n")
             ?.lineSequence()?.any { Regex("""\buid=$uid\b""").containsMatchIn(it) }
-        val memOut = runShell("dumpsys meminfo $packageName", timeoutMs = 4_000L).getOrNull().orEmpty()
-        val pssKb = OmniGuardSafetyGuard.parseTotalPssKb(memOut)
+        val pssKb = runShell("dumpsys meminfo $packageName", 4_000L).getOrNull()
+            ?.let { OmniGuardSafetyGuard.parseTotalPssKb(it) }
         return GuardAppLiveDetail(
             packageName = packageName,
             pssKb = pssKb,
-            bootMode = bootMode, standbyBucket = bucket, backgroundMode = mode,
-            serviceCount = services, holdsWakeLock = wakeLocks,
+            serviceCount = services,
+            holdsWakeLock = wakeLocks,
+            standbyBucket = bucket,
+            runInBackgroundMode = runInBg,
+            runAnyInBackgroundMode = runAnyInBg,
             isIdle = idle,
-            bgRestricted = bgRestricted,
             isFrozen = frozen,
             sampledAtMs = System.currentTimeMillis()
         )
+    }
+
+    companion object {
+        private const val HEAVY_CACHE_TTL_MS = 10_000L
+        private const val VISIBLE_TTL_MS = 5_000L
     }
 }

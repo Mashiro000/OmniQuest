@@ -29,13 +29,15 @@ class OmniQuestInputMethodService : QuestInputMethodService() {
     }
 
     private fun fitPanel(win: android.view.Window) {
-        if (android.os.Build.VERSION.SDK_INT < 30) return
         if (!isInputViewShown) return
-        val bounds = win.windowManager.currentWindowMetrics.bounds
-        if (bounds.width() > 0 && bounds.height() > 0) {
-            win.setGravity(android.view.Gravity.TOP or android.view.Gravity.START)
-            win.setLayout(bounds.width(), bounds.height())
-        }
+        val density = resources.displayMetrics.density
+        val minW = (624 * density).roundToInt()
+        val minH = (284 * density).roundToInt()
+        val bounds = if (android.os.Build.VERSION.SDK_INT >= 30) win.windowManager.currentWindowMetrics.bounds else null
+        val targetW = maxOf(bounds?.width() ?: 0, minW)
+        val targetH = maxOf(bounds?.height() ?: 0, minH)
+        win.setGravity(android.view.Gravity.TOP or android.view.Gravity.START)
+        win.setLayout(targetW, targetH)
     }
 
     override fun onWindowShown() {

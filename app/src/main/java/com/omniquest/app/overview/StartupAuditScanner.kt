@@ -96,7 +96,7 @@ internal class StartupAuditScanner(private val context: Context, private val con
         val pm = context.packageManager
         val guard = container.omniGuard
         val refreshed = !refreshGuard || (guard.isPrivilegedConnected && sample("保护名单") { guard.refreshAndAwait() }.issue == null)
-        val ready = refreshed && guard.isPrivilegedConnected && guard.dynamicSnapshot.value.probeSucceeded && guard.refreshIssue.value == null
+        val ready = refreshed && guard.isPrivilegedConnected && guard.refreshIssue.value == null
         val entries = guard.apps.value.associateBy { it.packageName }
         val activeImes = OmniGuardSafetyGuard.detectActiveImePackages(context)
         val enabledA11y = OmniGuardSafetyGuard.detectEnabledA11yPackages(context)
@@ -137,7 +137,7 @@ internal class StartupAuditScanner(private val context: Context, private val con
                 sideload, ai.category == ApplicationInfo.CATEGORY_SOCIAL)
             val system = ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             val manual = if (!system && decision.advice == StartupAdvice.CORE &&
-                !OmniGuardSafetyGuard.guardCore(pkg, context.packageName))
+                !OmniGuardSafetyGuard.isHardProtectedCorePackage(pkg, context.packageName))
                 StartupDecision(StartupAdvice.KEEP, protected ?: "第三方应用", protected != null) else decision
             StartupAppItem(pkg, label, pkg in enabled && pkg !in denied.orEmpty(),
                 manual.locked, manual.reason, manual.advice, receiverMode = denied == null,

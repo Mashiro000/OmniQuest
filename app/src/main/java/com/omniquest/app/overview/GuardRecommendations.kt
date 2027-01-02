@@ -13,9 +13,8 @@ internal data class GuardRecommendations(
     companion object {
         fun from(apps: List<GuardAppEntry>, self: String, ready: Boolean): GuardRecommendations {
             val safe = apps.filter {
-                ready && !it.isSystemApp && !it.isProtected && !it.isUserProtected && !it.isStaticVpn &&
-                    !it.isFrozen && !it.packageName.startsWith("com.android.") &&
-                    !OmniGuardSafetyGuard.isHardProtectedSystemPackage(it.packageName, self)
+                ready && !it.isSystemApp && !it.isProtected && !it.isSoftProtected && !it.isFrozen &&
+                    !OmniGuardSafetyGuard.isHardProtectedCorePackage(it.packageName, self)
             }.sortedByDescending { it.rssKb ?: 0 }
             return GuardRecommendations(safe.filter { it.isManaged && it.isRunning }, safe.filterNot { it.isManaged },
                 safe.mapTo(mutableSetOf()) { it.packageName })

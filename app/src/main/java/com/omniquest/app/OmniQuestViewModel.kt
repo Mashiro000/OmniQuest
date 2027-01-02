@@ -8,7 +8,6 @@ import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.omniquest.app.service.OmniDaemonService
-import com.omniquest.app.service.SpatialOverlayService
 import com.omniquest.core.database.AppCustomMetaEntity
 import com.omniquest.core.database.AutomationRuleEntity
 import com.omniquest.core.database.NetworkBookmarkEntity
@@ -88,8 +87,6 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
     val captureConfig: StateFlow<CaptureConfig> = container.settingsRepository.captureConfigFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, CaptureConfig())
 
-    val overlayConfig: StateFlow<PerformanceOverlayConfig> = container.settingsRepository.overlayConfigFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, PerformanceOverlayConfig())
 
     val spatialWidgets: StateFlow<List<SpatialWidgetConfig>> = container.settingsRepository.widgetsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, container.settingsRepository.defaultWidgets())
@@ -487,26 +484,6 @@ class OmniQuestViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _usageSummary.value = container.appService.queryUsageSummary(days, label)
         }
-    }
-
-    fun updateOverlayConfig(cfg: PerformanceOverlayConfig) {
-        viewModelScope.launch {
-            container.settingsRepository.updateOverlayConfig(cfg)
-        }
-    }
-
-    fun setPerformanceHudVisible(visible: Boolean) {
-        val context = getApplication<Application>()
-        if (visible && !com.omniquest.app.nav.QuestNavState.isXrHeadset() &&
-            !container.capabilityService.hasOverlayPermission()
-        ) {
-            showNotice("请先授予“显示在其他应用上层”权限")
-            openPermission("overlay")
-            return
-        }
-        val action = if (visible) SpatialOverlayService.ACTION_SHOW_HUD else SpatialOverlayService.ACTION_HIDE_HUD
-        runCatching { SpatialOverlayService.request(context, action) }
-            .onFailure { showNotice("无法切换性能监控 HUD") }
     }
 
     // --- Files, Downloads, Backup ---

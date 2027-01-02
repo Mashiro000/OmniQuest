@@ -194,7 +194,7 @@ enum class StartupLandingPage(val code: String, val label: String) {
     OVERVIEW_DEVICE("overview_device", "智能总览"),
     TOOLS_HOME("tools_home", "工具"),
     CLEANER("overview_cleaner", "空间清理"),
-    GUARD("tools_omniguard", "后台守护"),
+    GUARD("tools_omniguard", "后台管理"),
     GAME_TUNING("tools_qgo", "游戏调校"),
     REMEMBER_LAST("remember_last", "记住上次页面");
 

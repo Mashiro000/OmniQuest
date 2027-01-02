@@ -290,53 +290,12 @@ internal fun QgoHudTab(
     controller: QgoController,
     onNotice: (String) -> Unit
 ) {
-    val overlayCfg by vm.overlayConfig.collectAsState()
-    val hudVisible by com.omniquest.app.service.SpatialOverlayService.visible.collectAsState()
     val config by controller.config.collectAsState()
     val runtime by controller.runtime.collectAsState()
     var inspectingReport by remember { mutableStateOf<QgoSessionReport?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         VisionContentList {
-            item(key = "hud_hero") {
-                VisionHeroStatusCard(
-                    icon = Icons.Rounded.MonitorHeart,
-                    accent = if (hudVisible) VisionTokens.Green else VisionTokens.Blue,
-                    title = if (hudVisible) "性能浮窗 HUD 运行中" else "性能浮窗 HUD 已关闭",
-                    badgeText = if (runtime.isRecordingSession) "复盘录制中" else null,
-                    badgeColor = VisionTokens.Red,
-                    subtitle = if (runtime.isRecordingSession) {
-                        "正在记录：${runtime.recordingSessionLabel}"
-                    } else {
-                        "显示刷新率、CPU/GPU 负载、温度与电量；Quest 上固定在 OmniQuest 主窗口顶部"
-                    },
-                    trailing = {
-                        VisionGlassActionButton(
-                            label = if (hudVisible) "关闭浮窗" else "立即显示",
-                            style = if (hudVisible) VisionButtonStyle.Destructive else VisionButtonStyle.Primary,
-                            onClick = { vm.setPerformanceHudVisible(!hudVisible) }
-                        )
-                    }
-                )
-            }
-
-            item(key = "hud_metrics") {
-                VisionGroup("浮窗显示指标") {
-                    VisionToggleRow("FPS 帧率", checked = overlayCfg.showFps, showDivider = true, onCheckedChange = { v -> vm.updateOverlayConfig(overlayCfg.copy(showFps = v)) })
-                    VisionToggleRow("CPU 负载", checked = overlayCfg.showCpu, showDivider = true, onCheckedChange = { v -> vm.updateOverlayConfig(overlayCfg.copy(showCpu = v)) })
-                    VisionToggleRow("GPU 负载", checked = overlayCfg.showGpu, showDivider = true, onCheckedChange = { v -> vm.updateOverlayConfig(overlayCfg.copy(showGpu = v)) })
-                    VisionToggleRow("内存占用", checked = overlayCfg.showMemory, showDivider = true, onCheckedChange = { v -> vm.updateOverlayConfig(overlayCfg.copy(showMemory = v)) })
-                    VisionToggleRow("电池与温度", checked = overlayCfg.showBattery, showDivider = true, onCheckedChange = { v -> vm.updateOverlayConfig(overlayCfg.copy(showBattery = v, showTemp = v)) })
-                    VisionSliderTableRow(
-                        title = "浮窗背景不透明度",
-                        valueLabel = "${(overlayCfg.opacity * 100).roundToInt()}%",
-                        value = overlayCfg.opacity,
-                        valueRange = 0.25f..0.95f,
-                        onValueChange = { v -> vm.updateOverlayConfig(overlayCfg.copy(opacity = v)) }
-                    )
-                }
-            }
-
             // 单局帧率与功耗复盘（纯 Shizuku 免 Root）
             item(key = "hud_sessions") {
                 val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }

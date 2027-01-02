@@ -42,7 +42,7 @@ internal enum class OptimizationModule(
 ) {
     FILES("垃圾清理", EmblemStyle.HEX_CLEANER, "cleaner", OrganicMeshPalettes.Cleaner),
     APPS("应用缓存", EmblemStyle.APP_GRID, "apps", OrganicMeshPalettes.SmartOverview),
-    GUARD("后台守护", EmblemStyle.GUARD_SHIELD, "omniguard_hub", OrganicMeshPalettes.BackgroundGuard),
+    GUARD("后台管理", EmblemStyle.GUARD_SHIELD, "omniguard_hub", OrganicMeshPalettes.BackgroundGuard),
     STARTUP("开机自启", EmblemStyle.STARTUP_POWER, "startup", OrganicMeshPalettes.Startup),
     GAME("VR 性能调校", EmblemStyle.GAME_TUNING, "qgo_hub", OrganicMeshPalettes.GameTuning),
     SPACE("空间透镜", EmblemStyle.LENS_RADAR, "spacelens", OrganicMeshPalettes.SpaceLens)

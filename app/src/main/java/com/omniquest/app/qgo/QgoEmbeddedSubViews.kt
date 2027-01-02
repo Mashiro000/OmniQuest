@@ -350,8 +350,6 @@ internal fun QgoEmbeddedHudPane(
     controller: QgoController,
     onNotice: (String) -> Unit
 ) {
-    val overlayCfg by vm.overlayConfig.collectAsState()
-    val hudVisible by com.omniquest.app.service.SpatialOverlayService.visible.collectAsState()
     val config by controller.config.collectAsState()
     val runtime by controller.runtime.collectAsState()
     var inspectingReport by remember { mutableStateOf<QgoSessionReport?>(null) }
@@ -365,87 +363,6 @@ internal fun QgoEmbeddedHudPane(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                item("hud_strip") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = if (hudVisible) "性能浮窗 HUD 运行中" else "性能浮窗 HUD 已关闭",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                if (runtime.isRecordingSession) {
-                                    QgoSoftTag("复盘录制中", Color(0xFFF87171))
-                                }
-                            }
-                            Text(
-                                text = if (runtime.isRecordingSession) {
-                                    "正在记录：${runtime.recordingSessionLabel}"
-                                } else {
-                                    "实时显示刷新率、CPU/GPU 负载、温度与电量"
-                                },
-                                color = Color.White.copy(alpha = 0.60f),
-                                fontSize = 12.sp
-                            )
-                        }
-                        CleanActionBtn(
-                            text = if (hudVisible) "关闭浮窗" else "立即显示",
-                            primary = !hudVisible
-                        ) { vm.setPerformanceHudVisible(!hudVisible) }
-                    }
-                }
-
-                item("hud_metrics_sec") { QgoFlatSectionLabel("浮窗显示指标") }
-                item("m_fps") {
-                    QgoFlatToggleRow("FPS 帧率", null, overlayCfg.showFps) {
-                        vm.updateOverlayConfig(overlayCfg.copy(showFps = it))
-                    }
-                }
-                item("m_cpu") {
-                    QgoFlatToggleRow("CPU 负载", null, overlayCfg.showCpu) {
-                        vm.updateOverlayConfig(overlayCfg.copy(showCpu = it))
-                    }
-                }
-                item("m_gpu") {
-                    QgoFlatToggleRow("GPU 负载", null, overlayCfg.showGpu) {
-                        vm.updateOverlayConfig(overlayCfg.copy(showGpu = it))
-                    }
-                }
-                item("m_mem") {
-                    QgoFlatToggleRow("内存占用", null, overlayCfg.showMemory) {
-                        vm.updateOverlayConfig(overlayCfg.copy(showMemory = it))
-                    }
-                }
-                item("m_bat") {
-                    QgoFlatToggleRow("电池与温度", null, overlayCfg.showBattery) {
-                        vm.updateOverlayConfig(overlayCfg.copy(showBattery = it, showTemp = it))
-                    }
-                }
-                item("m_opacity") {
-                    QgoFlatSliderRow(
-                        title = "浮窗背景不透明度",
-                        valueLabel = "${(overlayCfg.opacity * 100).roundToInt()}%",
-                        value = overlayCfg.opacity,
-                        valueRange = 0.25f..0.95f,
-                        steps = 0,
-                        showDivider = false,
-                        onValueChange = { vm.updateOverlayConfig(overlayCfg.copy(opacity = it)) }
-                    )
-                }
-
                 item("hud_sessions_sec") {
                     Row(
                         modifier = Modifier

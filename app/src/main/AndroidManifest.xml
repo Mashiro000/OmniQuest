@@ -169,16 +169,6 @@
                 android:value="Quest system telemetry, auto game optimizer, automation and local companion server" />
         </service>
 
-        <!-- Spatial Overlay Service: Performance HUD, Control Center & Spatial Widgets -->
-        <service
-            android:name=".service.SpatialOverlayService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Spatial performance monitor overlay, control center and floating widgets" />
-        </service>
-
         <!-- Standalone Fixed-Size App Volume Popup Window -->
         <activity
             android:name=".appvolume.AppVolumePopupWindowActivity"

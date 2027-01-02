@@ -21,7 +21,7 @@ class SmartCareGuardTest {
             assertTrue(decision.locked)
             assertEquals(reason, decision.reason)
         }
-        for (core in listOf(self, "com.oculus.test", "com.meta.test", "com.android.test", "android")) {
+        for (core in listOf(self, "com.oculus.vrshell", "com.meta.shell.env", "com.android.systemui", "android")) {
             val decision = StartupAuditScanner.classify(core, "Game", self, game = true)
             assertEquals(StartupAdvice.CORE, decision.advice)
             assertTrue(decision.locked)
@@ -38,8 +38,9 @@ class SmartCareGuardTest {
         val app = GuardAppEntry("studio.game", "Game", false, rssKb = 31L * 1024, isRunning = true)
         val candidates = listOf(app, app.copy(packageName = "studio.small", rssKb = 30L * 1024),
             app.copy(packageName = "studio.managed", isManaged = true),
-            app.copy(packageName = "studio.idle", isRunning = false), app.copy(isStaticVpn = true),
-            app.copy(isUserProtected = true), app.copy(isSystemApp = true), app.copy(isFrozen = true)) +
+            app.copy(packageName = "studio.idle", isRunning = false),
+            app.copy(softProtectionReasons = listOf(GuardProtectionReason.VPN_SERVICE)),
+            app.copy(isSystemApp = true), app.copy(isFrozen = true)) +
             GuardProtectionReason.entries.filterNot { it == GuardProtectionReason.NONE }.map { app.copy(protectionReason = it) }
         val report = GuardRecommendations.from(candidates, "studio.self", true)
         assertEquals(listOf(app), report.highMemory)

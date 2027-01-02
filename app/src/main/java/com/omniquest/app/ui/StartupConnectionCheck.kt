@@ -31,7 +31,8 @@ internal fun StartupConnectionCheck(vm: OmniQuestViewModel) {
     val adb by vm.directAdbState.collectAsState()
     val shizuku by vm.container.shizuku.status.collectAsState()
     val adbReady = adb == AdbConnectionState.CONNECTED
-    val allReady = adbReady && shizuku.connected
+    // 内置或外部 Shizuku 已连接时即已具备完整 Shell 权限，不再因本地 5555 端口未连而重复弹窗提示
+    val allReady = shizuku.connected || adbReady
     var show by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(allReady) {
         if (allReady) finished = true

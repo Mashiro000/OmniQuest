@@ -175,14 +175,6 @@ private val wizardCommonActions = listOf(
         keywords = listOf("启动器", "桌面", "home")
     ),
     SimpleActionEntry(
-        title = "切换性能监控 HUD",
-        subtitle = "开启或关闭悬浮帧率 / 温度 / 电量条",
-        icon = Icons.Rounded.AutoAwesome,
-        badge = "切换",
-        spec = KeyActionSpec(actionType = KeyActionType.OMNI_FEATURE, textOrUrl = "toggle_perf_hud", targetAppLabel = "切换性能监控 HUD"),
-        keywords = listOf("性能", "hud", "帧率")
-    ),
-    SimpleActionEntry(
         title = "返回上一页",
         subtitle = "执行系统全局返回操作",
         icon = Icons.AutoMirrored.Rounded.ArrowBack,
