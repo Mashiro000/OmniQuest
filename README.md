@@ -1,10 +1,19 @@
 # OmniQuest
 
-## OmniQuest 小帮手（电脑端安装与管理）
-
-[小帮手 2.0.0 更新日志](tools/quest-helper/CHANGELOG.md)　·　[使用说明与连接排查](tools/quest-helper/README.md)
-
-**头显点不动？** 用数据线连接电脑，打开「OmniQuest 小帮手」，先点「强制停止」保留数据。两个版本均内置 ADB，支持离线停止、离线诊断、本地 APK 安装与卸载，全部报错提供中文引导。首次连接需开启开发者模式并在头显内允许 USB 调试。
+> [!IMPORTANT]
+> ## 🖥️ OmniQuest 小帮手（电脑端一键激活与安装工具 · 当前最新 v2.0.0）
+>
+> **小帮手不会随每个头显 APK 版本同步更新，请直接在此处下载使用（适配所有 OmniQuest 2.x 版本）：**
+>
+> | 平台 | 下载包 | 说明 |
+> | --- | --- | --- |
+> | **Windows 安装版（推荐）** | [OmniQuest-Helper-Windows-2.0.0-Setup.exe](https://github.com/Mashiro000/OmniQuest/releases/download/v2.0.0/OmniQuest-Helper-Windows-2.0.0-Setup.exe) | 双击安装，开箱即用 |
+> | **Windows 绿色便携版** | [OmniQuest-Helper-Windows-2.0.0-Portable.zip](https://github.com/Mashiro000/OmniQuest/releases/download/v2.0.0/OmniQuest-Helper-Windows-2.0.0-Portable.zip) | 解压即用，免安装 |
+> | **macOS 通用版** | [OmniQuest-Helper-macOS-2.0.0.zip](https://github.com/Mashiro000/OmniQuest/releases/download/v2.0.0/OmniQuest-Helper-macOS-2.0.0.zip) | Apple Silicon + Intel 原生通用 |
+>
+> - **核心用途**：USB 连接头显后可**一键激活 ADB 权限与内置 Shizuku 服务**、安装/更新 OmniQuest APK、管理应用与文件、离线诊断。
+> - **头显点不动？** 用数据线连接电脑，打开「OmniQuest 小帮手」，先点「强制停止」即可保留数据恢复。所有版本均内置 ADB，无需额外配置环境，全部报错提供中文引导。首次连接需开启开发者模式并在头显内允许 USB 调试。
+> - [小帮手 2.0.0 更新日志](tools/quest-helper/CHANGELOG.md)　·　[使用说明与连接排查](tools/quest-helper/README.md)　·　[查看 v2.0.0 发布页](https://github.com/Mashiro000/OmniQuest/releases/tag/v2.0.0)
 
 [English](README.en.md) · 简体中文
 

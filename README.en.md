@@ -1,10 +1,19 @@
 # OmniQuest
 
-## OmniQuest Companion (USB installer & manager)
-
-[Companion 2.0.0 release notes (中文)](tools/quest-helper/CHANGELOG.md)　·　[Guide (中文)](tools/quest-helper/README.md)
-
-**Quest clicks stopped working?** Connect over USB, open **OmniQuest Companion (OmniQuest 小帮手)**, and choose **强制停止** to stop OmniQuest without deleting data. Both downloads bundle ADB and support offline force-stop, diagnostics, local APK install, and uninstall. Developer mode and USB debugging authorization are required.
+> [!IMPORTANT]
+> ## 🖥️ OmniQuest Companion (PC One-Click Activation & Installer · Latest v2.0.0)
+>
+> **The Companion app does not update with every headset APK release — download it directly here (compatible with all OmniQuest 2.x builds):**
+>
+> | Platform | Download | Notes |
+> | --- | --- | --- |
+> | **Windows Installer (Recommended)** | [OmniQuest-Helper-Windows-2.0.0-Setup.exe](https://github.com/Mashiro000/OmniQuest/releases/download/v2.0.0/OmniQuest-Helper-Windows-2.0.0-Setup.exe) | Single-file installer |
+> | **Windows Portable** | [OmniQuest-Helper-Windows-2.0.0-Portable.zip](https://github.com/Mashiro000/OmniQuest/releases/download/v2.0.0/OmniQuest-Helper-Windows-2.0.0-Portable.zip) | Extract and run |
+> | **macOS Universal** | [OmniQuest-Helper-macOS-2.0.0.zip](https://github.com/Mashiro000/OmniQuest/releases/download/v2.0.0/OmniQuest-Helper-macOS-2.0.0.zip) | Apple Silicon + Intel native |
+>
+> - **What it does**: Connect Quest over USB for **one-click ADB & built-in Shizuku activation**, APK install/update, file management, and offline diagnostics.
+> - **Quest clicks stopped working?** Connect over USB, open **OmniQuest Companion (OmniQuest 小帮手)**, and choose **强制停止** to stop OmniQuest without deleting data. All packages bundle ADB and require Developer Mode + USB debugging authorization.
+> - [Companion 2.0.0 release notes (中文)](tools/quest-helper/CHANGELOG.md)　·　[Guide (中文)](tools/quest-helper/README.md)　·　[v2.0.0 Release Page](https://github.com/Mashiro000/OmniQuest/releases/tag/v2.0.0)
 
 English · [简体中文](README.md)
 
