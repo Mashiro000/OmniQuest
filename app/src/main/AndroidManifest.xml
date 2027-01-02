@@ -1049,6 +1049,23 @@
         </activity>
 
         <activity
+            android:name=".update.UpdatePromptWindow"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:taskAffinity="${applicationId}.update.prompt"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultHeight="520dp"
+                android:defaultWidth="460dp"
+                android:minHeight="420dp"
+                android:minWidth="400dp" />
+            <meta-data android:name="com.oculus.vrshell.supports_blend_effects" android:value="true" />
+            <meta-data android:name="com.oculus.vrshell.supports_panel_shading" android:value="true" />
+        </activity>
+
+        <activity
             android:name=".shizuku.ShizukuPairingWindow"
             android:documentLaunchMode="always"
             android:excludeFromRecents="true"

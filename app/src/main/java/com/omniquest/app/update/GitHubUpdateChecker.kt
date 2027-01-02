@@ -21,7 +21,13 @@ internal sealed interface UpdateResult {
     data object Checking : UpdateResult
     data object UpToDate : UpdateResult
     data object Unavailable : UpdateResult
-    data class Available(val tag: String, val apk: ReleaseApk?) : UpdateResult {
+    data class Available(
+        val tag: String,
+        val apk: ReleaseApk?,
+        val releaseName: String = "",
+        val changelog: String = "",
+        val publishedAt: String = ""
+    ) : UpdateResult {
         val releaseUrl = "$GITHUB_REPOSITORY_URL/releases/tag/$tag"
     }
 }
@@ -68,8 +74,9 @@ internal class GitHubUpdateChecker(
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { fetchLatest() }
-                if (_manualResult.value == UpdateResult.Checking) _manualResult.value = result
-                if (automaticCheckRequested && result is UpdateResult.Available) {
+                val wasManual = _manualResult.value == UpdateResult.Checking
+                if (wasManual) _manualResult.value = result
+                if ((automaticCheckRequested || wasManual) && result is UpdateResult.Available) {
                     _availableUpdate.value = result
                 }
             } finally {
@@ -122,7 +129,16 @@ internal class GitHubUpdateChecker(
                 val comparison = compareReleaseVersions(tag, BuildConfig.VERSION_NAME)
                     ?: return UpdateResult.Unavailable
                 if (comparison > 0) {
-                    UpdateResult.Available(tag, findReleaseApk(release, tag))
+                    val releaseName = release.optString("name", "").trim()
+                    val changelog = release.optString("body", "").trim()
+                    val publishedAt = release.optString("published_at", "").take(10)
+                    UpdateResult.Available(
+                        tag = tag,
+                        apk = findReleaseApk(release, tag),
+                        releaseName = releaseName,
+                        changelog = changelog,
+                        publishedAt = publishedAt
+                    )
                 } else {
                     UpdateResult.UpToDate
                 }
@@ -141,17 +157,19 @@ internal fun fetchLatestPage(client: OkHttpClient, installed: String): UpdateRes
         .header("User-Agent", "OmniQuest/$installed")
         .build()
     val prefix = "$GITHUB_REPOSITORY_URL/releases/tag/"
-    val tag = try {
+    val (tag, pageHtml) = try {
         client.newCall(request).execute().use { response ->
             val url = response.request.url.toString()
             if (!response.isSuccessful || !url.startsWith(prefix)) return UpdateResult.Unavailable
-            url.removePrefix(prefix)
+            url.removePrefix(prefix) to response.body?.string().orEmpty()
         }
     } catch (_: IOException) {
         return UpdateResult.Unavailable
     }
     val comparison = compareReleaseVersions(tag, installed) ?: return UpdateResult.Unavailable
     if (comparison <= 0) return UpdateResult.UpToDate
+
+    val changelog = extractHtmlReleaseNotes(pageHtml)
 
     // Keep the browser action available even when the asset fragment cannot load.
     val assets = request.newBuilder().url("$GITHUB_REPOSITORY_URL/releases/expanded_assets/$tag").build()
@@ -171,7 +189,25 @@ internal fun fetchLatestPage(client: OkHttpClient, installed: String): UpdateRes
     } catch (_: IOException) {
         null
     }
-    return UpdateResult.Available(tag, apk)
+    return UpdateResult.Available(tag = tag, apk = apk, changelog = changelog)
+}
+
+private fun extractHtmlReleaseNotes(html: String): String {
+    if (html.isBlank()) return ""
+    val block = Regex("""<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        .find(html)?.groupValues?.getOrNull(1) ?: return ""
+    return block
+        .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""</(p|div|li|h[1-6]|tr)>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""<li[^>]*>""", RegexOption.IGNORE_CASE), "- ")
+        .replace(Regex("""<[^>]+>"""), "")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
 }
 
 private val apkName = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]*\\.apk", RegexOption.IGNORE_CASE)

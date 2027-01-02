@@ -649,13 +649,14 @@ private fun SettingsCategoryContent(
                     )
                     if (result is UpdateResult.Available) {
                         SpatialSettingRow(
-                            title = "新版发布页面",
+                            title = "新版本 ${result.tag}",
+                            subtitle = "查看完整更新日志或前往浏览器下载",
                             showDivider = true,
                             trailing = {
                                 SpatialActionButton(
-                                    text = "打开 GitHub",
+                                    text = "查看更新",
                                     compact = true,
-                                    onClick = { openGitHubPage(context, result.releaseUrl, vm) }
+                                    onClick = { com.omniquest.app.update.UpdatePromptWindow.launch(context, result) }
                                 )
                             }
                         )
