@@ -48,8 +48,8 @@ android {
         buildConfigField("String", "CLEANER_RULE_KEY", "\"$ruleKey\"")
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.0.0"
+        versionCode = 6
+        versionName = "2.0.1"
 
         // Quest 2 / Pro / 3 / 3S 仅需 arm64-v8a，剔除 x86 / x86_64 / armeabi-v7a 原生库
         ndk {
